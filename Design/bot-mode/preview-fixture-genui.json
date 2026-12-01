@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "snapshot": {
+    "mainBotId": "chief",
+    "chats": [{"id": "chief", "name": "Chief", "sessionId": "chief-session"}]
+  },
+  "histories": {
+    "chief": [
+      {
+        "id": "genui-slider",
+        "kind": "bot",
+        "sessionId": "chief-session",
+        "text": "卡片前的消息\n\n```dsh-ui\n{\"title\":\"GenUI 示例\",\"items\":[{\"type\":\"slider\",\"id\":\"step\",\"label\":\"演示步骤\",\"min\":0,\"max\":100,\"value\":0},{\"type\":\"button\",\"label\":\"提交样例\",\"action\":\"genui-test\"}]}\n```"
+      }
+    ]
+  },
+  "optimistic": {}
+}

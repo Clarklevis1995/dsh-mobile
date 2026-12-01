@@ -1,12 +1,48 @@
 package com.clarklevis.dsh.shared
 
 import com.clarklevis.dsh.shared.facade.BotBubblePalette
+import com.clarklevis.dsh.shared.facade.BotApprovalColors
 import com.clarklevis.dsh.shared.facade.BotChat
+import kotlin.math.pow
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
+import kotlin.test.assertTrue
 
 class BotBubblePaletteTest {
+    @Test
+    fun approvalButtonsUseDeeperShadesOfEachBubbleWithReadableText() {
+        val bots = listOf(BotChat("chief", "Chief")) + (0..4).map { BotChat("bot-$it", "Agent $it") }
+        val palette = BotBubblePalette(bots, "chief")
+        for (dark in listOf(false, true)) {
+            val colors = (bots.map { it.id } + listOf(null)).map { id ->
+                val bubble = palette.rgb(id, dark)
+                val buttons = BotApprovalColors(bubble, dark)
+                assertTrue(luminance(buttons.confirmFillRgb) < luminance(buttons.rejectFillRgb))
+                assertTrue(luminance(buttons.rejectFillRgb) < luminance(bubble))
+                assertTrue(contrast(buttons.confirmFillRgb, buttons.confirmTextRgb) >= 4.5)
+                assertTrue(contrast(buttons.rejectFillRgb, buttons.rejectTextRgb) >= 4.5)
+                assertEquals(dark, buttons.confirmOutlineRgb != null)
+                buttons.confirmFillRgb
+            }
+            assertEquals(colors.size, colors.distinct().size)
+        }
+    }
+
+    private fun contrast(first: Int, second: Int): Double {
+        val a = luminance(first)
+        val b = luminance(second)
+        return (maxOf(a, b) + 0.05) / (minOf(a, b) + 0.05)
+    }
+
+    private fun luminance(rgb: Int): Double {
+        fun channel(shift: Int): Double {
+            val value = ((rgb shr shift) and 255) / 255.0
+            return if (value <= 0.04045) value / 12.92 else ((value + 0.055) / 1.055).pow(2.4)
+        }
+        return 0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+    }
+
     @Test
     fun darkModeUsesTheFigmaPaletteInTheSameMemberOrder() {
         val members = (0..4).map { BotChat("bot-$it", "Agent $it") }

@@ -59,7 +59,9 @@ struct DeepSeekHarnessMobileApp: App {
         WindowGroup {
             Group {
                 #if DEBUG
-                if ProcessInfo.processInfo.environment["DSH_CONVERSATION_GALLERY_UI_TEST"] == "1" {
+                if ProcessInfo.processInfo.environment["DSH_GENUI_GESTURE_UI_TEST"] == "1" {
+                    GenuiGestureUITestHarness()
+                } else if ProcessInfo.processInfo.environment["DSH_CONVERSATION_GALLERY_UI_TEST"] == "1" {
                     ConversationGalleryUITestHarness()
                 } else if ProcessInfo.processInfo.environment["DSH_COMPOSER_CAMERA_UI_TEST"] == "1" {
                     ComposerCameraUITestHarness()

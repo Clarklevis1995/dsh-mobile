@@ -1689,14 +1689,12 @@ private struct ConversationNavigationShell<Content: View>: View {
             }
             .navigationTitle("")
             .toolbar {
-                if !compactHeader {
-                    ToolbarItem(placement: .topBarLeading) { sidebarButton }
-                }
                 if #available(iOS 26.0, *) {
+                    if !compactHeader {
+                        ToolbarItem(placement: .topBarLeading) { sidebarButton }
+                    }
                     ToolbarItem(placement: .principal) { pageTitle }
                         .sharedBackgroundVisibility(.hidden)
-                } else {
-                    ToolbarItem(placement: .principal) { pageTitle }
                 }
             }
             .onChangeCompat(of: header.sessionID) { _, _ in
@@ -1749,22 +1747,15 @@ private struct ConversationNavigationShell<Content: View>: View {
                     ToolbarItem(placement: .topBarTrailing) {
                         moreMenu
                     }
-                } else {
-                    if !compactHeader {
-                        ToolbarItem(placement: .topBarTrailing) { conversationStatus }
-                    }
-                    if showsTeamEntry {
-                        ToolbarItem(placement: .topBarTrailing) {
-                            TeamNavigationEntry(store: store)
-                        }
-                    }
-                    if compactHeader {
-                        ToolbarItem(placement: .topBarTrailing) { sidebarButton }
-                    }
-                    ToolbarItem(placement: .topBarTrailing) {
-                        moreMenu
-                    }
                 }
+            }
+            .legacyConversationNavigation {
+                pageTitle
+            } actions: {
+                if !compactHeader { conversationStatus }
+                if showsTeamEntry { TeamNavigationEntry(store: store).legacyConversationControl() }
+                sidebarButton
+                moreMenu
             }
             .task(id: header.sessionID ?? "__new-conversation__") {
                 // Finish the NavigationStack transaction before beginning any
@@ -1795,6 +1786,7 @@ private struct ConversationNavigationShell<Content: View>: View {
                 .resizable()
                 .scaledToFit()
                 .frame(width: 22, height: 22)
+                .legacyConversationControl()
         }
         .accessibilityLabel("展开侧边栏")
         .accessibilityIdentifier("conversation-sidebar-toggle")
@@ -1892,6 +1884,7 @@ private struct ConversationNavigationShell<Content: View>: View {
                 .resizable()
                 .scaledToFit()
                 .frame(width: 22, height: 22)
+                .legacyConversationControl()
         }
         .menuOrder(.fixed)
         .accessibilityLabel("更多")

@@ -80,7 +80,7 @@ class BotDesignDeviceTest {
         val suffix = when (scenario) {
             "empty", "loading", "error" -> "-empty"
             "unread-overflow" -> "-long"
-            "long", "markdown-images", "files", "bubble-widths", "role-profile", "page-parity" -> "-$scenario"
+            "long", "markdown-images", "files", "failure", "approval", "genui", "bubble-widths", "role-profile", "page-parity" -> "-$scenario"
             "navigation" -> "-page-parity"
             "role-schedule" -> "-role-profile"
             "images", "image-error" -> "-images"
@@ -996,19 +996,21 @@ class BotDesignDeviceTest {
                     check(longBot.width / density <= 720f)
                 } else {
                     check(longUser.height > shortUser.height && longBot.height > shortBot.height)
+                    check(longBot.width > longUser.width) { "手机上的长 Agent 回复应比用户消息更宽" }
+                    check(longBot.right <= compose.onNodeWithTag("bot.message.long-bot")
+                        .fetchSemanticsNode().boundsInRoot.right)
                 }
                 check(kotlin.math.abs(shortUser.right - longUser.right) < 1f)
                 check(kotlin.math.abs(shortBot.left - longBot.left) < 1f)
                 capture("01-bubble-widths")
                 if (largeDevice) {
-                    device.setRotation(landscapeRotation)
+                    device.setRotation(portraitRotation)
                     compose.waitForIdle()
                     val density = compose.activity.resources.displayMetrics.density
                     check(bubble("long-bot").width / density > 400f)
                     check(bubble("long-bot").width / density <= 720f)
                     check(bubble("short-user").width < bubble("long-user").width / 2)
-                    capture("02-bubble-widths-landscape")
-                    device.setRotation(portraitRotation)
+                    capture("02-bubble-widths-portrait")
                 }
                 return
             }
@@ -1050,6 +1052,147 @@ class BotDesignDeviceTest {
                     compose.onNodeWithTag("bot.bubble.$id").performTouchInput { click(percentOffset(.25f, .5f)) }
                     title.assertTextEquals(name).assertIsDisplayed()
                     compose.onNodeWithContentDescription("关闭文件预览").performClick()
+                }
+                return
+            }
+            if (scenario == "approval") {
+                device.setRotation(portraitRotation)
+                val config = android.content.res.Configuration.ORIENTATION_PORTRAIT
+                compose.waitUntil(5_000) { activity?.resources?.configuration?.orientation == config }
+                compose.onNodeWithTag("bot.start-chat").performScrollTo().performClick()
+                val card = compose.onNodeWithTag("bot.approval-card")
+                val approve = args.getString("botApprovalDecision") != "reject"
+                val button = compose.onNodeWithTag(if (approve) "bot.approval-confirm" else "bot.approval-reject")
+                card.assertIsDisplayed()
+                compose.onNodeWithText("请审批这项演示申请。", substring = true).assertIsDisplayed()
+                check(button.fetchSemanticsNode().boundsInRoot.height / compose.density.density >= 44)
+                compose.onNodeWithTag("bot.message-time.introduction").assertDoesNotExist()
+                compose.onNodeWithTag("bot.message-time.explanation").assertDoesNotExist()
+                compose.onNodeWithTag("bot.message-time.view:13:chief-session:demo").assertDoesNotExist()
+                val joinedBubbles = listOf("bot.bubble.introduction", "bot.bubble.explanation", "bot.approval-card")
+                    .map { compose.onNodeWithTag(it).fetchSemanticsNode().boundsInRoot }
+                for ((upper, lower) in joinedBubbles.zipWithNext()) {
+                    val gapDp = (lower.top - upper.bottom) / compose.density.density
+                    check(gapDp in 3f..5f) { "相邻同轮气泡间距应为 4 dp，实际为 $gapDp" }
+                }
+                check(compose.onAllNodesWithTag("message-reply").fetchSemanticsNodes().size == 1)
+                capture("01-approval-pending")
+                if (largeDevice) {
+                    device.setRotation(landscapeRotation)
+                    val landscape = android.content.res.Configuration.ORIENTATION_LANDSCAPE
+                    compose.waitUntil(5_000) { activity?.resources?.configuration?.orientation == landscape }
+                    card.assertIsDisplayed()
+                    capture("02-approval-landscape")
+                }
+                button.assertIsDisplayed().performClick()
+                val result = if (approve) "已同意" else "已拒绝"
+                compose.waitUntil(5_000) { compose.onAllNodesWithText(result).fetchSemanticsNodes().isNotEmpty() }
+                compose.onNodeWithTag("bot.approval-status").assertTextEquals(result)
+                button.assertDoesNotExist()
+                capture("03-approval-resolved")
+                return
+            }
+            if (scenario == "genui") {
+                device.setRotation(portraitRotation)
+                compose.onNodeWithTag("bot.start-chat").performScrollTo().performClick()
+                fun assertOrder() {
+                    val cards = compose.onAllNodesWithTag("bot.genui")
+                    compose.waitUntil(5_000) {
+                        val height = cards.fetchSemanticsNodes().singleOrNull()?.boundsInRoot?.height ?: 0f
+                        height > 72 * compose.density.density
+                    }
+                    val prose = compose.onNodeWithTag("bot.genui.prose").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+                    val footer = compose.onNodeWithTag("bot.reply-footer.genui-slider")
+                        .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+                    val card = compose.onNodeWithTag("bot.genui").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+                    check(prose.bottom <= footer.top)
+                    check(footer.bottom <= card.top)
+                    compose.onNodeWithTag("bot.bubble.genui-slider").assertDoesNotExist()
+                }
+                assertOrder()
+                capture("01-genui")
+                if (largeDevice) {
+                    device.setRotation(landscapeRotation)
+                    compose.waitUntil(5_000) {
+                        activity?.resources?.configuration?.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+                    }
+                    assertOrder()
+                    capture("02-genui-landscape")
+                }
+                androidx.test.espresso.Espresso.onView(
+                    androidx.test.espresso.matcher.ViewMatchers.isAssignableFrom(android.webkit.WebView::class.java)
+                ).perform(object : androidx.test.espresso.ViewAction {
+                    override fun getConstraints() = androidx.test.espresso.matcher.ViewMatchers.isDisplayed()
+                    override fun getDescription() = "提交 Bot GenUI 测试卡片"
+                    override fun perform(controller: androidx.test.espresso.UiController, view: android.view.View) {
+                        val webView = view as android.webkit.WebView
+                        var button: org.json.JSONObject? = null
+                        val readButton = """
+                        (() => {
+                            const button = Array.from(document.querySelectorAll('button'))
+                                .find(b => b.textContent.trim() === '提交样例');
+                            if (!button) return null;
+                            const rect = button.getBoundingClientRect();
+                            const root = document.getElementById('genui-root');
+                            return {x: rect.x + rect.width / 2, y: rect.y + rect.height / 2,
+                                    bottom: rect.bottom, width: innerWidth, height: innerHeight,
+                                    rootBottom: root.getBoundingClientRect().bottom, scrollHeight: root.scrollHeight,
+                                    scale: devicePixelRatio};
+                        })()
+                        """.trimIndent()
+                        for (attempt in 1..12) {
+                            if (button?.let { it.getDouble("bottom") <= it.getDouble("height") + 1 } == true) break
+                            webView.evaluateJavascript(readButton) { result ->
+                                button = runCatching { org.json.JSONObject(result) }.getOrNull()
+                            }
+                            controller.loopMainThreadForAtLeast(250)
+                        }
+                        val bounds = checkNotNull(button) { "GenUI 提交按钮未就绪" }
+                        check(bounds.getDouble("bottom") <= bounds.getDouble("height") + 1) {
+                            "GenUI 提交按钮未完整显示：$bounds，WebView 为 ${view.width}×${view.height}"
+                        }
+                        androidx.test.espresso.action.GeneralClickAction(
+                            androidx.test.espresso.action.Tap.SINGLE,
+                            { target ->
+                                val location = IntArray(2).also(target::getLocationOnScreen)
+                                val scale = target.width / bounds.getDouble("width")
+                                floatArrayOf(
+                                    (location[0] + bounds.getDouble("x") * scale).toFloat(),
+                                    (location[1] + bounds.getDouble("y") * scale).toFloat(),
+                                )
+                            },
+                            androidx.test.espresso.action.Press.FINGER,
+                        ).perform(controller, view)
+                    }
+                })
+                compose.waitUntil(5_000) {
+                    compose.onAllNodesWithText("[genui-action] genui-test", substring = true).fetchSemanticsNodes().isNotEmpty()
+                }
+                return
+            }
+            if (scenario == "failure") {
+                device.setRotation(portraitRotation)
+                compose.onNodeWithTag("bot.start-chat").performScrollTo().performClick()
+                val generationTitle = compose.onNodeWithText("生成失败").assertIsDisplayed()
+                compose.onNodeWithText("INVALID_REQUEST · HTTP 400", substring = true).assertIsDisplayed()
+                compose.onNodeWithText("审批提交失败").assertIsDisplayed()
+                val demoCode = compose.onNodeWithText("DEMO_NETWORK_ERROR", substring = true).assertIsDisplayed()
+                compose.onNodeWithText("网络连接异常，请检查网络后重试。", substring = true).assertIsDisplayed()
+                val calloutTitle = compose.onNodeWithText("报错示例").assertIsDisplayed()
+                compose.onNodeWithTag("bot.error-callouts").assertIsDisplayed()
+                check(kotlin.math.abs(calloutTitle.fetchSemanticsNode().boundsInRoot.left -
+                    generationTitle.fetchSemanticsNode().boundsInRoot.left) <= 1f)
+                compose.onNodeWithTag("bot.message-time.demo-callout").assertDoesNotExist()
+                capture("01-generation-failure")
+                if (largeDevice) {
+                    device.setRotation(landscapeRotation)
+                    compose.waitUntil(5_000) {
+                        activity?.resources?.configuration?.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+                    }
+                    compose.onNodeWithText("INVALID_REQUEST · HTTP 400", substring = true).assertIsDisplayed()
+                    demoCode.assertIsDisplayed()
+                    android.os.SystemClock.sleep(500)
+                    capture("02-generation-failure-landscape")
                 }
                 return
             }

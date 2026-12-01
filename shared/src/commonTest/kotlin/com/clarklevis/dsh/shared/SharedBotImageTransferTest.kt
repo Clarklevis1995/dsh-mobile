@@ -4,9 +4,23 @@ import com.clarklevis.dsh.shared.facade.SharedBotImageTransfer
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class SharedBotImageTransferTest {
+    @Test fun attachmentCacheKeyIsStableAndSeparatesSessionsAndVariants() {
+        val preview = SharedBotImageTransfer("archived-part", "sha256:image")
+        val key = assertNotNull(preview.attachmentCacheKey)
+        assertTrue(preview.acceptJson("""{"mime":"image/png","data":"TWFu","offset":0,"nextOffset":3,"size":6,"done":false}"""))
+        assertEquals(key, preview.attachmentCacheKey)
+        assertEquals(key, SharedBotImageTransfer("archived-part", "sha256:image").attachmentCacheKey)
+        assertNotEquals(key, SharedBotImageTransfer("other-part", "sha256:image").attachmentCacheKey)
+        assertNotEquals(key, SharedBotImageTransfer("archived-part", "sha256:image", preview = false).attachmentCacheKey)
+        assertNull(SharedBotImageTransfer("archived-part", path = "charts/a.png").attachmentCacheKey)
+    }
+
     @Test fun imageRequestsReuseGatewayEnvelopeAndIndependentCorrelation() {
         val transfer = SharedBotImageTransfer("archived-member", "photo", preview = false)
         val request = com.clarklevis.dsh.shared.gateway.GatewayRequests.botCall(transfer.endpoint, transfer.payloadJson(), "bot-image-1")

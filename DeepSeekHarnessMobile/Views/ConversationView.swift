@@ -3602,7 +3602,7 @@ private struct PersistentSessionPager<ConversationPage: View, TrajectoryPage: Vi
                     // 时间轴、输入卡片等交互区从触点开始独占整段手势，
                     // 内容未溢出或拖到区域之外也不交给翻页。
                     if horizontalScrollRegions.contains(where: { $0.contains(value.startLocation) })
-                        || NestedHorizontalScrollResolver.containsScrollableView(at: value.startLocation) {
+                        || SessionPagerHorizontalGestureResolver.containsInteractiveView(at: value.startLocation) {
                         dragAxis = .nestedHorizontalScroll
                     } else if isSystemBackGesture {
                         // The NavigationStack's native edge-pop gesture owns
@@ -3681,18 +3681,17 @@ private enum SessionPageDragAxis {
     case nestedHorizontalScroll
 }
 
-/// SwiftUI's nested horizontal ScrollView is backed by UIScrollView even when
-/// it lives inside a UIHostingConfiguration collection cell. Resolve gesture
-/// ownership from the actual hit-test chain at touch-down: a child that has
-/// horizontal overflow wins; otherwise the session pager may switch tabs.
+/// 从触点命中链识别集合视图单元格里的横向交互区。
+/// GenUI 的滑块和图表通过 WebView 接收手势，即使 WebView 自身没有横向滚动范围。
 @MainActor
-private enum NestedHorizontalScrollResolver {
-    static func containsScrollableView(at globalPoint: CGPoint) -> Bool {
+private enum SessionPagerHorizontalGestureResolver {
+    static func containsInteractiveView(at globalPoint: CGPoint) -> Bool {
         guard let window = keyWindow else { return false }
         let point = window.convert(globalPoint, from: nil)
         var hitView = window.hitTest(point, with: nil)
 
         while let view = hitView {
+            if view is GenuiInteractionWebView { return true }
             if let scrollView = view as? UIScrollView,
                scrollView.isScrollEnabled,
                scrollView.contentSize.width > scrollView.bounds.width + 1 {
@@ -5741,16 +5740,7 @@ struct ConversationRow: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.vertical, 6)
         case .system:
-            HStack(alignment: .top, spacing: 9) {
-                Image(systemName: item.isError ? "exclamationmark.circle.fill" : "antenna.radiowaves.left.and.right")
-                    .foregroundStyle(item.isError ? .red : DSHColor.ocean)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(item.title).appFont(.caption.weight(.semibold))
-                    if !item.text.isEmpty { Text(item.text).appFont(.caption).foregroundStyle(.secondary).textSelection(.enabled) }
-                }
-            }
-            .padding(10).frame(maxWidth: .infinity, alignment: .leading)
-            .background((item.isError ? Color.red : DSHColor.ocean).opacity(0.06), in: RoundedRectangle(cornerRadius: 11))
+            ConversationSystemNotice(title: item.title, text: item.text, isError: item.isError)
         }
     }
 
@@ -5760,6 +5750,39 @@ struct ConversationRow: View {
 
     private var userBubbleEdge: Color {
         DSHColor.userBubbleEdge(isDark: colorScheme == .dark)
+    }
+}
+
+struct ConversationSystemNotice: View {
+    let title: String
+    let text: String
+    let isError: Bool
+    var errorCallouts: [BotErrorCallout] = []
+
+    var body: some View {
+        let tint = isError ? Color.red : DSHColor.ocean
+        HStack(alignment: .top, spacing: 9) {
+            Image(systemName: isError ? "exclamationmark.circle.fill" : "antenna.radiowaves.left.and.right")
+                .foregroundStyle(tint)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                if !title.isEmpty { Text(title).appFont(.caption.weight(.semibold)) }
+                if !text.isEmpty { Text(text).appFont(.caption).foregroundStyle(.secondary).textSelection(.enabled) }
+                ForEach(Array(errorCallouts.enumerated()), id: \.offset) { _, notice in
+                    VStack(alignment: .leading, spacing: 3) {
+                        if !notice.heading.isEmpty, notice.heading != title {
+                            Text(notice.heading).appFont(.caption.weight(.semibold))
+                        }
+                        if !notice.text.isEmpty {
+                            Text(notice.text).appFont(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                        }
+                    }
+                    .padding(.top, 3)
+                }
+            }
+        }
+        .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+        .background(tint.opacity(0.06), in: RoundedRectangle(cornerRadius: 11))
     }
 }
 
@@ -7704,6 +7727,56 @@ enum ComposerPasteLoader {
 }
 
 #if DEBUG
+struct GenuiGestureUITestHarness: View {
+    @State private var page = 0
+    @State private var proxy = ConversationViewportProxy()
+    @State private var timeline: ConversationTimeline
+
+    init() {
+        let source = """
+        ```dsh-ui
+        {"title":"Gesture fixture","items":[{"type":"slider","id":"step","label":"Step","min":0,"max":100,"value":0}]}
+        ```
+        """
+        let block = GenuiBlockParser.shared.parse(messageId: "slider", markdown: source, isFinal: true)?
+            .first as? DeepSeekHarnessShared.GenuiSegment
+        let segments: [ConversationSegment]? = block.flatMap { block in
+            let payload: [String: Any] = [
+                "id": block.id, "rawJson": block.rawJson, "state": "READY",
+                "fallbackMarkdown": source, "contentVersion": block.contentVersion, "interactive": true
+            ]
+            guard let data = try? JSONSerialization.data(withJSONObject: payload),
+                  let segment = try? JSONDecoder().decode(GenuiSegment.self, from: data) else { return nil }
+            return [.genui(segment)]
+        }
+        let timeline = ConversationTimeline()
+        timeline.publish([ConversationItem(id: "slider", kind: .assistant, title: "", text: source,
+            isError: false, date: .now, segments: segments)])
+        _timeline = State(initialValue: timeline)
+    }
+
+    var body: some View {
+        PersistentSessionPager(selection: $page) {
+            VStack(spacing: 0) {
+                Color.clear.frame(height: 52).contentShape(Rectangle())
+                    .accessibilityElement().accessibilityIdentifier("genui-test-swipe-area")
+                ConversationViewport(proxy: proxy, sessionID: "genui-gesture", timeline: timeline,
+                    supplementalEntries: [], makeEntries: { items in
+                        items.map { item in
+                            ConversationViewportEntry(id: item.id, revision: 0,
+                                content: AnyView(ConversationRow(item: item, showsCopyButton: false, imageData: { _ in nil })))
+                        }
+                    }, bottomInset: 16, scrollToBottomToken: 0,
+                    onContentAvailabilityChanged: { _, _ in }, onPinnedToBottomChanged: { _ in },
+                    onScrolledFromTopChanged: { _ in }, onBottomAlignmentCompleted: {}, onApproachingTop: {},
+                    onPreviewImage: { _ in })
+            }
+        } trajectory: {
+            Text(verbatim: "Trajectory fixture").accessibilityIdentifier("genui-test-trajectory")
+        }
+    }
+}
+
 /// 复用正式消息视口、两类图片入口、目录与原生分页组件。
 struct ConversationGalleryUITestHarness: View {
     static let attachments = (1...4).map {

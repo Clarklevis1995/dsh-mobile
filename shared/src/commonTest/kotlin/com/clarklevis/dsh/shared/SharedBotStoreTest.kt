@@ -1,10 +1,18 @@
 package com.clarklevis.dsh.shared
 
 import com.clarklevis.dsh.shared.facade.BotCreationRules
+import com.clarklevis.dsh.shared.facade.BotChat
+import com.clarklevis.dsh.shared.facade.BotChatMessage
+import com.clarklevis.dsh.shared.facade.BotLiveWork
+import com.clarklevis.dsh.shared.facade.SharedBotSnapshot
 import com.clarklevis.dsh.shared.facade.SharedBotStore
 import com.clarklevis.dsh.shared.facade.SharedBotTransition
+import com.clarklevis.dsh.shared.projection.GenuiSegment
+import com.clarklevis.dsh.shared.projection.GenuiSegmentState
+import com.clarklevis.dsh.shared.projection.MarkdownSegment
 import com.clarklevis.dsh.shared.protocol.GatewayWireDecoder
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
@@ -15,6 +23,260 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class SharedBotStoreTest {
+    @Test
+    fun replyActionsFollowTheLastBubbleAcrossStandaloneGenuiCards() {
+        val card = "~~~dsh-ui\n{\"items\":[{\"type\":\"text\",\"content\":\"Card\"}]}\n~~~"
+        val snapshot = SharedBotSnapshot(chats = listOf(BotChat("chief", "Chief", sessionId = "current")),
+            selectedChatId = "chief", messages = listOf(
+                BotChatMessage("first", "bot", "第一段", sessionId = "current", turn = 1),
+                BotChatMessage("mixed", "bot", "第二段\n$card", sessionId = "current", turn = 1),
+                BotChatMessage("trailing-card", "bot", card, sessionId = "current", turn = 1),
+                BotChatMessage("card-only", "post", card, sessionId = "current", turn = 2, timeMs = 100),
+                BotChatMessage("prose-after", "bot", "$card\n卡片后的文字", sessionId = "current", turn = 3, timeMs = 200),
+            ))
+        val footers = snapshot.replyDecorations.mapNotNull { (id, value) -> value.footer?.let { id to it } }.toMap()
+        assertEquals(setOf("mixed", "prose-after"), footers.keys)
+        assertEquals(0, footers["mixed"]?.bubbleSegmentIndex)
+        assertEquals("第一段\n\n第二段", footers["mixed"]?.actionText)
+        assertEquals(1, footers["prose-after"]?.bubbleSegmentIndex)
+        assertEquals("卡片后的文字", footers["prose-after"]?.actionText)
+        assertEquals(200L, footers["prose-after"]?.timeMs)
+    }
+
+    @Test
+    fun rendersBotGenuiBetweenProseAndKeepsStreamingAndInvalidCardsSafe() {
+        val fence = "~~~dsh-ui\n{\"items\":[{\"type\":\"text\",\"content\":\"Card\"}]}\n~~~"
+        val source = "Before\n$fence\nAfter"
+        val message = BotChatMessage("bot-message", "bot", source)
+        val segments = message.genuiSegments
+        assertEquals("Before\n", (segments[0] as MarkdownSegment).text)
+        assertTrue((segments[1] as GenuiSegment).interactive)
+        assertEquals("After", (segments[2] as MarkdownSegment).text)
+        val stream = message.copy(id = "stream:attempt", streaming = true)
+        assertFalse((stream.genuiSegments[1] as GenuiSegment).interactive)
+        assertFalse((stream.copy(streaming = false).genuiSegments[1] as GenuiSegment).interactive)
+        val incomplete = stream.copy(text = "~~~dsh-ui\n{")
+        assertEquals(GenuiSegmentState.STREAMING, (incomplete.genuiSegments.single() as GenuiSegment).state)
+        assertTrue(message.copy(kind = "user").genuiSegments.isEmpty())
+        assertTrue(message.copy(text = "~~~dsh-ui\n{broken\n~~~").genuiSegments.isEmpty())
+    }
+
+    @Test
+    fun dispatchesOnlyCurrentBotCardsAndSendsTextWithoutComposerAttachments() {
+        val store = connected()
+        val source = "~~~dsh-ui\n{\"items\":[{\"type\":\"button\",\"label\":\"Submit\",\"action\":\"verify\"}]}\n~~~"
+        val message = response(store, store.selectChat("chief"), "chat",
+            """{"items":[{"kind":"bot","text":${JsonPrimitive(source)}}]}""").snapshot.messages.single()
+        val block = message.genuiSegments.single() as GenuiSegment
+        val action = """{"version":1,"action":"verify","payload":{"fields":{"answer":"test"}}}"""
+        assertNull(store.dispatchGenuiAction("researcher", message.id, block.id, block.contentVersion, action))
+        assertNull(store.dispatchGenuiAction("chief", message.id, block.id, "0".repeat(64), action))
+        val result = assertNotNull(store.dispatchGenuiAction("chief", message.id, block.id, block.contentVersion, action))
+        val request = assertNotNull(result.transition).requests.single()
+        val envelope = Json.parseToJsonElement(request.payload).jsonObject
+        assertEquals("send", envelope["endpoint"]?.jsonPrimitive?.content)
+        val payload = envelope.getValue("payload").jsonObject
+        assertEquals(setOf("sessionId", "text"), payload.keys)
+        assertEquals("chief", payload.getValue("sessionId").jsonPrimitive.content)
+        assertEquals("""[genui-action] verify {"fields":{"answer":"test"}}""", payload.getValue("text").jsonPrimitive.content)
+        val copy = """{"version":1,"action":"copy","payload":{"text":"copied"}}"""
+        assertEquals("copied", store.dispatchGenuiAction("chief", message.id, block.id, block.contentVersion, copy)?.action?.text)
+        store.selectChat("researcher")
+        assertNull(store.dispatchGenuiAction("chief", message.id, block.id, block.contentVersion, action))
+    }
+
+    @Test
+    fun readOnlyErrorViewKeepsItsHeadingBodyAndCodeAfterRestore() {
+        val store = connected()
+        val loaded = response(store, store.selectChat("chief"), "chat", """
+            {"items":[
+              {"kind":"view","title":"报错示例","view":{"type":"callout","tone":"bad",
+                "text":"**审批提交失败**\n\n网络连接异常，请检查网络后重试。\n\n错误代码：DEMO_NETWORK_ERROR（演示）"}},
+              {"kind":"view","title":"普通提示","view":{"type":"callout","tone":"info","text":"说明"}},
+              {"kind":"view","title":"组合提示","view":{"type":"stack","children":[
+                {"type":"text","text":"背景说明"},
+                {"type":"row","children":[{"type":"callout","tone":"bad","text":"另一个错误"}]}
+              ]}}
+            ]}
+        """.trimIndent()).snapshot.messages
+        assertEquals("view", loaded[0].kind)
+        assertEquals("报错示例", loaded[0].text)
+        val error = loaded[0].errorCallouts.single()
+        assertEquals("审批提交失败", error.heading)
+        assertEquals("网络连接异常，请检查网络后重试。\n\n错误代码：DEMO_NETWORK_ERROR（演示）", error.text)
+        assertNull(loaded[0].confirmation)
+        assertTrue(loaded[1].errorCallouts.isEmpty())
+        assertEquals("", loaded[2].errorCallouts.single().heading)
+        assertEquals("另一个错误", loaded[2].errorCallouts.single().text)
+        val reopened = SharedBotStore()
+        reopened.restoreCacheJson(store.exportCacheJson())
+        assertEquals(error, reopened.selectChat("chief").snapshot.messages[0].errorCallouts.single())
+    }
+
+    @Test
+    fun replyFooterSitsBelowTheLastBubbleOfEachTurnAndCopiesAllItsText() {
+        val store = connected()
+        val result = response(store, store.selectChat("chief"), "chat", """
+            {"items":[
+              {"kind":"bot","id":"older","sessionId":"archived","turn":5,"text":"较早会话","time":100},
+              {"kind":"bot","id":"first","sessionId":"active","turn":5,"text":"第一段","time":200},
+              {"kind":"event","id":"event","sessionId":"active","turn":5,"text":"协作动态"},
+              {"kind":"bot","id":"second","sessionId":"active","turn":5,"text":"第二段","time":300},
+              {"kind":"view","id":"card","sessionId":"active","turn":5,"title":"审批","time":400},
+              {"kind":"bot","id":"next","sessionId":"active","turn":6,"text":"下一轮","time":500},
+              {"kind":"view","id":"error","sessionId":"active","turn":6,"title":"报错示例","time":600,
+                "view":{"type":"callout","tone":"bad","text":"审批提交失败"}},
+              {"kind":"bot","id":"legacy","sessionId":"active","text":"旧历史"}
+            ]}
+        """.trimIndent()).snapshot
+        val decorations = result.replyDecorations
+        assertNull(decorations[result.messages[1].id])
+        assertNull(decorations[result.messages[3].id]?.footer)
+        assertEquals(true, decorations[result.messages[3].id]?.joinsNext)
+        val card = assertNotNull(decorations[result.messages[4].id])
+        assertTrue(card.joinsPrevious)
+        assertFalse(card.joinsNext)
+        assertNull(card.footer?.timeMs)
+        assertEquals("第一段\n\n第二段", card.footer?.actionText)
+        assertEquals("较早会话", decorations[result.messages[0].id]?.footer?.actionText)
+        assertEquals(100L, decorations[result.messages[0].id]?.footer?.timeMs)
+        assertEquals("下一轮", decorations[result.messages[5].id]?.footer?.actionText)
+        assertEquals(500L, decorations[result.messages[5].id]?.footer?.timeMs)
+        assertFalse(assertNotNull(decorations[result.messages[5].id]).joinsNext)
+        assertNull(decorations[result.messages[6].id])
+        assertEquals("旧历史", decorations[result.messages[7].id]?.footer?.actionText)
+    }
+
+    @Test
+    fun replyFootersSeparateRoomAuthorsAndWaitForTheLiveTurnToFinish() {
+        val snapshot = SharedBotSnapshot(chats = listOf(BotChat("room", "群聊", room = true, sessionId = "current")),
+            selectedChatId = "room", messages = listOf(
+                BotChatMessage("first", "post", "开头", botId = "a", turn = 1, sessionId = "current", timeMs = 100),
+                BotChatMessage("own-reply", "post", "另一人发言", botId = "b", turn = 1, sessionId = "current", timeMs = 300),
+                BotChatMessage("last", "post", "结尾", botId = "a", turn = 1, sessionId = "current", timeMs = 400),
+                BotChatMessage("stream:attempt", "bot", "等待同步"),
+            ), liveWork = mapOf("room" to BotLiveWork("working", "a", startedAtMs = 500, turnStartedAtMs = 200)))
+        assertEquals(setOf("own-reply"), snapshot.replyDecorations.keys)
+        val finished = snapshot.copy(liveWork = emptyMap()).replyDecorations
+        assertEquals(setOf("own-reply", "last"), finished.keys)
+        assertEquals("开头\n\n结尾", finished["last"]?.footer?.actionText)
+        assertFalse(assertNotNull(finished["last"]).joinsPrevious)
+    }
+
+    @Test
+    fun confirmationReceiptJoinsTheFollowingReplyOnlyWhenItIsInTheSameTurn() {
+        val session = "chief-session"
+        val receipt = BotChatMessage("receipt", "answer", "", sessionId = session, turn = 3, timeMs = 100,
+            confirmation = com.clarklevis.dsh.shared.facade.BotConfirmation("approval", "confirm", "审批", "", status = "accepted"))
+        val snapshot = SharedBotSnapshot(chats = listOf(BotChat("chief", "Chief", sessionId = session)),
+            selectedChatId = "chief", messages = listOf(
+                receipt,
+                BotChatMessage("middle", "bot", "已收到", sessionId = session, turn = 3, timeMs = 200),
+                BotChatMessage("tail", "bot", "继续处理", sessionId = session, turn = 3, timeMs = 300),
+                BotChatMessage("new-turn", "bot", "另一个请求", sessionId = session, turn = 4, timeMs = 400),
+            ))
+        val rows = snapshot.replyDecorations
+        assertFalse(assertNotNull(rows["receipt"]).joinsPrevious)
+        assertTrue(assertNotNull(rows["receipt"]).joinsNext)
+        assertTrue(assertNotNull(rows["middle"]).joinsPrevious)
+        assertTrue(assertNotNull(rows["middle"]).joinsNext)
+        assertTrue(assertNotNull(rows["tail"]).joinsPrevious)
+        assertNull(rows["tail"]?.footer?.timeMs)
+        assertEquals("已收到\n\n继续处理", rows["tail"]?.footer?.actionText)
+        assertFalse(assertNotNull(rows["new-turn"]).joinsPrevious)
+        assertEquals(400L, rows["new-turn"]?.footer?.timeMs)
+    }
+
+    @Test
+    fun confirmationUsesExactSessionAndActionAndKeepsOneCardAfterReply() {
+        val store = SharedBotStore()
+        val start = store.activate(true, true)
+        val card = """{"id":"demo","title":"审批演示","view":{"type":"stack","children":[
+            {"type":"text","text":"请审批这项演示申请。"},
+            {"type":"confirm","id":"accept-demo","confirmLabel":"同意","cancelLabel":"拒绝"}]}}"""
+        response(store, start, "state", """{"revision":1,"bots":[{"id":"chief","name":"Chief","sessionId":"session"}],
+           "views":{"session":$card,"hidden-session":$card}}""")
+        val opening = store.selectChat("chief")
+        val provisional = opening.snapshot.messages.single()
+        assertEquals("pending", provisional.confirmation?.status)
+        assertEquals("请审批这项演示申请。", provisional.confirmation?.detail)
+        assertTrue(store.answerConfirmation("hidden-session", "demo", true).requests.isEmpty())
+        val opened = response(store, opening, "chat", """{"sessionId":"session","items":[
+           {"kind":"bot","text":"已创建演示卡片。"},
+           {"kind":"view","pending":true,${card.drop(1)}]}""")
+        assertEquals(provisional.id, opened.snapshot.messages.last().id)
+        val submitting = store.answerConfirmation("session", "demo", false)
+        val payload = Json.parseToJsonElement(submitting.requests.single().payload).jsonObject["payload"]!!.jsonObject
+        assertEquals("session", payload["sessionId"]!!.jsonPrimitive.content)
+        assertEquals("demo", payload["viewId"]!!.jsonPrimitive.content)
+        assertEquals("accept-demo", payload["action"]!!.jsonPrimitive.content)
+        assertEquals("false", payload["values"]!!.jsonObject["confirmed"]!!.jsonPrimitive.content)
+        assertEquals("sending", submitting.snapshot.messages.last().confirmation?.status)
+        assertTrue(store.answerConfirmation("session", "demo", true).requests.isEmpty())
+        val acknowledged = response(store, submitting, "view-reply", "true")
+        assertEquals("rejected", acknowledged.snapshot.messages.last().confirmation?.status)
+        val synced = response(store, acknowledged, "chat", """{"sessionId":"session","items":[
+           {"kind":"answer","text":"[Answer to view card] 审批演示\nAnswer: cancelled","views":[$card],
+            "answers":[{"id":"demo","action":"accept-demo","values":{"confirmed":false}}]}]}""")
+        val receipt = synced.snapshot.messages.single { it.confirmation != null }
+        assertEquals(provisional.id, receipt.id)
+        assertEquals("rejected", receipt.confirmation?.status)
+        assertEquals("", receipt.text)
+    }
+
+    @Test
+    fun confirmationCannotBeAnsweredFromCachedHistoryOrWhenItsViewCannotBeFullyShown() {
+        val store = SharedBotStore()
+        val start = store.activate(true, true)
+        response(store, start, "state", """{"revision":1,"bots":[{"id":"chief","name":"Chief","sessionId":"session"}],
+            "views":{"session":{"id":"form","title":"需填表","view":{"type":"stack","children":[
+              {"type":"form","id":"fields","fields":[]},{"type":"confirm","id":"commit"}]}}}}""")
+        val opening = store.selectChat("chief")
+        val snapshot = response(store, opening, "chat", """{"sessionId":"session","items":[
+           {"kind":"view","id":"old","title":"旧审批","pending":true,"view":{"type":"confirm","id":"ok"}},
+           {"kind":"view","id":"form","title":"需填表","pending":true,"view":{"type":"form","id":"fields"}}]}""").snapshot
+        assertEquals("unavailable", snapshot.messages.first().confirmation?.status)
+        assertEquals("需填表", snapshot.messages.last().text)
+        assertTrue(store.answerConfirmation("session", "old", true).requests.isEmpty())
+        assertTrue(store.answerConfirmation("session", "form", true).requests.isEmpty())
+    }
+
+    @Test
+    fun liveBotPreviewAndTimeUpdateWithoutRosterRevision() {
+        val store = SharedBotStore()
+        val start = store.activate(true, true)
+        val sub = start.requests.first { it.requestType == "bot-subscribe" }.correlationId
+        response(store, start, "state", """
+            {"revision":4,"mainBotId":"chief","bots":[{"id":"chief","name":"Chief"},
+              {"id":"worker","name":"测试"},{"id":"other","name":"旧聊天","preview":"已有内容","lastAt":1000}],
+             "rooms":[{"id":"room","name":"项目组","preview":"群消息","lastAt":2000}]}
+        """.trimIndent())
+        val update = store.acceptJson("""
+            {"kind":"bot-event","subscriptionId":"$sub","botEvent":"message","botData":{"botId":"worker","item":{"seq":9}}}
+        """.trimIndent())
+        assertEquals("4", Json.parseToJsonElement(update.requests.single().payload)
+            .jsonObject["payload"]!!.jsonObject["since"]!!.jsonPrimitive.content)
+        val snapshot = response(store, update, "state", """
+            {"revision":4,"unchanged":true,"botTails":{
+               "worker":{"preview":"刚收到的回复","lastAt":3000},
+               "room":{"preview":"同名私聊摘要","lastAt":4000}},
+             "work":{"bots":{"worker":{"since":3000}}}}
+        """.trimIndent()).snapshot
+        val worker = snapshot.chats.first()
+        assertEquals("worker", worker.id)
+        assertEquals("刚收到的回复", worker.preview)
+        assertEquals(3000.0, worker.lastAt)
+        assertTrue(worker.running)
+        assertEquals("群消息", snapshot.chats.first { it.id == "room" }.preview)
+        assertEquals("已有内容", snapshot.chats.first { it.id == "other" }.preview)
+        assertEquals("worker", store.searchChats("刚收到").single().id)
+
+        val olderHost = response(store, store.refresh(), "state",
+            """{"revision":4,"unchanged":true,"work":{}}""").snapshot
+        assertEquals("刚收到的回复", olderHost.chats.first().preview)
+        assertFalse(olderHost.chats.first().running)
+    }
+
     private fun conversationStore(readOnly: Boolean = false): SharedBotStore {
         val store = SharedBotStore()
         val start = store.activate(true, true)
@@ -674,6 +936,27 @@ class SharedBotStoreTest {
         assertEquals(listOf("第一块", "第二块"), store.snapshot().messages.map { it.text })
         response(store, store.selectChat("chief"), "chat", page)
         assertEquals(2, store.snapshot().messages.size)
+    }
+
+    @Test
+    fun terminalFailureRefreshesOpenBotChatAndSurvivesHistoryReload() {
+        val store = SharedBotStore()
+        val start = store.activate(true, true)
+        val sub = start.requests.first { it.requestType == "bot-subscribe" }.correlationId
+        response(store, start, "state", """{"revision":1,"bots":[{"id":"chief","name":"Chief"}]}""")
+        val initial = """{"items":[{"kind":"user","seq":5,"text":"开始"}]}"""
+        response(store, store.selectChat("chief"), "chat", initial)
+        val refresh = store.acceptJson("""
+            {"kind":"bot-event","subscriptionId":"$sub","botEvent":"message","botData":{"botId":"chief"}}
+        """.trimIndent())
+        val page = """{"items":[{"kind":"user","seq":5,"text":"开始"},{"kind":"error","seq":8,
+            "failure":{"message":"模型拒绝请求","code":"INVALID_REQUEST","status":400}}]}"""
+        val failure = response(store, refresh, "chat", page).snapshot.messages.last()
+        assertEquals("error", failure.kind)
+        assertEquals("模型拒绝请求 (INVALID_REQUEST · HTTP 400)", failure.text)
+        val reloaded = response(store, store.selectChat("chief"), "chat", page).snapshot.messages
+        assertEquals(listOf("user", "error"), reloaded.map { it.kind })
+        assertEquals(failure.id, reloaded.last().id)
     }
 
     @Test

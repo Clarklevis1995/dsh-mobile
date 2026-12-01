@@ -12,6 +12,108 @@ struct ConversationTopSafeArea<Content: View>: View {
     }
 }
 
+private struct LegacyConversationBar<Title: View, Actions: View>: View {
+    @Environment(\.dismiss) private var dismiss
+    @ViewBuilder let title: () -> Title
+    @ViewBuilder let actions: () -> Actions
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Button {
+                dismiss()
+            } label: {
+                Image(systemName: "chevron.backward")
+                    .font(.system(size: 20, weight: .semibold))
+                    .legacyConversationControl()
+            }
+            .accessibilityLabel("返回")
+            .accessibilityIdentifier("legacy-conversation-back")
+
+            title()
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            HStack(spacing: 8, content: actions)
+                .fixedSize(horizontal: true, vertical: false)
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.primary)
+        .padding(.horizontal, 12)
+        .frame(minHeight: 64)
+        .background(.regularMaterial)
+    }
+}
+
+/// 旧版工具栏隐藏后，继续让当前会话使用导航控制器已有的边缘返回手势。
+private struct LegacyConversationBackGesture: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+    func updateUIViewController(_ controller: Controller, context: Context) {}
+
+    final class Controller: UIViewController, UIGestureRecognizerDelegate {
+        private weak var popGesture: UIGestureRecognizer?
+        private weak var previousDelegate: UIGestureRecognizerDelegate?
+        private var previouslyEnabled = false
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            guard let gesture = navigationController?.interactivePopGestureRecognizer, gesture.delegate !== self else { return }
+            popGesture = gesture
+            previousDelegate = gesture.delegate
+            previouslyEnabled = gesture.isEnabled
+            gesture.delegate = self
+            gesture.isEnabled = true
+        }
+
+        override func viewDidDisappear(_ animated: Bool) {
+            super.viewDidDisappear(animated)
+            guard let gesture = popGesture, gesture.delegate === self else { return }
+            gesture.delegate = previousDelegate
+            gesture.isEnabled = previouslyEnabled
+            popGesture = nil
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let navigationController else { return false }
+            return navigationController.viewControllers.count > 1 && navigationController.transitionCoordinator == nil
+        }
+    }
+}
+
+extension View {
+    @ViewBuilder
+    func legacyConversationNavigation<Title: View, Actions: View>(
+        enabled: Bool = true, @ViewBuilder title: @escaping () -> Title, @ViewBuilder actions: @escaping () -> Actions
+    ) -> some View {
+        if #unavailable(iOS 26.0), enabled {
+            self.toolbar(.hidden, for: .navigationBar)
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    LegacyConversationBar(title: title, actions: actions)
+                }
+                .background {
+                    LegacyConversationBackGesture()
+                        .frame(width: 0, height: 0)
+                        .allowsHitTesting(false)
+                }
+        } else {
+            self
+        }
+    }
+
+    @ViewBuilder
+    func legacyConversationControl() -> some View {
+        if #unavailable(iOS 26.0) {
+            self.frame(width: 44, height: 44)
+                .background(.thinMaterial, in: Circle())
+                .overlay {
+                    Circle().strokeBorder(.primary.opacity(0.10), lineWidth: 0.8)
+                        .allowsHitTesting(false)
+                }
+                .contentShape(Circle())
+        } else {
+            self
+        }
+    }
+}
+
 /// 明确选择软边缘，避免系统版本变化把滚动正文的渐进模糊切回硬质背景。
 struct ConversationScrollEdgeStyle: ViewModifier {
     @ViewBuilder

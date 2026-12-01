@@ -16580,6 +16580,35 @@ final class MarkdownTableRenderingTests: XCTestCase {
         XCTAssertEqual(workspaceRequests, 1)
     }
 
+    func testBotAttachmentReopensFromDiskWithNoGatewayRequest() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let png = try XCTUnwrap(UIGraphicsImageRenderer(size: CGSize(width: 40, height: 80)).image { context in
+            UIColor.red.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 40, height: 80))
+        }.pngData())
+        let cache = ImageAttachmentCache(directoryURL: directory)
+        let loader = MarkdownImageLoader(attachmentCache: cache)
+        var requests = 0
+        loader.sendBot = { [weak loader] text in
+            requests += 1
+            let request = try! JSONSerialization.jsonObject(with: Data(text.utf8)) as! [String: Any]
+            let result: [String: Any] = ["kind": "bot-result", "requestId": request["requestId"]!, "endpoint": "image",
+                "value": ["mime": "image/png", "data": png.base64EncodedString()]]
+            let json = String(decoding: try! JSONSerialization.data(withJSONObject: result), as: UTF8.self)
+            XCTAssertEqual(loader?.acceptBot(json), true)
+            return true
+        }
+        let downloaded = try await loader.loadBot(sessionID: "archived", attachmentID: "photo", path: nil, author: nil, preview: true)
+        XCTAssertEqual(downloaded, png)
+        XCTAssertEqual(requests, 1)
+        await cache.flushWrites()
+        cache.removeAllFromMemory()
+        let reopened = MarkdownImageLoader(attachmentCache: ImageAttachmentCache(directoryURL: directory))
+        let restored = try await reopened.loadBot(sessionID: "archived", attachmentID: "photo", path: nil, author: nil, preview: true)
+        XCTAssertEqual(restored, png, "重建图片加载器后，无网关也能读取本机磁盘缓存")
+    }
+
     func testSharedImageLoaderCancellationKeepsOtherWaitersAndReleasesQueuedRequests() async throws {
         let loader = MarkdownImageLoader()
         var requests: [[String: Any]] = []

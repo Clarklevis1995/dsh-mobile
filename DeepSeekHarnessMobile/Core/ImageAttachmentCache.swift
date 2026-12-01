@@ -62,9 +62,14 @@ final class ImageAttachmentCache: @unchecked Sendable {
     var epoch: UInt64 { Self.synchronized { Self.diskEpoch } }
     private func memoryKey(_ id: String) -> NSString { "\(directoryURL.path)|\(id)" as NSString }
 
+    func memoryData(for attachmentId: String) -> Data? {
+        guard let entry = Self.memory.object(forKey: memoryKey(attachmentId)), entry.expiresAt > now() else { return nil }
+        return entry.data
+    }
+
     /// UI 路径不会等待磁盘；缺失时后台恢复，完成后通知所在 timeline。
     func data(for attachmentId: String) -> Data? {
-        if let entry = Self.memory.object(forKey: memoryKey(attachmentId)), entry.expiresAt > now() { return entry.data }
+        if let data = memoryData(for: attachmentId) { return data }
         let start = Self.synchronized { reading.insert(attachmentId).inserted }
         if start {
             Task.detached(priority: .userInitiated) { [self] in
@@ -77,7 +82,7 @@ final class ImageAttachmentCache: @unchecked Sendable {
     }
 
     func loadData(for attachmentId: String) async -> Data? {
-        if let entry = Self.memory.object(forKey: memoryKey(attachmentId)), entry.expiresAt > now() { return entry.data }
+        if let data = memoryData(for: attachmentId) { return data }
         let ticket = epoch
         return await Task.detached(priority: .userInitiated) { [self] in
             let url = fileURL(for: attachmentId)

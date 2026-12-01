@@ -3,9 +3,18 @@ package com.clarklevis.dsh.shared.facade
 import com.clarklevis.dsh.shared.gateway.GatewayRequest
 import com.clarklevis.dsh.shared.gateway.GatewayRequests
 import com.clarklevis.dsh.shared.gateway.GatewayRequestLanePolicy
+import com.clarklevis.dsh.shared.projection.ConversationSegment
+import com.clarklevis.dsh.shared.projection.GenuiAction
+import com.clarklevis.dsh.shared.projection.GenuiActionCodec
+import com.clarklevis.dsh.shared.projection.GenuiActionType
+import com.clarklevis.dsh.shared.projection.GenuiBlockParser
+import com.clarklevis.dsh.shared.projection.GenuiSegment
+import com.clarklevis.dsh.shared.projection.GenuiSegmentState
 import com.clarklevis.dsh.shared.protocol.GatewayQuoteTextParts
 import com.clarklevis.dsh.shared.protocol.GatewayTextPart
+import com.clarklevis.dsh.shared.protocol.JsonValue
 import com.clarklevis.dsh.shared.protocol.PresentedFile
+import com.clarklevis.dsh.shared.protocol.failureText
 import com.clarklevis.dsh.shared.protocol.wireJson
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -83,12 +92,24 @@ data class BotChatMessage(
     val activity: String? = null,
     val questionAnswers: List<BotQuestionAnswer> = emptyList(),
     val files: List<PresentedFile> = emptyList(),
-    val turn: Long? = null
+    val turn: Long? = null,
+    val confirmation: BotConfirmation? = null,
+    val errorCallouts: List<BotErrorCallout> = emptyList(),
 ) {
     val quoteParts: List<GatewayTextPart> by lazy {
         if (kind == "user" && text.contains("> ")) GatewayQuoteTextParts.parse(text).orEmpty() else emptyList()
     }
+
+    val genuiSegments: List<ConversationSegment> by lazy {
+        if (kind != "bot" && kind != "post") emptyList()
+        else GenuiBlockParser.parse(id, text, isFinal = !streaming && !id.startsWith("stream:"))
+            .orEmpty().takeIf { segments ->
+                segments.any { it is GenuiSegment && it.state != GenuiSegmentState.INVALID }
+            }.orEmpty()
+    }
 }
+
+data class BotGenuiInteraction(val action: GenuiAction, val transition: SharedBotTransition? = null)
 
 @Serializable
 data class BotQuestionAnswer(val question: String, val choices: List<BotAnswerChoice>)
@@ -110,7 +131,12 @@ data class BotChatImage(
 data class BotSchedule(val id: String, val title: String, val status: String, val next: String, val botId: String? = null, val sessionId: String? = null)
 
 @Serializable
-data class BotLiveWork(val kind: String, val botId: String? = null, val startedAtMs: Long? = null)
+data class BotLiveWork(
+    val kind: String,
+    val botId: String? = null,
+    val startedAtMs: Long? = null,
+    val turnStartedAtMs: Long? = null,
+)
 
 data class BotChatIndicator(val running: Boolean, val unreadCount: Int) {
     val unreadText: String get() = if (unreadCount > 99) "99+" else unreadCount.toString()
@@ -203,6 +229,10 @@ data class SharedBotSnapshot(
 ) {
     fun unreadCount(chatId: String): Int = unreadCounts[chatId] ?: 0
 
+    val replyDecorations: Map<String, BotReplyDecoration> by lazy {
+        botReplyDecorations(messages, chats.firstOrNull { it.id == selectedChatId }, selectedChatId?.let(liveWork::get))
+    }
+
     fun chatIndicator(chatId: String): BotChatIndicator? {
         val running = chatId in liveWork
         val unread = unreadCount(chatId)
@@ -220,6 +250,7 @@ data class SharedBotSnapshot(
     fun visibleLiveWork(chatId: String): BotLiveWork? {
         val work = liveWork[chatId] ?: return null
         if (interactions.any { it.chatId == chatId }) return null
+        if (selectedChatId == chatId && messages.any { it.confirmation?.status in setOf("pending", "sending", "failed") }) return null
         if (work.kind == "thinking" && selectedChatId == chatId && messages.lastOrNull()?.streaming == true) return null
         return work
     }
@@ -266,12 +297,19 @@ class SharedBotStore {
     private val dirty = mutableSetOf<String>()
     private val optimistic = mutableMapOf<String, List<BotChatMessage>>()
     private val sessionChats = mutableMapOf<String, String>()
+    private var openConfirmations = emptyMap<String, BotConfirmation>()
+    private val confirmationStatuses = mutableMapOf<Pair<String, String>, String>()
     private val streams = linkedMapOf<String, BotChatMessage>()
     private val wantedAvatars = linkedMapOf<String, String>()
     private val attemptedAvatars = mutableMapOf<String, String>()
     private val outgoing = mutableListOf<GatewayRequest>()
 
-    private data class Pending(val endpoint: String, val chatId: String? = null, val older: Boolean = false, val part: Int = 0)
+    private data class ConfirmationReply(val sessionId: String, val card: BotConfirmation, val confirmed: Boolean) {
+        val key get() = sessionId to card.id
+    }
+
+    private data class Pending(val endpoint: String, val chatId: String? = null, val older: Boolean = false, val part: Int = 0,
+        val confirmationReply: ConfirmationReply? = null)
 
     fun snapshot(): SharedBotSnapshot = state
     fun snapshotJson(): String = wireJson.encodeToString(state)
@@ -343,6 +381,8 @@ class SharedBotStore {
                 uncertain = state.conversation.uncertain || state.conversation.saving,
                 error = if (state.conversation.saving) "uncertain" else state.conversation.error))
             markUncertain()
+            openConfirmations = emptyMap()
+            confirmationStatuses.entries.removeAll { it.value !in setOf("accepted", "rejected") }
             pending.clear()
             referenceRequest = null
             attemptedAvatars.clear()
@@ -495,6 +535,27 @@ class SharedBotStore {
     }
 
     fun sendMessage(text: String): SharedBotTransition = sendMessageWithAttachments(text, "[]", "[]")
+
+    fun dispatchGenuiAction(
+        chatId: String,
+        messageId: String,
+        blockId: String,
+        contentVersion: String,
+        actionJson: String,
+    ): BotGenuiInteraction? {
+        if (!foreground || state.selectedChatId != chatId || contentVersion.length != 64) return null
+        val message = state.messages.firstOrNull { it.id == messageId } ?: return null
+        if (message.genuiSegments.none { segment ->
+            segment is GenuiSegment && segment.id == blockId && segment.contentVersion == contentVersion &&
+                segment.state == GenuiSegmentState.READY && segment.interactive
+        }) return null
+        val action = GenuiActionCodec.decode(actionJson, blockId) ?: return null
+        if (action.type != GenuiActionType.SEND_MESSAGE) return BotGenuiInteraction(action)
+        val currentSession = state.chats.firstOrNull { it.id == chatId }?.sessionId
+        if (currentSession != null && message.sessionId.isNotEmpty() &&
+            message.sessionId != chatId && message.sessionId != currentSession) return null
+        return BotGenuiInteraction(action, sendMessage(action.text ?: return null))
+    }
 
     fun sendMessageWithAttachments(text: String, imagesJson: String, receiptsJson: String): SharedBotTransition =
         sendMentionMessage(text, text, imagesJson, receiptsJson)
@@ -751,6 +812,21 @@ class SharedBotStore {
         return result()
     }
 
+    fun answerConfirmation(sessionId: String, viewId: String, confirmed: Boolean): SharedBotTransition {
+        val chat = state.selectedChatId ?: return result()
+        val card = openConfirmations[sessionId]?.takeIf { it.id == viewId } ?: return result()
+        val reply = ConfirmationReply(sessionId, card, confirmed)
+        if (!state.connected || !state.writable || sessionChats[sessionId] != chat ||
+            state.messages.none { it.sessionId == sessionId && it.confirmation?.let { shown ->
+                shown.id == viewId && shown.status in setOf("pending", "failed")
+            } == true }) return result()
+        if (call("view-reply", buildJsonObject {
+                put("sessionId", sessionId); put("viewId", viewId); put("action", card.action)
+                put("values", buildJsonObject { put("confirmed", confirmed) })
+            }, chat, confirmationReply = reply) != null) confirmationStatuses[reply.key] = "sending"
+        return result()
+    }
+
     fun acceptJson(json: String): SharedBotTransition {
         val frame = runCatching { wireJson.parseToJsonElement(json) as? JsonObject }.getOrNull() ?: return result()
         when (frame.text("kind")) {
@@ -775,8 +851,9 @@ class SharedBotStore {
             }
             "bot-result" -> {
                 val id = frame.text("requestId") ?: return result()
-                val request = pending.remove(id) ?: return result()
+                val request = pending[id] ?: return result()
                 if (frame.text("endpoint") != request.endpoint) return result()
+                pending.remove(id)
                 reply(id, request, frame["value"])
             }
             "error" -> frame.text("requestId")?.let { failed(it, frame.text("code") ?: "bot-request-failed", frame.text("message")) }
@@ -839,6 +916,7 @@ class SharedBotStore {
                 revision = version
                 val unchanged = obj["unchanged"] == JsonPrimitive(true)
                 val work = obj["work"] as? JsonObject
+                val previousConfirmations = openConfirmations
                 if (!unchanged) {
                     sessionChats.clear()
                     (obj.array("bots") + obj.array("rooms")).forEach { entry ->
@@ -889,10 +967,31 @@ class SharedBotStore {
                         wantedAvatars[id] = ref
                     }
                     attemptedAvatars.keys.retainAll(wantedAvatars.keys)
-                } else if (work != null) {
-                    state = state.copy(chats = state.chats.map { chat -> chat.copy(running =
-                        ((work[if (chat.room) "rooms" else "bots"] as? JsonObject)?.get(chat.id))
-                            ?.let { it != JsonNull && (it !is JsonArray || it.isNotEmpty()) } == true) })
+                } else {
+                    // 同一版本的团队目录仍可携带最新私聊摘要。
+                    val tails = obj["botTails"] as? JsonObject
+                    if (work != null || tails != null) {
+                        val chats = state.chats.map { chat ->
+                            val tail = if (chat.room) null else tails?.get(chat.id) as? JsonObject
+                            val activity = (work?.get(if (chat.room) "rooms" else "bots") as? JsonObject)?.get(chat.id)
+                            val running = if (work == null) chat.running
+                                else activity != null && activity != JsonNull && (activity !is JsonArray || activity.isNotEmpty())
+                            chat.copy(
+                                running = running,
+                                preview = (tail?.get("preview") as? JsonPrimitive)?.takeIf { it.isString }?.content ?: chat.preview,
+                                lastAt = (tail?.get("lastAt") as? JsonPrimitive)?.doubleOrNull
+                                    ?.takeIf { it.isFinite() && it >= 0 } ?: chat.lastAt
+                            )
+                        }
+                        state = state.copy(chats = if (tails == null) chats else chats.sortedByDescending { it.lastAt })
+                    }
+                }
+                if (!unchanged || "views" in obj) {
+                    openConfirmations = (obj["views"] as? JsonObject).orEmpty().mapNotNull { (session, value) ->
+                        if (session !in sessionChats) return@mapNotNull null
+                        val card = (value as? JsonObject)?.let(::decodeBotConfirmation) ?: return@mapNotNull null
+                        session to card
+                    }.toMap()
                 }
                 if (work != null || !unchanged) {
                     state = state.copy(liveWork = if (work == null) emptyMap() else liveStatus(work))
@@ -917,7 +1016,11 @@ class SharedBotStore {
                         (approval["detail"] as? JsonObject)?.text("text").orEmpty())
                 }
                 state = state.copy(interactions = interactions)
-                state.selectedChatId?.let { if (it !in histories) readChat(it) }
+                state.selectedChatId?.let { chat ->
+                    if (chat !in histories || state.chats.firstOrNull { it.id == chat }?.sessionId?.let {
+                            previousConfirmations[it] != openConfirmations[it]
+                        } == true) readChat(chat)
+                }
                 if (stateDirty) { stateDirty = false; readState() }
             }
             "avatar" -> {
@@ -1044,14 +1147,20 @@ class SharedBotStore {
                     val activity = item.text("event")?.takeIf {
                         kind == "event" && it in setOf("bot-created", "bot-messaged") && !item.text("name").isNullOrBlank()
                     }
-                    BotChatMessage("$base:$block", kind, if (activity == null) messageText(item) else "",
+                    val confirmation = decodeBotConfirmationHistory(item, kind)
+                    if (confirmation?.status in setOf("accepted", "rejected")) {
+                        confirmationStatuses.remove(sessionId to requireNotNull(confirmation).id)
+                    }
+                    BotChatMessage(confirmation?.let { confirmationMessageId(sessionId, it.id) } ?: "$base:$block",
+                        kind, if (activity == null && confirmation == null) messageText(item) else "",
                         item.text("name").orEmpty(), item.text("botId"),
                         timeMs = (item["time"] as? JsonPrimitive)?.longOrNull?.takeIf { it in 1..253402300799999L },
                         activity = activity,
                         questionAnswers = if (kind == "answer") questionAnswers(item) else emptyList(),
+                        errorCallouts = decodeBotErrorCallouts(item, kind),
                         files = files,
                         turn = (item["turn"] as? JsonPrimitive)?.longOrNull?.takeIf { it >= 0 },
-                        sessionId = sessionId, images = item.array("imageRefs").take(20).mapNotNull { value ->
+                        sessionId = sessionId, confirmation = confirmation, images = item.array("imageRefs").take(20).mapNotNull { value ->
                             val ref = value as? JsonObject ?: return@mapNotNull null
                             val attachment = ref.text("attachmentId")?.takeIf { it.isNotBlank() && it.length <= 512 }
                                 ?: return@mapNotNull null
@@ -1096,6 +1205,24 @@ class SharedBotStore {
                 readState()
                 state.selectedChatId?.let { readChat(it) }
             }
+            "view-reply" -> {
+                val submitted = request.confirmationReply ?: return
+                confirmationStatuses[submitted.key] = if (value == JsonPrimitive(true) || obj.text("issueReportResult") != null) {
+                    if (submitted.confirmed) "accepted" else "rejected"
+                } else "failed"
+                if (confirmationStatuses[submitted.key] != "failed") {
+                    // 即使主机先从 state 移除卡片，聊天也保留这次已确认的回执。
+                    val chat = request.chatId ?: return
+                    val rows = histories[chat].orEmpty()
+                    val id = confirmationMessageId(submitted.sessionId, submitted.card.id)
+                    if (rows.none { it.id == id }) {
+                        histories[chat] = rows + BotChatMessage(id, "view", "", sessionId = submitted.sessionId,
+                            confirmation = submitted.card.copy(status = confirmationStatuses.getValue(submitted.key)))
+                    }
+                }
+                readState()
+                request.chatId?.let { readChat(it) }
+            }
             "schedules", "schedule-create", "schedule-delete" -> state = state.copy(
                 roleSaving = if (request.endpoint == "schedules") state.roleSaving else false,
                 schedulesAvailable = obj["available"] == JsonPrimitive(true),
@@ -1123,6 +1250,8 @@ class SharedBotStore {
                     if (boot != null && boot != nextBoot) {
                         revision = -1
                         histories.clear(); cursors.clear(); streams.clear()
+                        openConfirmations = emptyMap()
+                        confirmationStatuses.clear()
                     }
                     updateNoticeBoot(nextBoot, data.noticeSequence() ?: 0L)
                     noticeTip = maxOf(noticeTip, data.noticeSequence() ?: 0L)
@@ -1236,17 +1365,16 @@ class SharedBotStore {
                 val entry: JsonObject?
                 val started: Long?
                 val author: String?
+                val turn = turns?.epoch(chat.sessionId ?: chat.id)
                 if (chat.room) {
                     entry = rooms?.array(chat.id).orEmpty().filterIsInstance<JsonObject>()
                         .maxWithOrNull(compareBy({ !it.text("tool").isNullOrBlank() }, { it.epoch("since") ?: 0 }))
-                    val turn = turns?.epoch(chat.sessionId ?: chat.id)
                     if (entry == null && turn == null) continue
                     started = entry?.epoch("since") ?: turn
                     author = entry?.text("botId")?.takeIf { it in chat.memberIds }
                 } else {
                     val session = chat.sessionId ?: chat.id
                     entry = (bots?.get(chat.id) as? JsonObject)?.takeIf { it.text("roomId") == null }
-                    val turn = turns?.epoch(session)
                     if (entry == null && turn == null) continue
                     started = listOfNotNull(entry?.epoch("since"), turn, steered?.epoch(session)).maxOrNull()
                     author = chat.id
@@ -1260,7 +1388,7 @@ class SharedBotStore {
                     "image" in tool || "photo" in tool -> "image"
                     else -> "working"
                 }
-                put(chat.id, BotLiveWork(kind, author, started))
+                put(chat.id, BotLiveWork(kind, author, started, turn))
             }
         }
     }
@@ -1306,6 +1434,7 @@ class SharedBotStore {
     }
 
     private fun messageText(item: JsonObject): String = item.text("text") ?: when (item.text("kind")) {
+        "error" -> failureText(item["failure"]?.let(JsonValue::fromJsonElement)).orEmpty()
         "event" -> item.text("event").orEmpty()
         "answer" -> item.text("answer").orEmpty()
         "view" -> item.text("title").orEmpty()
@@ -1387,6 +1516,12 @@ class SharedBotStore {
 
     private fun failed(id: String, code: String, detail: String? = null) {
         val request = pending.remove(id) ?: return
+        request.confirmationReply?.let {
+            confirmationStatuses[it.key] = if (code == "bot/stale") "closed" else "failed"
+            readState()
+            request.chatId?.let { chat -> readChat(chat) }
+            return
+        }
         if (request.endpoint in setOf("create-room", "set-flags") || id == conversationSend) {
             val uncertain = code in setOf("bot-timeout", "request-timeout", "timeout", "disconnected", "connection-lost", "not-connected", "bot-invalid-response")
             if (id == conversationSend) {
@@ -1455,12 +1590,12 @@ class SharedBotStore {
     }
 
     private fun call(endpoint: String, payload: JsonObject = JsonObject(emptyMap()), chat: String? = null,
-        older: Boolean = false, part: Int = 0): String? {
+        older: Boolean = false, part: Int = 0, confirmationReply: ConfirmationReply? = null): String? {
         if (pending.size >= 32 || (endpoint !in setOf("send", "send-attachments") && pending.values.any {
             it.endpoint == endpoint && it.chatId == chat
         })) return null
         val id = nextId()
-        pending[id] = Pending(endpoint, chat, older, part)
+        pending[id] = Pending(endpoint, chat, older, part, confirmationReply)
         outgoing += GatewayRequests.botCall(endpoint, payload.toString(), id)
         return id
     }
@@ -1518,10 +1653,39 @@ class SharedBotStore {
     private fun result(): SharedBotTransition {
         val selected = state.selectedChatId
         state = state.copy(messages = if (selected == null) emptyList() else
-            displayHistory(selected) + optimistic[selected].orEmpty() + streams.values.filter { it.text.isNotEmpty() },
+            displayConfirmations(selected, displayHistory(selected)) + optimistic[selected].orEmpty() + streams.values.filter { it.text.isNotEmpty() },
             hasEarlier = selected != null && cursors[selected] != null,
             attachmentSending = pending.values.any { it.endpoint == "send-attachments" && it.chatId == selected })
         return SharedBotTransition(state, outgoing.toList()).also { outgoing.clear() }
+    }
+
+    private fun confirmationMessageId(session: String, id: String) = "view:${session.length}:$session:$id"
+
+    private fun displayConfirmations(chat: String, history: List<BotChatMessage>): List<BotChatMessage> {
+        val active = openConfirmations.filterKeys { sessionChats[it] == chat }
+        fun status(session: String, card: BotConfirmation): BotConfirmation {
+            if (card.status != "pending") return card
+            val saved = confirmationStatuses[session to card.id]
+            val available = state.connected && state.writable && active[session]?.id == card.id
+            return card.copy(status = when {
+                saved in setOf("accepted", "rejected", "closed", "sending") -> requireNotNull(saved)
+                available -> saved ?: "pending"
+                else -> "unavailable"
+            })
+        }
+        if (active.isEmpty() && history.none { it.confirmation != null }) return history
+        val rows = history.map { message ->
+            message.confirmation?.let { historical ->
+                val latest = active[message.sessionId]?.takeIf { historical.status == "pending" && it.id == historical.id }
+                message.copy(confirmation = status(message.sessionId, latest ?: historical))
+            } ?: message
+        }
+        val fallback = active.mapNotNull { (session, card) ->
+            val id = confirmationMessageId(session, card.id)
+            if (rows.any { it.id == id }) null else BotChatMessage(id, "view", "",
+                sessionId = session, confirmation = status(session, card))
+        }
+        return rows + fallback
     }
 
     private fun JsonObject.text(key: String): String? = (get(key) as? JsonPrimitive)?.contentOrNull

@@ -55,6 +55,8 @@
       -webkit-text-size-adjust: 100%;
     }
     #genui-root {
+      /* Keep descendant margins inside the box measured for native resizing. */
+      display: flow-root;
       width: 100%;
       min-height: 1px;
       overflow-x: clip;

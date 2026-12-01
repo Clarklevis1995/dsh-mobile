@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "snapshot": {},
+  "previewState": {
+    "revision": 1,
+    "mainBotId": "chief",
+    "bots": [
+      { "id": "chief", "sessionId": "chief-session", "name": "Chief", "role": "Chief of Staff" }
+    ],
+    "views": {
+      "chief-session": {
+        "id": "demo", "title": "审批演示",
+        "view": {
+          "type": "stack",
+          "children": [
+            { "type": "text", "text": "请审批这项演示申请。你也可以在其他设备查看审核进度，处理结果会保留在聊天里。" },
+            { "type": "confirm", "id": "allow-demo", "confirmLabel": "同意", "cancelLabel": "拒绝" }
+          ]
+        }
+      }
+    }
+  },
+  "histories": {
+    "chief": [
+      { "id": "request", "kind": "user", "text": "你给我创建一个审批弹窗", "timeMs": 1794794580000 },
+      { "id": "introduction", "kind": "bot", "text": "可以，先给你一个演示版审批弹窗。", "sessionId": "chief-session", "turn": 4, "timeMs": 1794794581000 },
+      { "id": "explanation", "kind": "bot", "text": "这次只演示流程。", "sessionId": "chief-session", "turn": 4, "timeMs": 1794794582000 },
+      {
+        "id": "view:13:chief-session:demo", "kind": "view", "sessionId": "chief-session",
+        "text": "", "turn": 4, "timeMs": 1794794583000,
+        "confirmation": {
+          "id": "demo", "action": "allow-demo", "title": "审批演示", "detail": ""
+        }
+      }
+    ]
+  },
+  "optimistic": {}
+}

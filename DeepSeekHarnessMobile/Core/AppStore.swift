@@ -960,7 +960,7 @@ final class AppStore: ObservableObject {
     private var conversationHistoryWorkerIDs: [String: UUID] = [:]
     /// Decoded bytes live outside the raw/history message models. A bounded
     /// memory layer fronts a seven-day, purgeable on-disk cache.
-    private let workspaceMarkdownImages = MarkdownImageLoader()
+    private let workspaceMarkdownImages: MarkdownImageLoader
     private let imageAttachmentCache: ImageAttachmentCache
     private var attachmentLoaders: [String: AttachmentLoader] = [:]
     private var imageAttachmentRequests: [String: AttachmentLoadRequest] = [:]
@@ -1040,6 +1040,7 @@ final class AppStore: ObservableObject {
         self.gatewayLocalID = gatewayLocalID
         self.fileUploads = FileUploadController(gatewayID: gatewayLocalID)
         imageAttachmentCache = ImageAttachmentCache(directoryURL: FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?.appendingPathComponent("GatewayAttachments/\(gatewayLocalID)", isDirectory: true))
+        workspaceMarkdownImages = MarkdownImageLoader(attachmentCache: imageAttachmentCache)
         slashCommands = kmpSlashCommandStore.snapshot()
         self.preferences = preferences
         self.appearanceDefaults = appearanceDefaults

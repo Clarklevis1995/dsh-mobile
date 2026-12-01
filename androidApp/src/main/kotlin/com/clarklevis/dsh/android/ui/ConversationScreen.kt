@@ -128,6 +128,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
@@ -192,6 +193,7 @@ import com.clarklevis.dsh.android.localization.appTextKey
 import com.clarklevis.dsh.android.platform.AndroidAttachmentThumbnailer
 import com.clarklevis.dsh.android.platform.AndroidImagePreprocessor
 import com.clarklevis.dsh.android.platform.AndroidPreparedImage
+import com.clarklevis.dsh.shared.facade.BotErrorCallout
 import com.clarklevis.dsh.shared.facade.VoiceInputInteraction
 import com.clarklevis.dsh.shared.gateway.GatewayConnectionState
 import com.clarklevis.dsh.shared.projection.ConversationItem
@@ -2959,7 +2961,7 @@ private fun ConversationRow(
         }
         ConversationItemKind.ASSISTANT -> AssistantMessage(item, thumbnails, attachmentStates, onRetryAttachment, onPreviewImages)
         ConversationItemKind.STATUS -> StatusRow(item)
-        ConversationItemKind.SYSTEM -> SystemRow(item)
+        ConversationItemKind.SYSTEM -> ConversationSystemNotice(item.title, item.text, item.isError)
         else -> Unit
     }
 }
@@ -3869,16 +3871,44 @@ private fun StatusRow(item: ConversationItem) {
 }
 
 @Composable
-private fun SystemRow(item: ConversationItem) {
+internal fun ConversationSystemNotice(
+    title: String,
+    text: String,
+    isError: Boolean,
+    modifier: Modifier = Modifier,
+    errorCallouts: List<BotErrorCallout> = emptyList(),
+) {
+    val tint = if (isError) Color.Red else DshColors.Ocean
+    val detailColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
     Row(
-        Modifier.fillMaxWidth().padding(vertical = 6.dp)
-            .background((if (item.isError) Color.Red else DshColors.Ocean).copy(alpha = 0.06f), RoundedCornerShape(11.dp)).padding(10.dp)
+        modifier.fillMaxWidth().padding(vertical = 6.dp)
+            .background(tint.copy(alpha = 0.06f), RoundedCornerShape(11.dp)).padding(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(9.dp)
     ) {
-        Text(if (item.isError) "!" else "⌁", color = if (item.isError) Color.Red else DshColors.Ocean)
-        Spacer(Modifier.width(9.dp))
-        Column {
-            Text(item.title, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-            if (item.text.isNotEmpty()) Text(item.text, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+        if (isError) {
+            Canvas(Modifier.size(16.dp)) {
+                drawCircle(tint)
+                val mark = size.width * 0.1f
+                drawLine(Color.White, Offset(center.x, size.height * 0.28f),
+                    Offset(center.x, size.height * 0.55f), strokeWidth = mark, cap = StrokeCap.Round)
+                drawCircle(Color.White, mark / 2, Offset(center.x, size.height * 0.73f))
+            }
+        } else {
+            Text("⌁", color = tint)
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            if (title.isNotEmpty()) Text(title, fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.SemiBold)
+            if (text.isNotEmpty()) Text(text, fontSize = 12.sp, lineHeight = 16.sp, color = detailColor)
+            for (notice in errorCallouts) {
+                Column(Modifier.padding(top = 3.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    if (notice.heading.isNotEmpty() && notice.heading != title) {
+                        Text(notice.heading, fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    if (notice.text.isNotEmpty()) {
+                        Text(notice.text, fontSize = 12.sp, lineHeight = 16.sp, color = detailColor)
+                    }
+                }
+            }
         }
     }
 }

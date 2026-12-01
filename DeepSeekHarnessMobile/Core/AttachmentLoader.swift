@@ -90,6 +90,7 @@ final class MarkdownImageLoader {
     private struct Pending {
         let key: String
         let source: Source
+        let cacheEpoch: UInt64?
         var waiters: [UUID: CheckedContinuation<Data, Error>]
     }
 
@@ -97,6 +98,7 @@ final class MarkdownImageLoader {
     var sendBot: ((String) -> Bool)?
     private let store = SharedWorkspaceFileStore()
     private let cache = NSCache<NSString, NSData>()
+    private let attachmentCache: ImageAttachmentCache?
     private var queue: [Pending] = []
     private var active: Pending?
     private var requestID: String?
@@ -104,7 +106,8 @@ final class MarkdownImageLoader {
     private var timeout: Task<Void, Never>?
     private static let maximumBytes = 32 * 1024 * 1024
 
-    init() {
+    init(attachmentCache: ImageAttachmentCache? = nil) {
+        self.attachmentCache = attachmentCache
         cache.totalCostLimit = Self.maximumBytes
         cache.countLimit = 32
     }
@@ -116,10 +119,20 @@ final class MarkdownImageLoader {
 
     func loadBot(sessionID: String, attachmentID: String?, path: String?, author: String?, preview: Bool) async throws -> Data {
         let transfer = SharedBotImageTransfer(sessionId: sessionID, attachmentId: attachmentID, path: path, author: author, preview: preview)
-        return try await enqueue(key: "bot:" + transfer.endpoint + transfer.payloadJson(), source: .bot(transfer))
+        let cacheKey = transfer.attachmentCacheKey
+        if let cacheKey, let attachmentCache {
+            let diskData = await attachmentCache.loadData(for: cacheKey)
+            // 读盘期间，同一附件可能已经由另一个等待者下载完成。
+            if let data = attachmentCache.memoryData(for: cacheKey) ?? diskData, Self.isValidImage(data) {
+                try Task.checkCancellation()
+                return data
+            }
+        }
+        return try await enqueue(key: cacheKey ?? ("bot:" + transfer.endpoint + transfer.payloadJson()), source: .bot(transfer),
+                                 cacheEpoch: cacheKey == nil ? nil : attachmentCache?.epoch)
     }
 
-    private func enqueue(key: String, source: Source) async throws -> Data {
+    private func enqueue(key: String, source: Source, cacheEpoch: UInt64? = nil) async throws -> Data {
         try Task.checkCancellation()
         if let data = cache.object(forKey: key as NSString) { return data as Data }
         let waiterID = UUID()
@@ -131,7 +144,7 @@ final class MarkdownImageLoader {
                     queue[index].waiters[waiterID] = continuation
                     return
                 }
-                queue.append(Pending(key: key, source: source, waiters: [waiterID: continuation]))
+                queue.append(Pending(key: key, source: source, cacheEpoch: cacheEpoch, waiters: [waiterID: continuation]))
                 startNext()
             }
         } onCancel: {
@@ -250,13 +263,21 @@ final class MarkdownImageLoader {
         _ = store.reset(sessionId: nil)
         bytes = Data()
         let validated = result.flatMap { data -> Result<Data, Error> in
-            guard let dimensions = GatewayImageInspector.dimensions(of: data), dimensions.width > 0, dimensions.height > 0,
-                  dimensions.width <= 16_384, dimensions.height <= 16_384,
-                  dimensions.width * dimensions.height <= 80_000_000 else { return .failure(URLError(.cannotDecodeContentData)) }
-            cache.setObject(data as NSData, forKey: pending.key as NSString, cost: data.count)
+            guard Self.isValidImage(data) else { return .failure(URLError(.cannotDecodeContentData)) }
+            if let epoch = pending.cacheEpoch {
+                attachmentCache?.store(data, for: pending.key, expectedEpoch: epoch)
+            } else {
+                cache.setObject(data as NSData, forKey: pending.key as NSString, cost: data.count)
+            }
             return .success(data)
         }
         pending.waiters.values.forEach { $0.resume(with: validated) }
         startNext()
+    }
+
+    private static func isValidImage(_ data: Data) -> Bool {
+        guard let dimensions = GatewayImageInspector.dimensions(of: data) else { return false }
+        return (1...16_384).contains(dimensions.width) && (1...16_384).contains(dimensions.height)
+            && dimensions.width * dimensions.height <= 80_000_000
     }
 }

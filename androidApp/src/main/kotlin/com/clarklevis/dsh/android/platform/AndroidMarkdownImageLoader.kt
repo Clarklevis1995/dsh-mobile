@@ -52,15 +52,19 @@ internal class AndroidMarkdownImageLoader(
     fun cached(session: String, source: String): MarkdownImageAsset? = images.get(key(session, source))
 
     suspend fun load(session: String, workspaceSession: String, source: String, supportsResolve: Boolean,
-                     reference: GatewayImageAttachment?): MarkdownImageAsset = loadImage(key(session, source), 1024, persist = true) {
-        reference?.let { readAttachment(session, it.attachmentId) } ?: cache.read(key(session, source))
-            ?: if (source.startsWith("https://", true) || source.startsWith("http://", true)) remote(source)
+                     reference: GatewayImageAttachment?): MarkdownImageAsset {
+        val key = key(session, source)
+        return loadImage(key, 1024, diskKey = key, readLocal = { reference?.let { readAttachment(session, it.attachmentId) } }) {
+            if (source.startsWith("https://", true) || source.startsWith("http://", true)) remote(source)
             else download(session, workspaceSession, source, supportsResolve)
+        }
     }
 
     suspend fun loadBot(session: String, attachment: String?, path: String?, author: String?, preview: Boolean): MarkdownImageAsset {
         val transfer = SharedBotImageTransfer(session, attachment, path, author, preview)
-        return loadImage("bot:" + transfer.endpoint + transfer.payloadJson(), if (preview) 1024 else 4096, persist = false) {
+        val diskKey = transfer.attachmentCacheKey
+        val key = diskKey ?: ("bot:" + transfer.endpoint + transfer.payloadJson())
+        return loadImage(key, if (preview) 1024 else 4096, diskKey = diskKey) {
             while (!transfer.finished) {
                 val part = callBot(transfer.endpoint, Json.parseToJsonElement(transfer.payloadJson()).jsonObject)
                 check(transfer.acceptJson(part.toString())) { "Invalid image transfer" }
@@ -69,14 +73,30 @@ internal class AndroidMarkdownImageLoader(
         }
     }
 
-    private suspend fun loadImage(key: String, maximumSide: Int, persist: Boolean, read: suspend () -> ByteArray): MarkdownImageAsset =
+    private suspend fun loadImage(
+        key: String,
+        maximumSide: Int,
+        diskKey: String?,
+        readLocal: suspend () -> ByteArray? = { null },
+        download: suspend () -> ByteArray
+    ): MarkdownImageAsset =
         withContext(Dispatchers.Main.immediate) {
             images.get(key)?.let { return@withContext it }
             val job = pending[key] ?: scope.async {
                 withTimeout(60_000) { permits.withPermit {
-                    val bytes = read()
-                    val asset = decode(bytes, maximumSide)
-                    if (persist) cache.write(key, bytes)
+                    val localBytes = readLocal()
+                    val cachedAsset = if (localBytes == null) diskKey?.let { cache.read(it) }?.let {
+                        try {
+                            decode(it, maximumSide)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            null
+                        }
+                    } else null
+                    val asset = cachedAsset ?: decode(localBytes ?: download(), maximumSide).also {
+                        if (diskKey != null) cache.write(diskKey, it.bytes)
+                    }
                     images.put(key, asset)
                     asset
                 } }

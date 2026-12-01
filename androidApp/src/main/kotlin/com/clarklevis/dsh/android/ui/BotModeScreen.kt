@@ -17,6 +17,7 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -38,6 +39,9 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.HorizontalDivider
@@ -79,6 +83,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
@@ -120,6 +125,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import com.clarklevis.dsh.shared.facade.BotAvatarLayout
+import com.clarklevis.dsh.shared.facade.BotApprovalColors
 import com.clarklevis.dsh.shared.facade.BotBubblePalette
 import com.clarklevis.dsh.shared.facade.BotMentionCandidate
 import com.clarklevis.dsh.shared.facade.BotMentionDraft
@@ -128,9 +134,14 @@ import com.clarklevis.dsh.shared.facade.BotMentions
 import com.clarklevis.dsh.shared.facade.BotChat
 import com.clarklevis.dsh.shared.facade.BotChatIndicator
 import com.clarklevis.dsh.shared.facade.BotChatMessage
+import com.clarklevis.dsh.shared.facade.BotConfirmation
+import com.clarklevis.dsh.shared.facade.BotReplyDecoration
+import com.clarklevis.dsh.shared.facade.BotReplyFooter
 import com.clarklevis.dsh.shared.facade.BotLiveWork
 import com.clarklevis.dsh.shared.facade.BotInteraction
 import com.clarklevis.dsh.shared.facade.SharedBotSnapshot
+import com.clarklevis.dsh.shared.projection.GenuiSegment
+import com.clarklevis.dsh.shared.projection.MarkdownSegment
 import com.clarklevis.dsh.shared.protocol.PresentedFile
 
 private data class BotColors(
@@ -771,6 +782,7 @@ private fun BotChatHeader(
     val quoteRequest = remember(chatId) { mutableStateOf<String?>(null) }
     val onReply: (String) -> Unit = remember(quoteRequest) { { quoteRequest.value = it } }
     var question by remember { mutableStateOf<BotInteraction?>(null) }
+    var genuiDetails by remember(chatId) { mutableStateOf<String?>(null) }
     val scroll = key(chatId) { rememberLazyListState() }
     var openedToBottom by remember(chatId) { mutableStateOf(false) }
     var pinnedToBottom by remember(chatId) { mutableStateOf(true) }
@@ -860,16 +872,22 @@ private fun BotChatHeader(
                 val bubbleAreaWidth = maxWidth.coerceAtMost(780.dp)
                 LazyColumn(Modifier.fillMaxSize().testTag("bot.timeline"), state = scroll,
                     contentPadding = ComposerViewportPadding(bottomHeight, topInset + 18.dp, 22.dp),
-                    verticalArrangement = Arrangement.spacedBy(18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    if (state.hasEarlier) item { Text(appText("加载更早消息"), Modifier.clickable(enabled = !state.historyLoading && state.connected && state.supported) { holder.loadEarlierBotMessages() }, color = colors.purple) }
-                    if (showsHistoryLoading) item { Text(appText("正在读取聊天"), color = colors.secondary) }
+                    horizontalAlignment = Alignment.CenterHorizontally) {
+                    if (state.hasEarlier) item {
+                        Text(appText("加载更早消息"), Modifier.clickable(enabled = !state.historyLoading && state.connected && state.supported) { holder.loadEarlierBotMessages() }, color = colors.purple)
+                        if (showsHistoryLoading || hasTimelineContent) Spacer(Modifier.height(18.dp))
+                    }
+                    if (showsHistoryLoading) item {
+                        Text(appText("正在读取聊天"), color = colors.secondary)
+                        if (hasTimelineContent) Spacer(Modifier.height(18.dp))
+                    }
                     items(state.messages, key = { it.id }, contentType = { it.kind }) { message ->
+                        val decoration = state.replyDecorations[message.id]
+                        val footer = decoration?.footer
                         val openFile: (String) -> Unit = { path ->
                             focus.clearFocus()
                             holder.openBotFile(chatId, message.id, path)
                         }
-                        val replyAction = onReply.takeIf { (message.kind == "bot" || message.kind == "post") &&
-                            !message.streaming && message.text.isNotBlank() }
                         val showsBody = message.kind != "file" &&
                             (message.files.isEmpty() || message.text.isNotEmpty() || message.images.isNotEmpty())
                         if (showsBody) {
@@ -879,7 +897,10 @@ private fun BotChatHeader(
                             val knownFiles = if (containsInlineCode) deliveredBySession[message.sessionId].orEmpty() else emptyList()
                             BotBubble(holder, message, chat, author, author?.id == state.mainBotId, bubbleAreaWidth,
                                 palette.rgb(message.botId ?: author?.id, dark = night), colors, showProfile,
-                                onPreviewImage, replyAction, knownFiles, openFile)
+                                onPreviewImage, decoration, onReply, knownFiles, openFile, onGenuiDetails = { details ->
+                                    focus.clearFocus()
+                                    genuiDetails = details
+                                })
                         }
                         if (message.files.isNotEmpty()) {
                             Column(
@@ -892,12 +913,13 @@ private fun BotChatHeader(
                                 message.files.forEach { file ->
                                     FileReferenceCard(path = file.path, description = file.description, onClick = { openFile(file.path) })
                                 }
-                                if (replyAction != null) {
-                                    CompositionLocalProvider(LocalMessageQuote provides replyAction) {
-                                        AssistantMessageActions(message.text)
-                                    }
+                                if (footer != null && footer.bubbleSegmentIndex == null) {
+                                    BotReplyFooterContent(footer, message.id, colors, onReply)
                                 }
                             }
+                        }
+                        if (message.id != latest?.id || interactions.isNotEmpty() || liveWork != null) {
+                            Spacer(Modifier.height(if (decoration?.joinsNext == true) 4.dp else 18.dp))
                         }
                     }
                     items(interactions, key = { "interaction-${it.id}" }) { interaction ->
@@ -910,6 +932,7 @@ private fun BotChatHeader(
                                 Text(appText("仅允许这一次"), Modifier.clickable { holder.answerBotApproval(interaction.id, true) }, color = colors.blue)
                             } else Text(appText("回答"), Modifier.clickable { question = interaction }, color = colors.blue)
                         }
+                        if (interaction.id != interactions.lastOrNull()?.id || liveWork != null) Spacer(Modifier.height(18.dp))
                     }
                     if (liveWork != null) {
                         item(key = "bot-live-work", contentType = "live-work") {
@@ -936,6 +959,7 @@ private fun BotChatHeader(
         }
     }
     question?.let { value -> BotQuestionPanel(value, { question = null }) { selected, custom -> holder.answerBotQuestion(value.id, selected, custom); question = null } }
+    genuiDetails?.let { GenuiDetailsSheet(it) { genuiDetails = null } }
 }
 
 @Composable
@@ -983,8 +1007,9 @@ private fun BotLiveWorkElapsed(startedAt: Long, color: Color) {
 
 @Composable private fun BotBubble(holder: AndroidSharedStateHolder, message: BotChatMessage, chat: BotChat?, author: BotChat?,
     mainAuthor: Boolean, bubbleAreaWidth: Dp, bubbleRGB: Int, colors: BotColors, showProfile: (String) -> Unit,
-    onPreviewImage: (com.clarklevis.dsh.android.platform.MarkdownImageAsset) -> Unit, replyAction: ((String) -> Unit)?,
-    knownFiles: List<PresentedFile>, onOpenFile: (String) -> Unit) {
+    onPreviewImage: (com.clarklevis.dsh.android.platform.MarkdownImageAsset) -> Unit,
+    decoration: BotReplyDecoration?, onReply: (String) -> Unit,
+    knownFiles: List<PresentedFile>, onOpenFile: (String) -> Unit, onGenuiDetails: (String) -> Unit) {
     val time = remember(message.timeMs, LocalConfiguration.current) {
         message.timeMs?.let { conversationTimeLabel(it / 1_000.0, includesWeekday = true) }
     }
@@ -1003,17 +1028,44 @@ private fun BotLiveWorkElapsed(startedAt: Long, color: Color) {
         BotAnsweredQuestions(message, bubbleAreaWidth, colors)
         return
     }
+    if (message.kind == "error") {
+        ConversationSystemNotice(appText("生成失败"), message.text, isError = true, modifier = Modifier.width(bubbleAreaWidth))
+        return
+    }
+    if (message.confirmation == null && message.errorCallouts.isNotEmpty()) {
+        SelectionContainer {
+            ConversationSystemNotice(
+                title = message.text,
+                text = "",
+                isError = true,
+                modifier = Modifier.width(bubbleAreaWidth).testTag("bot.error-callouts"),
+                errorCallouts = message.errorCallouts,
+            )
+        }
+        return
+    }
     val body = message.text.ifEmpty {
         if (message.kind == "divider" && time != null) time
         else appText(when (message.kind) { "view" -> "交互卡片"; "answer" -> "已回答"; "closed" -> "已处理"; else -> "协作动态" })
     }
     if (message.kind in listOf("event", "divider")) { Text(body, color = colors.secondary, fontSize = 12.sp); return }
     val user = message.kind == "user"
+    val replyAction = onReply.takeIf { (message.kind == "bot" || message.kind == "post") &&
+        !message.streaming && message.text.isNotBlank() }
     val night = isSystemInDarkTheme()
+    val footer = decoration?.footer
+    val shape = RoundedCornerShape(
+        topStart = if (decoration?.joinsPrevious == true) 6.dp else 20.dp,
+        topEnd = 20.dp,
+        bottomStart = if (decoration?.joinsNext == true) 6.dp else 20.dp,
+        bottomEnd = 20.dp,
+    )
     val parts = message.quoteParts
-    // 与 iOS 一致：宽窗口放开阅读宽度，分屏窄窗口仍保留紧凑气泡。
-    val maximumBubbleWidth = if (bubbleAreaWidth >= 560.dp) 720.dp else 292.dp
-    val width = minOf(maximumBubbleWidth, bubbleAreaWidth - if (user) 40.dp else 76.dp).coerceAtLeast(80.dp)
+    val wide = bubbleAreaWidth >= 560.dp
+    val maximumBubbleWidth = if (wide) 720.dp else if (user) 292.dp else 352.dp
+    // 紧凑窗口和 iOS 一样，为头像与两处间距留出空间，再保留 4 dp 的尾部留白。
+    val reservedWidth = if (user) 40.dp else if (wide) 76.dp else botMessageAvatarSize + botMessageAvatarSpacing * 2 + 4.dp
+    val width = minOf(maximumBubbleWidth, (bubbleAreaWidth - reservedWidth).coerceAtLeast(0.dp))
     Row(Modifier.width(bubbleAreaWidth).testTag("bot.message.${message.id}"),
         horizontalArrangement = if (user) Arrangement.End else Arrangement.Start, verticalAlignment = Alignment.Top) {
         if (!user) {
@@ -1039,15 +1091,49 @@ private fun BotLiveWorkElapsed(startedAt: Long, color: Color) {
                 if (parts.isNotEmpty()) SentReplyBubble(parts, bubbleTint = botNightUserBubble.takeIf { night },
                     borderTint = Color.Transparent.takeIf { night }, quoteTint = colors.glass.takeIf { night },
                     knownFiles = knownFiles, onOpenFile = onOpenFile)
-                if (parts.isEmpty() || message.images.isNotEmpty()) {
-                    val shape = RoundedCornerShape(20.dp)
-                    val surface = when {
-                        !user -> Modifier.background(Color(bubbleRGB or 0xFF000000.toInt()), shape)
-                        night -> Modifier.background(botNightUserBubble, shape)
-                        else -> Modifier.userMessageBubbleBackground(shape, isDark = false)
+                val confirmation = message.confirmation
+                if (confirmation != null) {
+                    BotConfirmationBubble(confirmation, minOf(width, 310.dp), bubbleRGB, colors, shape) {
+                        holder.answerBotConfirmation(message.sessionId, confirmation.id, it)
                     }
-                    Column(Modifier.testTag("bot.bubble.${message.id}").clip(shape).then(surface)
-                        .padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                } else if (chat != null && message.genuiSegments.isNotEmpty()) {
+                    val prose: @Composable (String) -> Unit = { text ->
+                        BotBubbleSurface(Modifier.testTag("bot.genui.prose"), user = false, night, bubbleRGB, shape) {
+                            DshLazyMarkdownText(text, knownFiles = knownFiles, onOpenFile = onOpenFile,
+                                textSizeSp = 17f, wrapContent = true)
+                        }
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        message.genuiSegments.forEachIndexed { index, part ->
+                            when (part) {
+                                is MarkdownSegment -> if (part.text.isNotBlank()) prose(part.text)
+                                is GenuiSegment -> key(part.id) {
+                                    GenuiSegmentView(
+                                        segment = part,
+                                        source = message.text,
+                                        markdown = prose,
+                                        onAction = { action, version ->
+                                            holder.handleBotGenuiAction(chat.id, message.id, part.id, version, action)
+                                                ?.let(onGenuiDetails)
+                                        },
+                                        modifier = Modifier.testTag("bot.genui"),
+                                    )
+                                }
+                            }
+                            if (footer != null && footer.bubbleSegmentIndex == index) {
+                                BotReplyFooterContent(footer, message.id, colors, onReply)
+                            }
+                        }
+                        if (message.images.isNotEmpty()) {
+                            BotBubbleSurface(Modifier, user = false, night, bubbleRGB, shape) {
+                                message.images.forEach { ref ->
+                                    DshMarkdownImage(DshMarkdownImageMarker("/__bot_image__/" + ref.attachmentId, ref.name))
+                                }
+                            }
+                        }
+                    }
+                } else if (parts.isEmpty() || message.images.isNotEmpty()) {
+                    BotBubbleSurface(Modifier.testTag("bot.bubble.${message.id}"), user, night, bubbleRGB, shape) {
                         if (parts.isEmpty() && (message.text.isNotEmpty() || message.images.isEmpty())) {
                             if (user) Text(body, color = MaterialTheme.colorScheme.onSurface, fontSize = 17.sp, lineHeight = 24.sp)
                             else DshLazyMarkdownText(body, knownFiles = knownFiles, onOpenFile = onOpenFile,
@@ -1058,14 +1144,127 @@ private fun BotLiveWorkElapsed(startedAt: Long, color: Color) {
                         }
                     }
                 }
-                if (time != null && message.kind in listOf("user", "bot", "post")) {
-                    Text(time, Modifier.testTag("bot.message-time.${message.id}"), color = colors.secondary,
-                        fontSize = 11.sp, lineHeight = 14.sp)
-                }
+                if (user && time != null) BotMessageTime(time, message.id, colors)
                 message.delivery?.let { Text(appText(when (it) { "unknown" -> "发送状态待确认，请同步聊天后核对"; "sending" -> "发送中"; else -> "已发送" }), color = colors.secondary, fontSize = 11.sp) }
-                if (replyAction != null && message.files.isEmpty()) AssistantMessageActions(message.text)
+                if (footer != null && footer.bubbleSegmentIndex == null && message.files.isEmpty()) {
+                    BotReplyFooterContent(footer, message.id, colors, onReply)
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun BotBubbleSurface(
+    modifier: Modifier, user: Boolean, night: Boolean, bubbleRGB: Int, shape: RoundedCornerShape,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val surface = when {
+        !user -> Modifier.background(botPaletteColor(bubbleRGB), shape)
+        night -> Modifier.background(botNightUserBubble, shape)
+        else -> Modifier.userMessageBubbleBackground(shape, isDark = false)
+    }
+    Column(modifier.clip(shape).then(surface).padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
+}
+
+@Composable
+private fun BotMessageTime(time: String, messageId: String, colors: BotColors) {
+    Text(time, Modifier.testTag("bot.message-time.$messageId"), color = colors.secondary, fontSize = 11.sp, lineHeight = 14.sp)
+}
+
+@Composable
+private fun BotReplyFooterContent(footer: BotReplyFooter, messageId: String, colors: BotColors, onReply: (String) -> Unit) {
+    val time = remember(footer.timeMs, LocalConfiguration.current) {
+        footer.timeMs?.let { conversationTimeLabel(it / 1_000.0, includesWeekday = true) }
+    }
+    Column(Modifier.testTag("bot.reply-footer.$messageId"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (time != null) BotMessageTime(time, messageId, colors)
+        CompositionLocalProvider(LocalMessageQuote provides onReply) {
+            AssistantMessageActions(footer.actionText)
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun BotConfirmationBubble(
+    card: BotConfirmation,
+    width: Dp,
+    bubbleRGB: Int,
+    colors: BotColors,
+    shape: RoundedCornerShape,
+    answer: (Boolean) -> Unit,
+) {
+    val confirm = card.confirmLabel ?: appText("同意")
+    val reject = card.cancelLabel ?: appText("拒绝")
+    val status = appText(when (card.status) {
+        "accepted" -> "已同意"
+        "rejected" -> "已拒绝"
+        "closed" -> "审批已关闭"
+        "unavailable" -> "审批状态待同步"
+        "sending" -> "提交中…"
+        else -> "待审批"
+    })
+    val statusColor = if (card.status == "accepted") Color(0xFF2AA66B) else colors.cardSecondary
+    val night = isSystemInDarkTheme()
+    val approvalColors = remember(bubbleRGB, night) { BotApprovalColors(bubbleRGB, night) }
+    Column(Modifier.width(width).testTag("bot.approval-card").background(botPaletteColor(bubbleRGB), shape).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text(card.title.ifEmpty { appText("审批请求") }, Modifier.weight(1f).semantics { heading() },
+                color = colors.text, fontSize = 17.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold)
+            Text(status, Modifier.testTag("bot.approval-status").widthIn(max = width / 2),
+                color = statusColor, fontSize = 12.sp, lineHeight = 16.sp, textAlign = TextAlign.End)
+        }
+        if (card.detail.isNotEmpty()) {
+            SelectionContainer {
+                Text(card.detail, color = colors.cardSecondary, fontSize = 15.sp, lineHeight = 21.sp)
+            }
+        }
+        when (card.status) {
+            "closed", "unavailable" -> Unit
+            "accepted", "rejected" -> {
+                HorizontalDivider(color = colors.line)
+                Text(if (card.status == "accepted") confirm else reject, Modifier.fillMaxWidth(),
+                    color = colors.cardSecondary, fontSize = 12.sp, lineHeight = 16.sp, textAlign = TextAlign.End)
+            }
+            else -> {
+                HorizontalDivider(color = colors.line)
+                if (card.status == "failed") {
+                    Text(appText("未能确认审批结果，请重试。"), color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+                }
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    BotConfirmationButton(reject, false, card.status != "sending", approvalColors) { answer(false) }
+                    BotConfirmationButton(confirm, true, card.status != "sending", approvalColors) { answer(true) }
+                }
+            }
+        }
+    }
+}
+
+private fun botPaletteColor(rgb: Int) = Color(rgb or 0xFF000000.toInt())
+
+@Composable
+private fun BotConfirmationButton(
+    label: String,
+    primary: Boolean,
+    enabled: Boolean,
+    palette: BotApprovalColors,
+    click: () -> Unit,
+) {
+    val fill = botPaletteColor(if (primary) palette.confirmFillRgb else palette.rejectFillRgb)
+    val text = botPaletteColor(if (primary) palette.confirmTextRgb else palette.rejectTextRgb)
+    val outline = palette.confirmOutlineRgb?.takeIf { enabled && primary }?.let { BorderStroke(1.dp, botPaletteColor(it)) }
+    Button(onClick = click, enabled = enabled, shape = CircleShape,
+        modifier = Modifier.widthIn(min = 72.dp).heightIn(min = 44.dp)
+            .testTag(if (primary) "bot.approval-confirm" else "bot.approval-reject"),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+        border = outline,
+        colors = ButtonDefaults.buttonColors(containerColor = fill, contentColor = text)) {
+        Text(label, fontSize = 15.sp, lineHeight = 21.sp, textAlign = TextAlign.Center)
     }
 }
 

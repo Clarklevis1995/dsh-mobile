@@ -1,5 +1,10 @@
 import XCTest
 
+private func tapBotChatBack(_ app: XCUIApplication) {
+    let legacyBack = app.buttons["legacy-conversation-back"]
+    (legacyBack.exists ? legacyBack : app.navigationBars.buttons.firstMatch).tap()
+}
+
 final class BotModeUITests: XCTestCase {
     @MainActor
     func testRealHostHomeChatAndNativeControls() throws {
@@ -523,7 +528,7 @@ final class BotDesignUITests: XCTestCase {
         capture(app, "Bot · 未读角标")
         room.tap()
         XCTAssertTrue(app.buttons["bot.chat-more"].waitForExistence(timeout: 5))
-        app.navigationBars.buttons.firstMatch.tap()
+        tapBotChatBack(app)
         XCTAssertTrue(room.waitForExistence(timeout: 5))
         XCTAssertFalse(badge.exists)
         XCTAssertFalse(room.label.contains("未读消息"))
@@ -616,7 +621,7 @@ final class BotDesignUITests: XCTestCase {
         capture(app, "Bot · 会话更多")
         app.buttons["定时任务"].tap()
         app.buttons["bot.schedules-close"].tap()
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        tapBotChatBack(app)
 
         let chat = app.buttons["bot.start-chat"]
         XCTAssertTrue(chat.waitForExistence(timeout: 5))
@@ -634,7 +639,7 @@ final class BotDesignUITests: XCTestCase {
         capture(app, "Bot · 已选回答")
         app.navigationBars["回答助理"].buttons["取消"].tap()
         XCTAssertTrue(answer.isHittable)
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        tapBotChatBack(app)
 
         let roster = app.buttons["bot.roster"]
         if !roster.isHittable { app.swipeUp() }
@@ -917,7 +922,7 @@ final class BotDesignUITests: XCTestCase {
         start.tap()
         XCTAssertTrue(app.textViews["bot.composer"].firstMatch.waitForExistence(timeout: 5))
         capture(app, "05 夜间私聊")
-        app.navigationBars.buttons.firstMatch.tap()
+        tapBotChatBack(app)
         let room = app.buttons["bot.chat.room"]
         if !room.isHittable { app.swipeUp() }
         room.tap()
@@ -983,7 +988,7 @@ final class BotDesignUITests: XCTestCase {
                 capture(app, "Bot 群聊 · 发送引用")
             }
             if target == "bot.start-chat" {
-                app.navigationBars.buttons.firstMatch.tap()
+                tapBotChatBack(app)
             }
         }
     }
@@ -1011,9 +1016,26 @@ final class BotDesignUITests: XCTestCase {
         let start = app.buttons["bot.start-chat"]
         XCTAssertTrue(start.waitForExistence(timeout: 8))
         start.tap()
+        if #unavailable(iOS 26.0) {
+            let back = app.buttons["legacy-conversation-back"]
+            let identity = app.buttons["bot.chat-identity"]
+            let more = app.buttons["bot.chat-more"]
+            XCTAssertTrue(back.waitForExistence(timeout: 5))
+            XCTAssertGreaterThanOrEqual(back.frame.minX, app.frame.minX + 11)
+            let identityGap = identity.frame.minX - back.frame.maxX
+            XCTAssertGreaterThanOrEqual(identityGap, 10)
+            XCTAssertLessThanOrEqual(identityGap, 24)
+            XCTAssertEqual(more.frame.width, 44, accuracy: 2)
+            XCTAssertEqual(more.frame.height, 44, accuracy: 2)
+            more.tap()
+            let refresh = app.buttons["重新同步"]
+            XCTAssertTrue(refresh.waitForExistence(timeout: 5))
+            refresh.tap()
+        }
         let short = app.staticTexts["好"].firstMatch
         let shortReply = app.staticTexts["收到。"].firstMatch
         let long = app.staticTexts["这条消息用来检查长文字能否按屏幕可用宽度自然换行。"].firstMatch
+        let longReply = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "这条回复包含")).firstMatch
         XCTAssertTrue(short.waitForExistence(timeout: 5))
         XCTAssertTrue(shortReply.exists)
         XCTAssertTrue(long.exists)
@@ -1029,11 +1051,29 @@ final class BotDesignUITests: XCTestCase {
                 capture(app, "Bot 气泡宽度 · \(landscape ? "横屏" : "竖屏") · 字号\(scale)")
             }
         } else {
+            XCTAssertTrue(longReply.exists)
+            // 旧系统的 Markdown 文本框只量到最长实际行。
+            let wrapTolerance: CGFloat
+            if #available(iOS 26.0, *) { wrapTolerance = 0 } else { wrapTolerance = 5 }
+            XCTAssertGreaterThan(longReply.frame.width + wrapTolerance, long.frame.width)
+            XCTAssertLessThanOrEqual(longReply.frame.maxX, app.windows.firstMatch.frame.maxX)
             XCTAssertGreaterThan(long.frame.height, short.frame.height)
             XCTAssertLessThanOrEqual(long.frame.width, 292)
             capture(app, "Bot 手机气泡 · 字号\(scale)")
         }
         XCUIDevice.shared.orientation = .portrait
+        if #unavailable(iOS 26.0) {
+            app.buttons["legacy-conversation-back"].tap()
+            XCTAssertTrue(start.waitForExistence(timeout: 5))
+            if UIDevice.current.userInterfaceIdiom == .phone {
+                start.tap()
+                let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
+                    .withOffset(CGVector(dx: 1, dy: 0))
+                let target = app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5))
+                edge.press(forDuration: 0.05, thenDragTo: target)
+                XCTAssertTrue(start.waitForExistence(timeout: 5), "应可从左边缘滑动返回")
+            }
+        }
     }
 
     @MainActor
@@ -1088,6 +1128,134 @@ final class BotDesignUITests: XCTestCase {
             app.buttons["workspace-preview-close"].tap()
         }
         XCUIDevice.shared.orientation = .portrait
+    }
+
+    @MainActor
+    func testBotConfirmationRendersInTimelineAndSettlesBothChoices() {
+        let app = XCUIApplication()
+        app.launchEnvironment["DSH_BOT_DESIGN_UI_TEST"] = "1"
+        app.launchEnvironment["DSH_BOT_DESIGN_STATE"] = "approval"
+        app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN",
+                                "-appearance.fontScale", "1.5", "-appearance.fontFollowsSystem", "NO"]
+        defer { XCUIDevice.shared.orientation = .portrait }
+        XCUIDevice.shared.orientation = .portrait
+        for (index, decision) in ["confirm", "reject"].enumerated() {
+            app.launchEnvironment["DSH_BOT_DESIGN_APPEARANCE"] = index == 0 ? "light" : "dark"
+            app.launch()
+            if index == 1, UIDevice.current.userInterfaceIdiom == .pad {
+                XCUIDevice.shared.orientation = .landscapeLeft
+                XCTAssertTrue(waitForWindow(app, landscape: true))
+            }
+            let start = app.buttons["bot.start-chat"]
+            XCTAssertTrue(start.waitForExistence(timeout: 8))
+            start.tap()
+            let button = app.buttons["bot.approval-" + decision]
+            XCTAssertTrue(button.waitForExistence(timeout: 8))
+            if !button.isHittable { app.collectionViews["conversation-history-viewport"].swipeUp() }
+            XCTAssertTrue(button.isHittable)
+            XCTAssertGreaterThanOrEqual(button.frame.height, 44)
+            XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "请审批这项演示申请")).firstMatch.exists)
+            XCTAssertFalse(app.staticTexts["bot.message-time.introduction"].exists)
+            XCTAssertFalse(app.staticTexts["bot.message-time.explanation"].exists)
+            XCTAssertFalse(app.staticTexts["bot.message-time.view:13:chief-session:demo"].exists)
+            XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label == %@", "回复")).count, 1)
+            capture(app, "Bot 审批 · 待处理 · \(decision)")
+            button.tap()
+            let status = app.staticTexts["bot.approval-status"]
+            let settled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", decision == "confirm" ? "已同意" : "已拒绝"),
+                                                    object: status)
+            XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 5), .completed)
+            XCTAssertFalse(button.exists)
+            XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "[Answer to view card]")).firstMatch.exists)
+            capture(app, "Bot 审批 · 已处理 · \(decision)")
+            app.terminate()
+        }
+    }
+
+    @MainActor
+    func testBotReplyActionsStayWithTextBeforeGenuiCard() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["DSH_BOT_DESIGN_UI_TEST"] = "1"
+        app.launchEnvironment["DSH_BOT_DESIGN_STATE"] = "genui"
+        app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN",
+                                "-appearance.fontScale", "1.5", "-appearance.fontFollowsSystem", "NO"]
+        XCUIDevice.shared.orientation = .portrait
+        defer { XCUIDevice.shared.orientation = .portrait }
+        app.launch()
+        let start = app.buttons["bot.start-chat"]
+        XCTAssertTrue(start.waitForExistence(timeout: 8))
+        start.tap()
+        let slider = app.sliders["演示步骤"]
+        XCTAssertTrue(slider.waitForExistence(timeout: 8))
+        assertGenuiFooterOrder(app)
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            XCUIDevice.shared.orientation = .landscapeLeft
+            XCTAssertTrue(waitForWindow(app, landscape: true))
+            assertGenuiFooterOrder(app)
+        }
+        let from = slider.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.5))
+        let to = slider.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.5))
+        from.tap()
+        let value = slider.value as? String
+        from.press(forDuration: 0.05, thenDragTo: to)
+        XCTAssertNotEqual(slider.value as? String, value)
+        capture(app, "Bot 独立 GenUI 卡片")
+
+        app.buttons["提交样例"].tap()
+        let submitted = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "[genui-action] genui-test")).firstMatch
+        XCTAssertTrue(submitted.waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    private func assertGenuiFooterOrder(_ app: XCUIApplication) {
+        let before = app.staticTexts["卡片前的消息"]
+        let footers = app.descendants(matching: .any).matching(identifier: "bot.reply-footer.genui-slider")
+        let footer = footers.firstMatch
+        let card = app.staticTexts["GenUI 示例"]
+        XCTAssertTrue(before.exists && footer.exists && card.exists)
+        XCTAssertLessThan(before.frame.maxY, footer.frame.minY)
+        XCTAssertLessThanOrEqual(footer.frame.maxY, card.frame.minY)
+        XCTAssertEqual(footers.count, 1)
+    }
+
+    @MainActor
+    func testBotGenerationFailureAppearsInConversationHistory() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["DSH_BOT_DESIGN_UI_TEST"] = "1"
+        app.launchEnvironment["DSH_BOT_DESIGN_STATE"] = "failure"
+        app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN",
+                                "-appearance.fontScale", "1.5", "-appearance.fontFollowsSystem", "NO"]
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
+        let start = app.buttons["bot.start-chat"]
+        XCTAssertTrue(start.waitForExistence(timeout: 8))
+        start.tap()
+        let title = app.staticTexts["生成失败"]
+        let details = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "INVALID_REQUEST · HTTP 400")).firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        XCTAssertTrue(details.isHittable)
+        XCTAssertGreaterThan(details.frame.minY, title.frame.minY)
+        let calloutTitle = app.staticTexts["审批提交失败"]
+        let calloutText = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "DEMO_NETWORK_ERROR")).firstMatch
+        XCTAssertTrue(calloutTitle.waitForExistence(timeout: 5))
+        XCTAssertTrue(calloutText.isHittable)
+        XCTAssertTrue(calloutText.label.contains("网络连接异常，请检查网络后重试。"))
+        XCTAssertGreaterThan(calloutText.frame.minY, calloutTitle.frame.minY)
+        let calloutContext = app.staticTexts["报错示例"]
+        XCTAssertTrue(calloutContext.exists)
+        XCTAssertEqual(calloutContext.frame.minX, title.frame.minX, accuracy: 1)
+        XCTAssertFalse(app.staticTexts["bot.message-time.demo-callout"].exists)
+        capture(app, "Bot 生成失败与报错卡")
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            XCUIDevice.shared.orientation = .landscapeLeft
+            XCTAssertTrue(waitForWindow(app, landscape: true))
+            XCTAssertTrue(details.isHittable)
+            XCTAssertTrue(calloutText.isHittable)
+            capture(app, "Bot 生成失败与报错卡 · 横屏")
+            XCUIDevice.shared.orientation = .portrait
+        }
     }
 
     @MainActor
@@ -1165,7 +1333,7 @@ final class BotDesignUITests: XCTestCase {
         XCTAssertTrue(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in latest.isHittable }, object: nil)], timeout: 5) == .completed)
         capture(app, "Bot 最新消息 · 贴底")
         if profile {
-            app.navigationBars.buttons.element(boundBy: 0).tap()
+            tapBotChatBack(app)
             XCTAssertTrue(timeline.waitForNonExistence(timeout: 5))
         }
     }
@@ -1258,7 +1426,7 @@ final class BotDesignUITests: XCTestCase {
             XCUIDevice.shared.orientation = .portrait
             XCTAssertTrue(waitForWindow(app, landscape: false))
         }
-        app.navigationBars.buttons.firstMatch.tap()
+        tapBotChatBack(app)
         app.buttons["关闭"].tap()
         app.buttons["bot.start-chat"].tap()
         let composer = app.textFields["bot.composer"].firstMatch
@@ -1302,7 +1470,7 @@ final class BotDesignUITests: XCTestCase {
         XCTAssertTrue(waitForWindow(app, landscape: false))
         let room = app.buttons["bot.chat.room"]
         if !room.exists {
-            app.navigationBars.buttons.element(boundBy: 0).tap()
+            tapBotChatBack(app)
         }
         if !room.isHittable { app.swipeUp() }
         room.tap()
@@ -1357,7 +1525,7 @@ final class BotDesignUITests: XCTestCase {
         XCTAssertTrue(waitForWindow(app, landscape: UIDevice.current.userInterfaceIdiom == .pad))
         capture(app, UIDevice.current.userInterfaceIdiom == .pad ? "20-Agent-横屏大图预览" : "20-Agent-小屏保持竖屏")
         app.buttons["关闭"].firstMatch.tap()
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        tapBotChatBack(app)
         let room = app.buttons["bot.chat.room"]
         if !room.isHittable { app.swipeUp() }
         room.tap()
@@ -1398,7 +1566,7 @@ final class BotDesignUITests: XCTestCase {
         if !result.isHittable { app.swipeUp() }
         result.tap()
         XCTAssertTrue(app.buttons["bot.chat-more"].waitForExistence(timeout: 4))
-        app.navigationBars.buttons.firstMatch.tap()
+        tapBotChatBack(app)
         XCTAssertTrue(search.waitForExistence(timeout: 4))
         XCTAssertEqual(search.value as? String, "沿用现有通知方式")
     }
@@ -1435,7 +1603,7 @@ final class BotDesignUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["bot.composer"].firstMatch.waitForExistence(timeout: 4))
         XCTAssertFalse(search.exists)
         capture(app, "15-R2-独立群聊")
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        tapBotChatBack(app)
         XCTAssertTrue(search.waitForExistence(timeout: 4))
         XCTAssertEqual(search.value as? String, "汇总", "返回主页应保留搜索条件")
         search.tap(); search.buttons.firstMatch.tap(); search.typeText("会议纪要")

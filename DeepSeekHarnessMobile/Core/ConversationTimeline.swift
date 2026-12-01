@@ -2,6 +2,7 @@ import Foundation
 import SwiftUI
 import UIKit
 import MarkdownUI
+import DeepSeekHarnessShared
 
 struct ConversationItem: Identifiable, Sendable {
     enum Kind: Equatable, Sendable { case user, context, assistant, reasoning, tool, jsonTool, toolResult, generatedImages, status, system }
@@ -66,6 +67,17 @@ struct GenuiSegment: Decodable, Hashable, Sendable {
     let interactive: Bool
 
     private enum CodingKeys: String, CodingKey { case id, rawJson, state, fallbackMarkdown, fallbackStart, fallbackEnd, contentVersion, interactive }
+
+    init(shared segment: DeepSeekHarnessShared.GenuiSegment) {
+        id = segment.id
+        rawJson = segment.rawJson
+        state = segment.state == .ready ? .ready : segment.state == .streaming ? .streaming : .invalid
+        fallbackMarkdown = segment.fallbackMarkdown
+        fallbackStart = Int(segment.fallbackStart)
+        fallbackEnd = Int(segment.fallbackEnd)
+        contentVersion = segment.contentVersion
+        interactive = segment.interactive
+    }
 
     init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)

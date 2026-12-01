@@ -3,12 +3,14 @@ package com.clarklevis.dsh.android.platform
 import android.graphics.Bitmap
 import android.util.Base64
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import com.clarklevis.dsh.shared.gateway.GatewayRequest
 import com.clarklevis.dsh.shared.platform.GatewayAttachmentCache
 import com.clarklevis.dsh.shared.protocol.GatewayImageAttachment
 import com.clarklevis.dsh.shared.protocol.GatewayWireDecoder
 import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
+import java.util.UUID
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 import org.junit.Assert.*
@@ -27,7 +29,7 @@ class AndroidMarkdownImageLoaderDeviceTest {
         override suspend fun removeExpired() = Unit
     }
 
-    private class Gateway(val scope: CoroutineScope, val cache: MemoryCache = MemoryCache()) {
+    private class Gateway<C : GatewayAttachmentCache>(val scope: CoroutineScope, val cache: C) {
         val bytes = Bitmap.createBitmap(80, 40, Bitmap.Config.ARGB_8888).let { bitmap ->
             try {
                 ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
@@ -92,7 +94,7 @@ class AndroidMarkdownImageLoaderDeviceTest {
         val owner = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         try {
             withTimeout(10_000) {
-                val gateway = Gateway(owner)
+                val gateway = Gateway(owner, MemoryCache())
                 val first = async { gateway.loader.loadBot("archived", null, "images/lake.png", "researcher", true) }
                 val duplicate = async { gateway.loader.loadBot("archived", null, "images/lake.png", "researcher", true) }
                 assertSame(first.await(), duplicate.await())
@@ -108,17 +110,40 @@ class AndroidMarkdownImageLoaderDeviceTest {
                 gateway.loader.load("archived", "archived", "images/lake.png", true, null)
                 assertEquals(1, gateway.requests.count { it.requestType == "file-download-open" })
                 assertEquals(1, gateway.cache.values.size)
-                // Bot 图片保持内存缓存，普通文件仍沿用已有磁盘缓存。
-                assertTrue(gateway.cache.values.keys.none { it.startsWith("bot:") })
+                // 工作区路径可以被覆盖，不写入附件磁盘缓存。
+                assertTrue(gateway.cache.values.keys.none { it.startsWith("bot-image:") })
             }
         } finally { owner.cancel() }
+    }
+
+    @Test fun botAttachmentReopensFromDiskWithNoGatewayRequest() = runBlocking {
+        val owner = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val gatewayId = "bot-cache-test-${UUID.randomUUID()}"
+        try {
+            withTimeout(10_000) {
+                val first = Gateway(owner, AndroidAttachmentCache(context, gatewayId = gatewayId))
+                val downloaded = first.loader.loadBot("archived", "photo", null, null, preview = true)
+                assertEquals(2, first.requests.count { it.requestType == "bot-call" })
+                withContext(Dispatchers.Main) { first.loader.close() }
+                AndroidAttachmentCache.trimMemory()
+                val reopened = AndroidMarkdownImageLoader(owner, AndroidAttachmentCache(context, gatewayId = gatewayId), {
+                    error("磁盘命中时不应请求网关")
+                }) { _, _ -> null }
+                val restored = reopened.loadBot("archived", "photo", null, null, preview = true)
+                assertArrayEquals(downloaded.bytes, restored.bytes)
+            }
+        } finally {
+            owner.cancel()
+            context.cacheDir.resolve("gateway-image-attachments/$gatewayId").deleteRecursively()
+        }
     }
 
     @Test fun disconnectReleasesBotWaitersAndRejectsStaleResponsesBeforeRetry() = runBlocking {
         val owner = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         try {
             withTimeout(10_000) {
-                val gateway = Gateway(owner)
+                val gateway = Gateway(owner, MemoryCache())
                 gateway.holdBot = true
                 val first = async { runCatching { gateway.loader.loadBot("s", "photo", null, null, false) } }
                 while (gateway.heldBot.isEmpty()) yield()
@@ -141,7 +166,7 @@ class AndroidMarkdownImageLoaderDeviceTest {
         val owner = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         try {
             withTimeout(10_000) {
-                val gateway = Gateway(owner)
+                val gateway = Gateway(owner, MemoryCache())
                 gateway.gate = CompletableDeferred()
                 val first = async { gateway.loader.load("child", "lead", "/workspace/images/lake.png", true, null) }
                 val duplicate = async { gateway.loader.load("child", "lead", "/workspace/images/lake.png", true, null) }
@@ -171,7 +196,7 @@ class AndroidMarkdownImageLoaderDeviceTest {
         val owner = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         try {
             withTimeout(10_000) {
-                val gateway = Gateway(owner)
+                val gateway = Gateway(owner, MemoryCache())
                 gateway.corrupt = true
                 assertTrue(runCatching { gateway.loader.load("s", "s", "images/lake.png", false, null) }.isFailure)
                 assertTrue(gateway.cache.values.isEmpty())
@@ -187,7 +212,7 @@ class AndroidMarkdownImageLoaderDeviceTest {
     @Test fun existingAttachmentBytesAvoidWorkspaceDownload() = runBlocking {
         val owner = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         try {
-            val gateway = Gateway(owner)
+            val gateway = Gateway(owner, MemoryCache())
             gateway.attachment = gateway.bytes
             val reference = GatewayImageAttachment("generated", "image/png", gateway.bytes.size, 80, 40)
             val image = gateway.loader.load("s", "s", "images/lake.png", true, reference)

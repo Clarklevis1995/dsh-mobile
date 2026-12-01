@@ -161,6 +161,8 @@ struct GenuiDetailSheet: View {
     }
 }
 
+final class GenuiInteractionWebView: WKWebView {}
+
 struct GenuiBlockView: UIViewRepresentable {
     let segment: GenuiSegment
     let isDark: Bool
@@ -185,7 +187,7 @@ struct GenuiBlockView: UIViewRepresentable {
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         configuration.userContentController.add(coordinator, name: "genui")
 
-        let view = WKWebView(frame: .zero, configuration: configuration)
+        let view = GenuiInteractionWebView(frame: .zero, configuration: configuration)
         view.isOpaque = false
         view.backgroundColor = .clear
         view.scrollView.isScrollEnabled = false

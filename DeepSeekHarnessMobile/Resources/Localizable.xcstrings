@@ -15475,6 +15475,23 @@
         }
       }
     },
+    "同意" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Agree"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "同意"
+          }
+        }
+      }
+    },
     "同步超时，请稍后重试；发送中的消息请先核对" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -17121,6 +17138,23 @@
         }
       }
     },
+    "审批已关闭" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Approval closed"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "承認リクエストは終了しました"
+          }
+        }
+      }
+    },
     "审批已在其他端处理" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -17155,6 +17189,23 @@
         }
       }
     },
+    "审批状态待同步" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Approval status pending sync"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "承認状況の同期を待っています"
+          }
+        }
+      }
+    },
     "审批详情" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -17168,6 +17219,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "承認の詳細"
+          }
+        }
+      }
+    },
+    "审批请求" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Approval request"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "承認リクエスト"
           }
         }
       }
@@ -18224,6 +18292,23 @@
         }
       }
     },
+    "已同意" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Approved"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "承認済み"
+          }
+        }
+      }
+    },
     "已回答" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -18383,6 +18468,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已打开的文档、音视频等附件"
+          }
+        }
+      }
+    },
+    "已拒绝" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Declined"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拒否済み"
           }
         }
       }
@@ -20010,6 +20112,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "待处理"
+          }
+        }
+      }
+    },
+    "待审批" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Awaiting approval"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "承認待ち"
           }
         }
       }
@@ -21689,6 +21808,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "送信"
+          }
+        }
+      }
+    },
+    "提交中…" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Submitting…"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "送信中…"
           }
         }
       }
@@ -25232,6 +25368,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "承認結果を確認できませんでした"
+          }
+        }
+      }
+    },
+    "未能确认审批结果，请重试。" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn’t confirm the approval result. Try again."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "承認結果を確認できませんでした。もう一度お試しください。"
           }
         }
       }

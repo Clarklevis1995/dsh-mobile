@@ -1,6 +1,7 @@
 package com.clarklevis.dsh.shared.facade
 
 import com.clarklevis.dsh.shared.gateway.GatewayRequests
+import com.clarklevis.dsh.shared.gateway.gatewayAttachmentCacheKey
 import com.clarklevis.dsh.shared.protocol.wireJson
 import kotlin.io.encoding.Base64
 import kotlinx.serialization.json.JsonObject
@@ -20,6 +21,11 @@ class SharedBotImageTransfer(
     private val preview: Boolean = true
 ) {
     val endpoint: String = if (attachmentId == null) "markdown-image" else "image"
+    // 路径可以被覆盖。附件按原始会话和 ID 缓存，预览和原图可能由主机返回不同内容。
+    val attachmentCacheKey: String? = attachmentId?.takeIf { it.isNotBlank() }?.let {
+        val variant = if (preview) "preview" else "original"
+        "bot-image:$variant:${gatewayAttachmentCacheKey(sessionId, it)}"
+    }
     var offset: Int = 0
         private set
     var finished: Boolean = false

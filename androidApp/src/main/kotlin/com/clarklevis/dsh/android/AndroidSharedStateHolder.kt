@@ -227,13 +227,35 @@ class AndroidSharedStateHolder(
         applyBotTransition(botStore.answerQuestion(id, values.toString(), custom))
     }
 
+    internal fun handleBotGenuiAction(
+        chatId: String, messageId: String, blockId: String, contentVersion: String, actionJson: String,
+    ): String? {
+        val result = botStore.dispatchGenuiAction(chatId, messageId, blockId, contentVersion, actionJson)
+            ?: return null
+        when (result.action.type) {
+            GenuiActionType.SEND_MESSAGE -> result.transition?.let(::applyBotTransition)
+            GenuiActionType.COPY_TEXT -> result.action.text?.let(::copyGenuiText)
+            GenuiActionType.EXPAND_DETAILS -> return result.action.details
+        }
+        return null
+    }
+
     fun answerBotApproval(id: String, allow: Boolean) = applyBotTransition(botStore.answerApproval(id, allow))
+
+    fun answerBotConfirmation(sessionId: String, viewId: String, confirmed: Boolean) =
+        applyBotTransition(botStore.answerConfirmation(sessionId, viewId, confirmed))
 
     private fun applyBotTransition(transition: com.clarklevis.dsh.shared.facade.SharedBotTransition) {
         val previousSession = selectedBotSessionId
         val previouslyWritable = botSnapshot.writable && botSnapshot.attachmentsSupported
         botSnapshot = transition.snapshot
         if (botDesignPreview) {
+            transition.requests.firstOrNull { it.payload.contains("\"endpoint\":\"view-reply\"") }?.correlationId?.let { id ->
+                graph?.applicationScope?.launch {
+                    delay(300)
+                    applyBotTransition(botStore.acceptJson("""{"kind":"bot-result","requestId":"$id","endpoint":"view-reply","value":true}"""))
+                }
+            }
             if (botConversationTest != null) transition.requests.forEach { request ->
                 val body = runCatching { org.json.JSONObject(request.payload) }.getOrNull() ?: return@forEach
                 val endpoint = body.optString("endpoint")
@@ -2672,15 +2694,19 @@ class AndroidSharedStateHolder(
                 effect.text?.let { sendGenuiMessage(it, sourceSessionId) }
             }
             GenuiActionType.COPY_TEXT -> {
-                val text = effect.text?.trim().orEmpty()
-                if (text.isNotEmpty()) {
-                    graph?.application?.getSystemService(android.content.ClipboardManager::class.java)
-                        ?.setPrimaryClip(android.content.ClipData.newPlainText("GenUI", text))
-                }
+                effect.text?.let(::copyGenuiText)
             }
             GenuiActionType.EXPAND_DETAILS -> {
                 effect.details?.trim()?.takeIf(String::isNotEmpty)?.let { genuiDetails = it }
             }
+        }
+    }
+
+    private fun copyGenuiText(value: String) {
+        val text = value.trim()
+        if (text.isNotEmpty()) {
+            graph?.application?.getSystemService(android.content.ClipboardManager::class.java)
+                ?.setPrimaryClip(android.content.ClipData.newPlainText("GenUI", text))
         }
     }
 

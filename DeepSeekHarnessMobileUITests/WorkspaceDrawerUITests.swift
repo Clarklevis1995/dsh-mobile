@@ -1120,8 +1120,13 @@ final class ConversationSidebarToolbarUITests: XCTestCase {
         XCTAssertTrue(toggle.waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["conversation-sidebar-floating"].exists)
         // Duo 的返回按钮位于独立系统栏，导航栏里的第一个按钮可能是会话标题。
+        let legacyBack = app.buttons["legacy-conversation-back"]
         let nativeBack = app.buttons["BackButton"]
-        let back = nativeBack.exists ? nativeBack : app.navigationBars.buttons.element(boundBy: 0)
+        let back = legacyBack.exists ? legacyBack : (nativeBack.exists ? nativeBack : app.navigationBars.buttons.element(boundBy: 0))
+        if legacyBack.exists {
+            XCTAssertGreaterThanOrEqual(back.frame.minX, app.frame.minX + 11)
+            XCTAssertEqual(title.frame.minX - back.frame.maxX, 12, accuracy: 3)
+        }
         if app.frame.width < 600 {
             let more = app.buttons["更多"]
             XCTAssertGreaterThanOrEqual(toggle.frame.minX, title.frame.maxX)
@@ -1454,6 +1459,55 @@ final class GatewayHostRowHitTargetUITests: XCTestCase {
             current.coordinate(withNormalizedOffset: position).tap()
             XCTAssertTrue(NSPredicate { _, _ in !current.exists }.evaluateAfterWaiting(timeout: 5), "点击主机 Item 的图标、状态点和留白都应选中并关闭列表")
         }
+    }
+}
+
+final class GenuiGestureUITests: XCTestCase {
+    func testSliderDragStaysOnConversationAndOutsideSwipeStillChangesPage() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["DSH_GENUI_GESTURE_UI_TEST"] = "1"
+        app.launchArguments += ["-appearance.fontScale", "1.5", "-appearance.fontFollowsSystem", "NO"]
+        XCUIDevice.shared.orientation = .portrait
+        defer { XCUIDevice.shared.orientation = .portrait }
+        app.launch()
+
+        assertSliderDrag(in: app)
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            XCUIDevice.shared.orientation = .landscapeLeft
+            let window = app.windows.firstMatch
+            XCTAssertTrue(NSPredicate { _, _ in window.frame.width > window.frame.height }.evaluateAfterWaiting(timeout: 5))
+            assertSliderDrag(in: app)
+        }
+
+        let area = app.descendants(matching: .any)["genui-test-swipe-area"].firstMatch
+        XCTAssertTrue(area.exists)
+        drag(area, from: 0.85, to: 0.15)
+        XCTAssertTrue(app.staticTexts["genui-test-trajectory"].waitForExistence(timeout: 5))
+    }
+
+    private func assertSliderDrag(in app: XCUIApplication) {
+        let slider = app.sliders["Step"]
+        XCTAssertTrue(slider.waitForExistence(timeout: 10))
+        slider.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.5)).tap()
+        let beforeValue = slider.value as? String
+        let beforeFrame = slider.frame
+        drag(slider, from: 0.8, to: 0.15)
+
+        XCTAssertTrue(slider.exists && slider.isHittable, "滑块横拖不能切换到轨迹")
+        XCTAssertEqual(slider.frame.minX, beforeFrame.minX, accuracy: 3)
+        XCTAssertEqual(slider.frame.minY, beforeFrame.minY, accuracy: 3)
+        XCTAssertNotEqual(slider.value as? String, beforeValue, "横拖应改变滑块的值")
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = "GenUI slider gesture fixture"
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+
+    private func drag(_ element: XCUIElement, from: CGFloat, to: CGFloat) {
+        element.coordinate(withNormalizedOffset: CGVector(dx: from, dy: 0.5))
+            .press(forDuration: 0.05, thenDragTo: element.coordinate(withNormalizedOffset: CGVector(dx: to, dy: 0.5)),
+                withVelocity: .slow, thenHoldForDuration: 0.15)
     }
 }
 

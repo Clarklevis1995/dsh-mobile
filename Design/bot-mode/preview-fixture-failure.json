@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "snapshot": {
+    "mainBotId": "chief",
+    "chats": [{"id": "chief", "name": "Chief"}]
+  },
+  "histories": {
+    "chief": [
+      {"id": "failure-request", "kind": "user", "text": "帮我检查项目文件"},
+      {"id": "model-failed", "kind": "error", "text": "模型无法完成此请求，请调整输入后再试。 (INVALID_REQUEST · HTTP 400)"},
+      {"id": "next-reply", "kind": "bot", "text": "收到，我可以继续帮你检查项目。"},
+      {
+        "id": "demo-callout", "kind": "view", "text": "报错示例",
+        "errorCallouts": [{
+          "heading": "审批提交失败",
+          "text": "网络连接异常，请检查网络后重试。\n\n错误代码：DEMO_NETWORK_ERROR（演示）"
+        }]
+      }
+    ]
+  },
+  "optimistic": {}
+}
