@@ -56,7 +56,7 @@ enum GatewayConnectionRoute {
 }
 
 enum GatewayContentRoute {
-    case sent(sessionID: String, command: JSONValue?)
+    case sent(sessionID: String, command: JSONValue?, agentPreset: String?)
     case liveEvent(SessionEvent)
     case workspaces([GatewayWorkspace], archivedSessionIDs: Set<String>?)
     case sessionArchives(Set<String>)
@@ -161,7 +161,7 @@ enum GatewayFrameRouter {
             return .connection(.subscribed(sessionID: frame.sessionId))
         case "sent":
             guard let sessionID = frame.sessionId else { return .ignored }
-            return .content(.sent(sessionID: sessionID, command: frame.command))
+            return .content(.sent(sessionID: sessionID, command: frame.command, agentPreset: frame.agentPreset))
         case "event":
             guard let sessionID = frame.sessionId,
                   let sequence = frame.seq,

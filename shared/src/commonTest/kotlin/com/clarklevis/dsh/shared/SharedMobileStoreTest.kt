@@ -9,6 +9,59 @@ import kotlin.test.assertTrue
 
 class SharedMobileStoreTest {
     @Test
+    fun sentWithoutPresetPreservesKnownSessionPreset() {
+        val store = storeWithSessionPreset()
+        val snapshot = store.acceptFrame("""{"kind":"sent","sessionId":"s1"}""")
+        assertEquals("cordis", snapshot.sessions.first { it.id == "s1" }.agentPreset)
+        assertEquals("standard", snapshot.agentPresetDefault)
+        assertTrue(snapshot.sessions.first { it.id == "s1" }.hasConversation == true)
+        assertEquals("other", snapshot.sessions.first { it.id == "other" }.agentPreset)
+    }
+
+    @Test
+    fun sentWithNullPresetPreservesKnownSessionPreset() {
+        val snapshot = storeWithSessionPreset().acceptFrame(
+            """{"kind":"sent","sessionId":"s1","agentPreset":null}"""
+        )
+        assertEquals("cordis", snapshot.sessions.first { it.id == "s1" }.agentPreset)
+    }
+
+    @Test
+    fun sentWithExplicitPresetUpdatesSessionPreset() {
+        val snapshot = storeWithSessionPreset().acceptFrame(
+            """{"kind":"sent","sessionId":"s1","agentPreset":"reviewer"}"""
+        )
+        assertEquals("reviewer", snapshot.sessions.first { it.id == "s1" }.agentPreset)
+        assertEquals("standard", snapshot.agentPresetDefault)
+    }
+
+    @Test
+    fun sentForNewSessionDoesNotInventPresetFromDeploymentDefault() {
+        val store = storeWithSessionPreset()
+        val snapshot = store.acceptFrame("""{"kind":"sent","sessionId":"new"}""")
+        assertNull(snapshot.sessions.first { it.id == "new" }.agentPreset)
+    }
+
+    @Test
+    fun sentForNewSessionUsesExplicitPreset() {
+        val snapshot = storeWithSessionPreset().acceptFrame(
+            """{"kind":"sent","sessionId":"new","agentPreset":"reviewer"}"""
+        )
+        assertEquals("reviewer", snapshot.sessions.first { it.id == "new" }.agentPreset)
+    }
+
+    private fun storeWithSessionPreset(): SharedMobileStore {
+        val store = SharedMobileStore(nowEpochSeconds = { 1_800_000_000.0 })
+        store.acceptFrame("""{"kind":"defaults","agentPresetDefault":"standard"}""")
+        val snapshot = store.acceptFrame(
+            """{"kind":"sessions","items":[{"sessionId":"s1","updatedAt":1,"running":false,"agentPreset":"cordis","blank":true},{"sessionId":"other","updatedAt":2,"running":false,"blank":false,"agentPreset":"other"}]}"""
+        )
+        assertNull(snapshot.lastError)
+        assertEquals("cordis", snapshot.sessions.first { it.id == "s1" }.agentPreset)
+        return store
+    }
+
+    @Test
     fun facadeNormalizesWireKindForPlatformAdapters() {
         assertEquals(
             "event",
