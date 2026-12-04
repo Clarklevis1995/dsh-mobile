@@ -508,6 +508,10 @@ Android 优先读取 `https://download.whaleness.cc/latest.json`，请求失败�
 
 发布时先上传不可覆盖的版本 APK，再更新根目录的 `latest.json`。更新配置应绕过 CDN 缓存；APK 可缓存。未发现新构建时不请求 GitHub，启动检查保持静默，设置页手动检查显示结果。
 
+本地 Android Debug 包使用正式包名，版本默认是 `999.999.999`。测试下载时，在本机的 `local.properties` 中添加 `android.debug.versionName=1.8.6`，再运行 `./gradlew :androidApp:assembleDebug`。在设置中检查更新并下载后，可以将 APK 保存到文件。Debug 使用本地调试签名，设备上的同名应用必须签名一致才能互相覆盖安装。
+
+Android 更新下载可在后台运行，开启通知权限后可从通知栏查看进度和暂停。暂停后在设置中继续下载时，同一个有 SHA-256 和大小的安装包会优先复用已缓存的字节。若服务器不接受 Range 请求，则重新完整下载并校验。
+
 ### R2 自动发布
 
 先运行 `python3 scripts/configure_r2_release.py`，将指定桶的 S3 对象读写凭据保存在 `~/.config/whaleness/r2-release.json`（权限 600）。执行 `sh scripts/r2_release.sh --check` 仅验证连接。执行 `sh scripts/r2_release.sh --prepare <发布目录>` 生成清单；`--publish <发布目录>` 才进行远程发布。S3 SDK 隔离安装在 `build/r2-tools`。

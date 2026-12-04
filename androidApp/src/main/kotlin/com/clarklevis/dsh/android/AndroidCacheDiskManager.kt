@@ -158,7 +158,7 @@ internal class AndroidCacheDiskManager(
                 entry.file.name.startsWith(ROOT_TRASH_PREFIX) ||
                 entry.file.name.endsWith(".tmp") ||
                 File(entry.file, ".evict").exists() ||
-                (entry.category == UPDATES && (File(entry.file, "update.part").exists() || now() - entry.modifiedAt > UPDATE_TTL_MILLIS))
+                (entry.category == UPDATES && isAbandonedUpdate(entry))
             val expiredImage = entry.category == IMAGES && now() - entry.modifiedAt >= IMAGE_TTL_MILLIS
             if (clear && isProtected(entry.file) && entry.file.isDirectory && !isSymbolicLink(entry.file)) {
                 File(entry.file, ".evict").writeText("")
@@ -197,6 +197,13 @@ internal class AndroidCacheDiskManager(
                     "freeBytes=${it.freeBytes} pressureUnresolved=${it.pressureUnresolved}"
             )
         }
+    }
+
+    private fun isAbandonedUpdate(entry: Entry): Boolean {
+        val partial = File(entry.file, UPDATE_PART)
+        val checkpoint = File(entry.file, UPDATE_CHECKPOINT)
+        return (partial.exists() && !checkpoint.isFile) ||
+            now() - maxOf(entry.modifiedAt, partial.lastModified()) > UPDATE_TTL_MILLIS
     }
 
     @Synchronized
@@ -280,6 +287,8 @@ internal class AndroidCacheDiskManager(
         const val TEMPORARY = "workspace-files"
         const val IMAGES = "gateway-image-attachments"
         const val UPDATES = "updates"
+        const val UPDATE_PART = "update.part"
+        const val UPDATE_CHECKPOINT = "update.identity"
         private const val ROOT_TRASH_PREFIX = ".dsh-cache-trash-"
         private const val UPDATE_TTL_MILLIS = 2L * 24 * 60 * 60 * 1000
         fun safeFileName(name: String): String = File(name).name.takeUnless {

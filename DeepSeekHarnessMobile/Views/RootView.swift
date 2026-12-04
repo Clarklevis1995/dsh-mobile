@@ -2154,6 +2154,7 @@ struct WorkspaceFilePreviewLoadingSheet: View {
         Group {
             if let file = preview.file {
                 WorkspaceFilePreview(file: file, gatewayID: store.gatewayLocalID, onSaved: onSaved)
+                    .id(file.id)
                     .environment(\.workspaceMarkdownImageContext, store.markdownImageContext(sessionID: file.sessionID))
             } else {
                 VStack(spacing: 0) {
@@ -2231,12 +2232,37 @@ struct WorkspaceFilePreview: View {
     @Environment(\.dismiss) private var dismiss
     @State private var showsExporter = false
     @State private var usesSystemPreview = false
+    @State private var showsHTMLSource = false
+    @State private var showsHTMLFullScreen = false
+    @State private var isHTMLExpanded = false
+    @State private var htmlReload = 0
+    @StateObject private var html = WorkspaceHTMLPreviewSession()
+
+    private var rendersHTML: Bool {
+        WorkspaceHtmlPreviewSupport.shared.isSupported(name: file.name, mediaType: file.mediaType)
+    }
 
     var body: some View {
         previewWithHeader
+        .background {
+            if rendersHTML && !showsHTMLFullScreen {
+                WorkspaceHTMLEdgeDismiss { dismiss() }
+            }
+        }
         .background(Color(uiColor: .systemBackground))
         .presentationDetents([.large])
         .presentationDragIndicator(.hidden)
+        .task(id: htmlReload) {
+            if rendersHTML { await html.load(file.url) }
+        }
+        .fullScreenCover(isPresented: $showsHTMLFullScreen, onDismiss: { isHTMLExpanded = false }) {
+            WorkspaceHTMLFullscreen(
+                fileName: file.name,
+                session: html,
+                onRetry: { htmlReload += 1 },
+                onExit: { showsHTMLFullScreen = false }
+            )
+        }
         .sheet(isPresented: $showsExporter) {
             WorkspaceFileExporter(url: file.url, onCancelled: { showsExporter = false }, onExported: { localURL in
                 showsExporter = false
@@ -2260,18 +2286,29 @@ struct WorkspaceFilePreview: View {
         }
     }
 
-    private var header: some View {
+    private var header: WorkspaceFilePreviewHeader {
         WorkspaceFilePreviewHeader(
             fileName: file.name,
             onClose: { dismiss() },
-            onSave: { showsExporter = true }
+            onSave: { showsExporter = true },
+            onExpandHTML: rendersHTML && !showsHTMLSource ? {
+                isHTMLExpanded = true
+                showsHTMLFullScreen = true
+            } : nil,
+            showsHTMLSource: showsHTMLSource,
+            onToggleHTMLSource: rendersHTML ? {
+                usesSystemPreview = false
+                showsHTMLSource.toggle()
+            } : nil
         )
     }
 
     private var previewContent: some View {
         Group {
-            if !usesSystemPreview,
-               WorkspaceCodePreviewSupport.shared.isSupported(name: file.name, mediaType: file.mediaType) {
+            if rendersHTML && !showsHTMLSource {
+                htmlContent(isActive: !isHTMLExpanded)
+            } else if !usesSystemPreview,
+                      rendersHTML || WorkspaceCodePreviewSupport.shared.isSupported(name: file.name, mediaType: file.mediaType) {
                 WorkspaceCodePreview(file: file, onOpenSystem: { usesSystemPreview = true })
             } else {
                 WorkspaceQuickLookPreview(url: file.url)
@@ -2281,12 +2318,18 @@ struct WorkspaceFilePreview: View {
         .ignoresSafeArea(.container, edges: .bottom)
     }
 
+    private func htmlContent(isActive: Bool) -> some View {
+        WorkspaceHTMLPreviewContent(session: html, isActive: isActive, onRetry: { htmlReload += 1 })
+    }
 }
 
 struct WorkspaceFilePreviewHeader: View {
     let fileName: String
     let onClose: () -> Void
     let onSave: (() -> Void)?
+    var onExpandHTML: (() -> Void)? = nil
+    var showsHTMLSource = false
+    var onToggleHTMLSource: (() -> Void)? = nil
 
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
@@ -2302,13 +2345,26 @@ struct WorkspaceFilePreviewHeader: View {
             Text(fileName)
                 .appFont(.headline)
                 .multilineTextAlignment(.center)
-                .lineLimit(nil)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity)
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("workspace-preview-title")
 
             Menu {
+                if let onExpandHTML {
+                    Button("全屏查看", systemImage: "arrow.up.left.and.arrow.down.right", action: onExpandHTML)
+                        .accessibilityIdentifier("workspace-html-fullscreen")
+                }
+                if let onToggleHTMLSource {
+                    Button(action: onToggleHTMLSource) {
+                        if showsHTMLSource {
+                            Label("预览网页", systemImage: "globe")
+                        } else {
+                            Label("查看源码", systemImage: "chevron.left.forwardslash.chevron.right")
+                        }
+                    }
+                    .accessibilityIdentifier("workspace-html-toggle-source")
+                }
                 Button("保存", systemImage: "square.and.arrow.down") { onSave?() }
                     .disabled(onSave == nil)
                     .accessibilityIdentifier("workspace-preview-save")
@@ -2367,6 +2423,7 @@ struct WorkspaceCodePreview: View {
         Group {
             if let document {
                 WorkspaceCodeDocumentView(document: document, sourcePath: file.remotePath)
+                    .id(file.id)
             } else if let errorMessage {
                 DshEmptyState {
                     Label("无法在应用内预览", systemImage: "doc.text.magnifyingglass")
@@ -2433,8 +2490,13 @@ private struct WorkspaceCodeDocumentView: View {
     let document: WorkspaceCodeDocument
     let sourcePath: String
     @Environment(\.colorScheme) private var colorScheme
-    @State private var previewsMarkdown = false
-    @State private var hasRenderedMarkdown = false
+    @State private var previewsMarkdown: Bool
+
+    init(document: WorkspaceCodeDocument, sourcePath: String) {
+        self.document = document
+        self.sourcePath = sourcePath
+        _previewsMarkdown = State(initialValue: document.isMarkdown)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -2451,7 +2513,7 @@ private struct WorkspaceCodeDocumentView: View {
             .frame(minHeight: 38)
             .background(Color(uiColor: .secondarySystemBackground))
 
-            if document.language == "markdown" {
+            if document.isMarkdown {
                 Picker("Markdown", selection: $previewsMarkdown) {
                     Text("源码").tag(false)
                     Text("预览").tag(true)
@@ -2471,8 +2533,8 @@ private struct WorkspaceCodeDocumentView: View {
                     .allowsHitTesting(!previewsMarkdown)
                     .accessibilityHidden(previewsMarkdown)
 
-                // 首次切换时再解析 Markdown；保留两种视图以保存各自的滚动位置。
-                if previewsMarkdown || hasRenderedMarkdown {
+                // 保留两种视图以保存各自的滚动位置。
+                if document.isMarkdown {
                     ScrollView {
                         WorkspaceMarkdownPreview(text: document.text, sourcePath: sourcePath)
                             .textSelection(.enabled)
@@ -2484,7 +2546,6 @@ private struct WorkspaceCodeDocumentView: View {
                     .allowsHitTesting(previewsMarkdown)
                     .accessibilityHidden(!previewsMarkdown)
                     .accessibilityIdentifier("workspace-markdown-preview")
-                    .onAppear { hasRenderedMarkdown = true }
                 }
             }
         }

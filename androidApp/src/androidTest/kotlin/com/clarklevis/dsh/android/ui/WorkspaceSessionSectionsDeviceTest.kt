@@ -57,7 +57,8 @@ class WorkspaceSessionSectionsDeviceTest {
             }
             val row = compose.onNodeWithTag("workspace-session-$id")
             val newer = compose.onNodeWithTag("workspace-session-newer")
-            row.performScrollTo()
+            compose.onNodeWithTag("workspace-session-list").performScrollToNode(hasTestTag("workspace-session-$id"))
+            row.assertTextContains(id.take(16))
             row.performTouchInput { longClick(androidx.compose.ui.geometry.Offset(width * 0.12f, center.y)) }
             compose.onNodeWithText("复制对话 ID").assertIsDisplayed()
             val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -276,7 +277,8 @@ class WorkspaceSessionSectionsDeviceTest {
             compose.onNodeWithTag("workspace-session-s5").assertDoesNotExist()
             compose.runOnIdle { holder.selectWorkspace("w1") }
             list.performScrollToIndex(0)
-            compose.onNodeWithTag("workspace-session-s5").performScrollTo().assertIsDisplayed()
+            list.performScrollToNode(hasTestTag("workspace-session-s5"))
+            compose.onNodeWithTag("workspace-session-s5").assertIsDisplayed().assertTextContains("s5")
             compose.onNodeWithTag("workspace-section-toggle-w1").assertDoesNotExist()
         } finally {
             compose.runOnIdle { holder.close() }

@@ -288,7 +288,7 @@ private const val WORKSPACE_GLASS_SHADOW_STRENGTH = 0.5f
 private const val WORKSPACE_SCROLL_SETTLE_MS = 220L
 internal val LocalWorkspaceMoving = staticCompositionLocalOf<State<Boolean>?> { null }
 
-private val LocalDshBackdrop = staticCompositionLocalOf<LayerBackdrop?> { null }
+internal val LocalDshBackdrop = staticCompositionLocalOf<LayerBackdrop?> { null }
 private val LocalDshSheetBackdrop = staticCompositionLocalOf<LayerBackdrop?> { null }
 internal val LocalDshGlassFrameSignal = staticCompositionLocalOf<MutableLongState?> { null }
 

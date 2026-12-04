@@ -9,6 +9,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitVerticalTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.verticalDrag
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -16,11 +20,18 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -52,8 +63,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
@@ -62,7 +78,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.clarklevis.dsh.android.AndroidSharedStateHolder
@@ -71,6 +89,7 @@ import com.clarklevis.dsh.android.AndroidWorkspaceLocalFile
 import com.clarklevis.dsh.android.R
 import com.clarklevis.dsh.android.localization.appText
 import com.clarklevis.dsh.shared.facade.FileIconCatalog
+import com.clarklevis.dsh.shared.facade.WorkspaceHtmlPreviewSupport
 import kotlin.math.min
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -122,10 +141,19 @@ internal fun WorkspaceFilePreviewHost(stateHolder: AndroidSharedStateHolder, bot
     val file = stateHolder.completedWorkspaceFile?.takeIf {
         it.purpose == "preview" && it.sessionId == request.sessionId
     }
+    val html = file?.takeIf { WorkspaceHtmlPreviewSupport.isSupported(it.name, it.mediaType) }?.let {
+        rememberWorkspaceHtmlPreview(it.file)
+    }
+    var showsHtmlSource by remember(file?.file) { mutableStateOf(false) }
+    var htmlFullScreen by remember(file?.file) { mutableStateOf(false) }
     WorkspaceFilePreviewSheet(
         file = file,
         fileName = file?.name ?: request.name,
         onDismiss = stateHolder::cancelWorkspaceFileDownload,
+        onExpandHtml = if (html != null && !showsHtmlSource) ({ htmlFullScreen = true }) else null,
+        onToggleHtmlSource = if (html != null) ({ showsHtmlSource = !showsHtmlSource }) else null,
+        showsHtmlSource = showsHtmlSource,
+        enableEdgeDismiss = html != null && !htmlFullScreen,
         onSave = file?.let { ready ->
             {
                 pendingExport = ready
@@ -141,13 +169,22 @@ internal fun WorkspaceFilePreviewHost(stateHolder: AndroidSharedStateHolder, bot
                 contentPadding,
                 stateHolder.workspaceFilePreviewProgress
             )
+        } else if (html != null && !showsHtmlSource) {
+            WorkspaceHtmlPreviewContent(html, isActive = !htmlFullScreen, modifier = Modifier.padding(contentPadding))
         } else {
             val external = { openWorkspaceFileExternally(context, stateHolder, file) }
             val images = rememberDshMarkdownImages(stateHolder, file.sessionId)
             androidx.compose.runtime.CompositionLocalProvider(LocalDshMarkdownImages provides images) {
-                WorkspaceFilePreviewContent(file, external, contentPadding, onInstall = { requestApkInstall(file) })
+                if (html != null) {
+                    WorkspaceCodePreviewContent(file, external, contentPadding)
+                } else {
+                    WorkspaceFilePreviewContent(file, external, contentPadding, onInstall = { requestApkInstall(file) })
+                }
             }
         }
+    }
+    if (file != null && html != null && htmlFullScreen) {
+        WorkspaceHtmlFullscreen(file.name, html, onDismiss = { htmlFullScreen = false })
     }
 }
 
@@ -258,6 +295,10 @@ internal fun WorkspaceFilePreviewSheet(
     onDismiss: () -> Unit,
     onSave: (() -> Unit)? = null,
     fileName: String = file?.name.orEmpty(),
+    onExpandHtml: (() -> Unit)? = null,
+    onToggleHtmlSource: (() -> Unit)? = null,
+    showsHtmlSource: Boolean = false,
+    enableEdgeDismiss: Boolean = false,
     overlay: @Composable BoxScope.(PaddingValues) -> Unit = {},
     content: @Composable (PaddingValues) -> Unit
 ) {
@@ -265,8 +306,8 @@ internal fun WorkspaceFilePreviewSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val closeWithAnimation = rememberWorkspaceSheetDismiss(sheetState, onDismiss)
     val density = LocalDensity.current
+    val safeInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout)
     var headerHeight by remember { mutableStateOf(76.dp) }
-    var showsMenu by remember(file?.file) { mutableStateOf(false) }
     ModalBottomSheet(
         modifier = Modifier.adaptiveSheetBounds(),
         sheetMaxWidth = adaptiveSheetWidth(),
@@ -276,65 +317,149 @@ internal fun WorkspaceFilePreviewSheet(
         dragHandle = null,
         shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
         containerColor = MaterialTheme.colorScheme.surface,
+        // 顶部留白由固定的高度预算处理，避免 Material 随拖动位置重新消费顶部边距。
+        contentWindowInsets = { safeInsets.only(WindowInsetsSides.Horizontal) },
         properties = ModalBottomSheetProperties(
             isAppearanceLightStatusBars = !dark,
             isAppearanceLightNavigationBars = !dark
         )
     ) {
         DshMenuColumnHost {
-            Box(Modifier.fillMaxWidth().fillMaxHeight(0.94f).testTag("workspace-file-preview-sheet")) {
-                Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
-                    content(PaddingValues(top = headerHeight))
-                }
-                overlay(PaddingValues(top = headerHeight))
-                Row(
-                    modifier = Modifier.fillMaxWidth()
-                        .onSizeChanged { headerHeight = with(density) { it.height.toDp() } }
-                        .background(MaterialTheme.colorScheme.surface)
-                        .testTag("workspace-preview-header")
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val topGap = maxOf(maxHeight * 0.06f, with(density) { safeInsets.getTop(this).toDp() } + 8.dp)
+                Box(
+                    Modifier.fillMaxWidth().height((maxHeight - topGap).coerceAtLeast(0.dp))
+                        .workspaceHtmlEdgeDismiss(enableEdgeDismiss, closeWithAnimation)
+                        .testTag("workspace-file-preview-sheet")
+                        .windowInsetsPadding(safeInsets.only(WindowInsetsSides.Bottom))
                 ) {
-                    WorkspaceSheetIconButton(R.drawable.ic_close, appText("关闭文件预览"), closeWithAnimation)
-                    Text(
-                        fileName,
-                        modifier = Modifier.weight(1f).testTag("workspace-preview-title"),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        textAlign = TextAlign.Center
-                    )
-                    Box {
-                        WorkspaceSheetIconButton(R.drawable.ic_more_horizontal, appText("文件菜单"), { showsMenu = true })
-                        val menuShape = RoundedCornerShape(28.dp)
-                        DshMenu(
-                            expanded = showsMenu,
-                            onDismissRequest = { showsMenu = false },
-                            modifier = Modifier.width(232.dp).testTag("workspace-preview-menu"),
-                            offset = DpOffset(0.dp, 8.dp)
-                        ) {
-                            DshMenuItem(
-                                text = { Text(appText("保存"), fontSize = 17.sp, color = MaterialTheme.colorScheme.onSurface) },
-                                trailingIcon = {
-                                    Icon(
-                                        painterResource(R.drawable.ic_save_to_files),
-                                        appText("保存到文件"),
-                                        Modifier.size(20.dp),
-                                        tint = MaterialTheme.colorScheme.onSurface
-                                    )
-                                },
-                                contentPadding = PaddingValues(horizontal = 20.dp),
-                                enabled = onSave != null,
-                                onClick = {
-                                    showsMenu = false
-                                    onSave?.invoke()
+                    Box(
+                        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)
+                            .nestedScroll(WorkspacePreviewScrollBoundary)
+                            .pointerInput(headerHeight) {
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    if (down.position.y < headerHeight.toPx()) return@awaitEachGesture
+                                    // 正文未处理的竖向拖动在此结束，标题区域仍可拖动面板。
+                                    val drag = awaitVerticalTouchSlopOrCancellation(down.id) { change, _ ->
+                                        change.consume()
+                                    }
+                                    if (drag != null) verticalDrag(drag.id) { it.consume() }
                                 }
-                            )
-                        }
+                            }
+                    ) {
+                        content(PaddingValues(top = headerHeight))
                     }
+                    overlay(PaddingValues(top = headerHeight))
+                    WorkspaceFilePreviewHeader(
+                        fileName, closeWithAnimation,
+                        Modifier.onSizeChanged { headerHeight = with(density) { it.height.toDp() } },
+                        onSave, onExpandHtml, onToggleHtmlSource, showsHtmlSource
+                    )
                 }
             }
         }
+    }
+}
+
+private object WorkspacePreviewScrollBoundary : NestedScrollConnection {
+    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource) =
+        Offset(0f, available.y)
+
+    override suspend fun onPostFling(consumed: Velocity, available: Velocity) =
+        Velocity(0f, available.y)
+}
+
+@Composable
+private fun WorkspaceFilePreviewHeader(
+    fileName: String,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+    onSave: (() -> Unit)? = null,
+    onExpandHtml: (() -> Unit)? = null,
+    onToggleHtmlSource: (() -> Unit)? = null,
+    showsHtmlSource: Boolean = false
+) {
+    var showsMenu by remember(fileName) { mutableStateOf(false) }
+    Row(
+        modifier = modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)
+            .testTag("workspace-preview-header").padding(horizontal = 16.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        WorkspaceSheetIconButton(R.drawable.ic_close, appText("关闭文件预览"), onDismiss)
+        Text(
+            fileName,
+            modifier = Modifier.weight(1f).testTag("workspace-preview-title"),
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.Center
+        )
+        Box {
+            WorkspaceSheetIconButton(R.drawable.ic_more_horizontal, appText("文件菜单"), { showsMenu = true })
+            DshMenu(
+                expanded = showsMenu,
+                onDismissRequest = { showsMenu = false },
+                modifier = Modifier.width(232.dp).testTag("workspace-preview-menu"),
+                offset = DpOffset(0.dp, 8.dp)
+            ) {
+                if (onExpandHtml != null) {
+                    DshMenuItem(
+                        text = { Text(appText("全屏查看"), fontSize = 17.sp) },
+                        modifier = Modifier.testTag("workspace-html-fullscreen"),
+                        leadingIcon = { HtmlPreviewMenuIcon(R.drawable.ic_html_enter_fullscreen, 19.dp) },
+                        contentPadding = PaddingValues(horizontal = 20.dp),
+                        onClick = {
+                            showsMenu = false
+                            onExpandHtml()
+                        }
+                    )
+                }
+                if (onToggleHtmlSource != null) {
+                    DshMenuItem(
+                        text = { Text(if (showsHtmlSource) appText("预览网页") else appText("查看源码"), fontSize = 17.sp) },
+                        leadingIcon = {
+                            if (showsHtmlSource) {
+                                HtmlPreviewMenuIcon(R.drawable.ic_map_globe, 20.dp)
+                            } else {
+                                HtmlPreviewMenuIcon(R.drawable.ic_html_source, 26.dp)
+                            }
+                        },
+                        contentPadding = PaddingValues(horizontal = 20.dp),
+                        onClick = {
+                            showsMenu = false
+                            onToggleHtmlSource()
+                        }
+                    )
+                }
+                val saveIcon: @Composable () -> Unit = {
+                    Icon(
+                        painterResource(R.drawable.ic_save_to_files), appText("保存到文件"),
+                        Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                DshMenuItem(
+                    text = { Text(appText("保存"), fontSize = 17.sp, color = MaterialTheme.colorScheme.onSurface) },
+                    leadingIcon = if (onToggleHtmlSource != null) {
+                        { HtmlPreviewMenuIcon(R.drawable.ic_log_download, 18.dp, appText("保存到文件")) }
+                    } else null,
+                    trailingIcon = if (onToggleHtmlSource == null) saveIcon else null,
+                    contentPadding = PaddingValues(horizontal = 20.dp),
+                    enabled = onSave != null,
+                    onClick = {
+                        showsMenu = false
+                        onSave?.invoke()
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HtmlPreviewMenuIcon(icon: Int, size: Dp, description: String? = null) {
+    Box(Modifier.size(26.dp), contentAlignment = Alignment.Center) {
+        Icon(painterResource(icon), description, Modifier.size(size), tint = MaterialTheme.colorScheme.onSurface)
     }
 }
 

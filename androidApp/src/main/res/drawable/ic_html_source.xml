@@ -1,0 +1,9 @@
+<!-- Lucide Code XML, fitted to the native file menu's icon proportions. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <group android:pivotY="12" android:scaleY="0.86">
+        <path android:fillColor="@android:color/transparent" android:strokeColor="#FF000000"
+            android:strokeWidth="1.7" android:strokeLineCap="round" android:strokeLineJoin="round"
+            android:pathData="M18,16L22,12L18,8 M6,8L2,12L6,16 M14.5,4L9.5,20" />
+    </group>
+</vector>

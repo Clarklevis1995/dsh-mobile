@@ -71,6 +71,8 @@ struct DeepSeekHarnessMobileApp: App {
                     BotModeUITestHarness()
                 } else if ProcessInfo.processInfo.environment["DSH_WORKSPACE_REVIEW_UI_TEST"] == "1" {
                     WorkspaceReviewUITestHarness()
+                } else if ProcessInfo.processInfo.environment["DSH_WORKSPACE_HTML_UI_TEST"] == "1" {
+                    WorkspaceHTMLPreviewUITestHarness()
                 } else if ProcessInfo.processInfo.environment["DSH_CONNECTOR_SHEET_UI_TEST"] == "1" {
                     ConnectorSheetUITestHarness()
                 } else if hosts.isReady { RootView() }

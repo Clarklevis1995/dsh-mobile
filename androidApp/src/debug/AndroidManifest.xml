@@ -8,7 +8,7 @@
         <activity
             android:name=".BotDesignTestActivity"
             android:exported="false"
-            android:screenOrientation="@integer/app_screen_orientation"
+            android:screenOrientation="portrait"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
             android:theme="@style/Theme.DeepSeekHarness"
             android:windowSoftInputMode="adjustResize" />

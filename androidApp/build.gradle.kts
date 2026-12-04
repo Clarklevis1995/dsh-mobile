@@ -6,6 +6,15 @@ plugins {
     alias(libs.plugins.compose.compiler)
 }
 
+val localProperties = Properties().apply {
+    providers.fileContents(rootProject.layout.projectDirectory.file("local.properties"))
+        .asText.orNull?.reader()?.use { load(it) }
+}
+val debugVersionName = localProperties.getProperty("android.debug.versionName", "999.999.999").trim()
+require(Regex("""[0-9]+\.[0-9]+\.[0-9]+""").matches(debugVersionName)) {
+    "android.debug.versionName in local.properties must be a version like 1.8.6"
+}
+
 android {
     namespace = "com.clarklevis.dsh.android"
     compileSdk {
@@ -16,17 +25,12 @@ android {
         applicationId = "com.clarklevis.dsh.android"
         minSdk = 24
         targetSdk = 36
-        versionCode = 47
-        versionName = "1.8.7"
+        versionCode = 48
+        versionName = "1.8.8"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     buildTypes {
-        debug {
-            // 与已安装的正式版共存，用于同一台真机上的 A/B 对照（不必每次替换安装、重新配对）。
-            // namespace 不变；manifest 里的 ${applicationId}（FileProvider 权限）会自动跟随。
-            applicationIdSuffix = ".dev"
-        }
         release {
             isMinifyEnabled = false
             proguardFiles(
@@ -67,6 +71,10 @@ android {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
     }
+}
+
+androidComponents.onVariants(androidComponents.selector().withBuildType("debug")) { variant ->
+    variant.outputs.forEach { output -> output.versionName.set(debugVersionName) }
 }
 
 kotlin {

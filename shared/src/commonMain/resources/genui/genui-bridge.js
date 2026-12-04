@@ -10,6 +10,29 @@
   let failed = false;
   let observer = null;
 
+  // The standalone runtime accepts a local engine through __GenuiAssets__.
+  // Load the engine only when a Mermaid node is rendered.
+  let mermaidLoad;
+  const mermaidProxy = {
+    async renderMermaid(code, target) {
+      mermaidLoad ??= new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+        script.src = 'mermaid.js';
+        script.onload = () => {
+          const engine = window.__GenuiAssets__.mermaid;
+          if (engine !== mermaidProxy && typeof engine?.renderMermaid === 'function') resolve(engine);
+          else reject(new Error('Mermaid engine did not register'));
+        };
+        script.onerror = () => reject(new Error('Mermaid engine failed to load'));
+        document.head.appendChild(script);
+      });
+      const engine = await mermaidLoad;
+      return engine.renderMermaid(code, target);
+    }
+  };
+  window.__GenuiAssets__ ??= {};
+  window.__GenuiAssets__.mermaid = mermaidProxy;
+
   const post = (name, value, renderId = activeRenderId) => {
     const text = String(value ?? '').slice(0, 20000);
     const id = Number.isInteger(renderId) ? renderId : 0;
@@ -62,6 +85,7 @@
     }
     if (!force && Math.abs(height - lastReportedHeight) < 1) return;
     lastReportedHeight = height;
+    root.style.setProperty('--genui-rendered-height', `${height}px`);
     post('resize', height, activeRenderId);
   };
 

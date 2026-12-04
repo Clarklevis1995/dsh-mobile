@@ -2,6 +2,8 @@ package com.clarklevis.dsh.shared
 
 import com.clarklevis.dsh.shared.facade.WorkspaceCodePreviewSupport
 import com.clarklevis.dsh.shared.facade.WorkspaceCodeTokenKind
+import com.clarklevis.dsh.shared.facade.WorkspaceHtmlPreviewSupport
+import com.clarklevis.dsh.shared.facade.WorkspaceHtmlScrollChrome
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -17,6 +19,32 @@ class WorkspaceCodePreviewSupportTest {
         assertEquals("html", WorkspaceCodePreviewSupport.languageFor("snake.html", "application/octet-stream"))
         assertTrue(WorkspaceCodePreviewSupport.isSupported("payload", "application/json; charset=utf-8"))
         assertFalse(WorkspaceCodePreviewSupport.isSupported("archive.zip", "application/zip"))
+    }
+
+    @Test
+    fun rendersHtmlDocumentsWithoutTreatingVueSourceAsExecutableHtml() {
+        assertTrue(WorkspaceHtmlPreviewSupport.isSupported("snake.html", "application/octet-stream"))
+        assertTrue(WorkspaceHtmlPreviewSupport.isSupported("GAME.HTM", null))
+        assertTrue(WorkspaceHtmlPreviewSupport.isSupported("report", "Text/HTML; charset=utf-8"))
+        assertFalse(WorkspaceHtmlPreviewSupport.isSupported("Widget.vue", "application/octet-stream"))
+        assertFalse(WorkspaceHtmlPreviewSupport.isSupported("Icon.svg", "image/svg+xml"))
+    }
+
+    @Test
+    fun htmlChromeRespondsToReadingDirectionAndTopBounce() {
+        val chrome = WorkspaceHtmlScrollChrome()
+        assertFalse(chrome.update(120.0))
+        assertFalse(chrome.update(120.2))
+        assertTrue(chrome.update(120.7))
+        assertTrue(chrome.update(120.5))
+        assertFalse(chrome.update(120.0))
+        assertTrue(chrome.update(170.0))
+        chrome.expand()
+        assertFalse(chrome.update(170.0))
+        assertFalse(chrome.update(200.0))
+        assertFalse(chrome.update(-8.0))
+        assertFalse(chrome.update(0.0))
+        assertTrue(chrome.update(28.0))
     }
 
     @Test

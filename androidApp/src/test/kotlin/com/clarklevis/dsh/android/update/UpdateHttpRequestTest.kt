@@ -17,6 +17,15 @@ import org.junit.Test
 
 class UpdateHttpRequestTest {
     @Test
+    fun onlyAppendsWhenResponseCoversTheExpectedRemainingBytes() {
+        assertTrue(matchesApkContentRange("bytes 30-99/100", 30, 100))
+        assertFalse(matchesApkContentRange("bytes 0-99/100", 30, 100))
+        assertFalse(matchesApkContentRange("bytes 30-79/100", 30, 100))
+        assertFalse(matchesApkContentRange("bytes 30-99/101", 30, 100))
+        assertFalse(matchesApkContentRange(null, 30, 100))
+    }
+
+    @Test
     fun cancellingWhileWaitingForHeadersClosesConnectionWithoutFallback() = cancellationClosesConnection(sendHeaders = false)
 
     @Test

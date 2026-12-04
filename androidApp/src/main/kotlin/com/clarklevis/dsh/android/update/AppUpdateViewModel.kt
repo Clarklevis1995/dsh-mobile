@@ -1,14 +1,14 @@
 package com.clarklevis.dsh.android.update
 
 import android.app.Application
-import android.content.pm.PackageManager
+import android.content.pm.ApplicationInfo
+import android.net.Uri
 import android.os.Build
 import androidx.core.content.pm.PackageInfoCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.clarklevis.dsh.android.localization.appText
 import java.io.File
-import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.Job
@@ -38,7 +38,8 @@ internal data class UpdateState(
     val status: String? = null,
     val release: AndroidRelease? = null,
     val apk: File? = null,
-    val downloading: Boolean = false
+    val downloading: Boolean = false,
+    val resuming: Boolean = false
 )
 
 internal fun isSkippedVersion(version: String, skipped: String?): Boolean =
@@ -109,15 +110,16 @@ internal class AppUpdateViewModel(application: Application) : AndroidViewModel(a
         releaseUpdateLease()
         super.onCleared()
     }
-    private val client = OkHttpClient.Builder().connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS).callTimeout(10, TimeUnit.MINUTES).build()
-    private val metadataClient = client.newBuilder().connectTimeout(8, TimeUnit.SECONDS)
+    private val metadataClient = OkHttpClient.Builder().connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(8, TimeUnit.SECONDS).callTimeout(15, TimeUnit.SECONDS).build()
     private val mutableState = MutableStateFlow(UpdateState())
     val state = mutableState.asStateFlow()
+    val downloadStatus = AppUpdateDownloadService.status
     @Suppress("DEPRECATION")
     private val installed = context.packageManager.getPackageInfo(context.packageName, 0)
     val currentVersion: String = installed.versionName ?: appText("未知")
+    val canInstallUpdates = supportsInPlaceUpdates(context.packageName,
+        (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0)
 
     fun dismiss() {
         operationJob?.cancel()
@@ -129,16 +131,37 @@ internal class AppUpdateViewModel(application: Application) : AndroidViewModel(a
         if (retained) releaseUpdateLease()
         mutableState.value = UpdateState()
     }
+
+    fun saveDownloadedApk(destination: Uri) {
+        val apk = mutableState.value.apk ?: return
+        runOperation(progress = null) {
+            checkNotNull(context.contentResolver.openOutputStream(destination)) { appText("无法保存安装包") }
+                .use { output -> apk.inputStream().use { it.copyTo(output) } }
+            releaseUpdateLease()
+            UpdateState(status = appText("已保存"))
+        }
+    }
+
     fun reportError(message: String) { mutableState.value = UpdateState(status = message) }
 
     private val preferences = context.getSharedPreferences("app_updates", Application.MODE_PRIVATE)
     private var startupChecked = false
     private var apiRetryAt = 0L
 
+    init {
+        viewModelScope.launch {
+            AppUpdateDownloadService.openRequested.collect { requested ->
+                if (requested && AppUpdateDownloadService.consumeOpenRequest()) openDownload()
+            }
+        }
+    }
+
     fun checkOnStartup() {
         if (startupChecked) return
         startupChecked = true
-        performCheck(automatic = true)
+        if (downloadStatus.value == UpdateDownloadStatus.Idle && mutableState.value == UpdateState()) {
+            performCheck(automatic = true)
+        }
     }
 
     fun skipVersion() {
@@ -150,7 +173,7 @@ internal class AppUpdateViewModel(application: Application) : AndroidViewModel(a
     fun check() = performCheck(automatic = false)
 
     private fun performCheck(automatic: Boolean) = runOperation(silent = automatic) {
-        if (!supportsInPlaceUpdates(context.packageName)) {
+        if (!supportsUpdateChecks(context.packageName)) {
             return@runOperation UpdateState(status = if (automatic) null else appText("当前为独立测试版本，请在正式版中检查更新"))
         }
         val release = withUpdateFallback(
@@ -173,7 +196,8 @@ internal class AppUpdateViewModel(application: Application) : AndroidViewModel(a
                     } ?: error(appText("更新配置为空"))
                 }
                 parseUpdateManifest(json, context.packageName, currentVersion,
-                    PackageInfoCompat.getLongVersionCode(installed), android.os.Build.SUPPORTED_ABIS.toList())
+                    if (canInstallUpdates) PackageInfoCompat.getLongVersionCode(installed) else null,
+                    Build.SUPPORTED_ABIS.toList())
             },
             fallback = { checkGitHubRelease() }
         )
@@ -234,130 +258,43 @@ internal class AppUpdateViewModel(application: Application) : AndroidViewModel(a
         return release.takeIf { compareVersions(it.version, currentVersion) > 0 }
     }
 
-    fun download(release: AndroidRelease) = runOperation(downloading = true) {
-        check(supportsInPlaceUpdates(context.packageName)) { appText("当前为独立测试版本，请在正式版中检查更新") }
-        val directory = File(context.cacheDir, "updates")
+    fun download(release: AndroidRelease) {
+        if (!supportsUpdateChecks(context.packageName)) return
         releaseUpdateLease()
-        val lease = cacheStorage.access {
-            check(cacheStorage.safeManagedDirectory(directory) && cacheStorage.canRemove(directory)) { appText("安装器仍在使用缓存安装包，请稍后再试") }
-            cacheStorage.lease(directory)
-        }
-        var ready = false
-        directory.mkdirs()
-        val target = File(directory, "update.apk")
-        val partial = File(directory, "update.part")
-        try {
-            suspend fun downloadAndValidate(url: String) {
-                coroutineContext.ensureActive()
-                publishDownloadStatus(appText("正在连接下载源 %1\$s…", url.toHttpUrl().host))
-                partial.delete()
-                client.newCall(Request.Builder().url(url).build()).withUpdateResponse { response ->
-                    check(response.isSuccessful) { appText("下载失败（%1\$s）", response.code) }
-                    val body = response.body ?: error(appText("下载内容为空"))
-                    val expectedSize = release.size.takeIf { it > 0 } ?: body.contentLength()
-                    body.byteStream().use { input ->
-                        partial.outputStream().use { output ->
-                            val buffer = ByteArray(64 * 1024)
-                            var total = 0L
-                            var lastProgressAt = android.os.SystemClock.elapsedRealtime()
-                            var lastProgressBytes = 0L
-                            var spaceCheckedAt = 0L
-                            while (true) {
-                                coroutineContext.ensureActive()
-                                val count = input.read(buffer)
-                                if (count < 0) break
-                                coroutineContext.ensureActive()
-                                total += count
-                                check(expectedSize <= 0 || total <= expectedSize) { appText("安装包大小异常") }
-                                if (total >= spaceCheckedAt) {
-                                    check(cacheStorage.canWriteTemporary(maxOf(count.toLong(), minOf(expectedSize - total, 1024 * 1024L)))) {
-                                        appText("可用存储空间不足")
-                                    }
-                                    spaceCheckedAt = total + 1024 * 1024L
-                                }
-                                output.write(buffer, 0, count)
-                                val now = android.os.SystemClock.elapsedRealtime()
-                                if (now - lastProgressAt >= 500 || total == expectedSize) {
-                                    val bytesPerSecond = (total - lastProgressBytes) * 1000 / maxOf(1, now - lastProgressAt)
-                                    val progress = if (expectedSize > 0) appText("正在下载 %1\$s%", total * 100 / expectedSize)
-                                        else appText("正在下载 %1\$s MB", total / 1024 / 1024)
-                                    publishDownloadStatus("$progress · ${android.text.format.Formatter.formatShortFileSize(context, total)} / " +
-                                            (if (expectedSize > 0) android.text.format.Formatter.formatShortFileSize(context, expectedSize) else "—") +
-                                            "\n${android.text.format.Formatter.formatShortFileSize(context, bytesPerSecond)}/s · ${url.toHttpUrl().host}")
-                                    lastProgressAt = now
-                                    lastProgressBytes = total
-                                }
-                            }
-                            check((expectedSize <= 0 || total == expectedSize) && total > 0) { appText("安装包下载不完整") }
-                        }
-                    }
-                }
-                release.digest?.takeIf { it.startsWith("sha256:") }?.let { expected ->
-                    val hash = MessageDigest.getInstance("SHA-256")
-                    partial.inputStream().use { input ->
-                        val buffer = ByteArray(64 * 1024)
-                        while (true) {
-                            coroutineContext.ensureActive()
-                            val count = input.read(buffer)
-                            if (count < 0) break
-                            hash.update(buffer, 0, count)
-                        }
-                    }
-                    check(hash.digest().joinToString("") { "%02x".format(it) } == expected.removePrefix("sha256:")) { appText("安装包校验失败") }
-                }
-                validateApk(partial, release)
-            }
-            withUpdateFallback(
-                primary = { downloadAndValidate(release.url) },
-                fallback = {
-                    val fallback = release.fallbackUrl ?: error(appText("下载失败，请检查网络后重试"))
-                    publishDownloadStatus(appText("加速源下载失败，正在切换 GitHub…"))
-                    downloadAndValidate(fallback)
-                }
+        mutableState.value = UpdateState()
+        AppUpdateDownloadService.start(context, release)
+    }
+
+    fun openDownload() {
+        when (val download = downloadStatus.value) {
+            is UpdateDownloadStatus.Running -> mutableState.value = UpdateState(downloading = true)
+            is UpdateDownloadStatus.Paused -> mutableState.value = UpdateState(
+                status = download.error ?: appText("下载已暂停"),
+                release = download.release,
+                resuming = true
             )
-            coroutineContext.ensureActive()
-            target.delete()
-            check(partial.renameTo(target)) { appText("无法保存安装包") }
-            updateLease = lease
-            ready = true
-            UpdateState(apk = target)
-        } finally {
-            partial.delete()
-            if (!ready) lease.close()
+            is UpdateDownloadStatus.Ready -> AppUpdateDownloadService.takeResult(context)?.let { result ->
+                releaseUpdateLease()
+                updateLease = result.lease
+                mutableState.value = UpdateState(apk = result.file)
+            } ?: check()
+            UpdateDownloadStatus.Idle -> check()
         }
     }
 
-    private suspend fun publishDownloadStatus(status: String) = withContext(Dispatchers.Main.immediate) {
-        mutableState.value = UpdateState(busy = true, downloading = true, status = status)
-    }
-
-    @Suppress("DEPRECATION")
-    private fun validateApk(file: File, release: AndroidRelease) {
-        val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
-        val archive = context.packageManager.getPackageArchiveInfo(file.path, flags) ?: error(appText("无效的 APK 安装包"))
-        check(archive.packageName == context.packageName) { appText("安装包不属于当前应用") }
-        check(PackageInfoCompat.getLongVersionCode(archive) > PackageInfoCompat.getLongVersionCode(installed)) { appText("安装包构建号未高于当前版本") }
-        release.versionCode?.let { expected ->
-            check(PackageInfoCompat.getLongVersionCode(archive) == expected && archive.versionName == release.version) {
-                appText("安装包版本与更新配置不一致")
-            }
-        }
-        val current = context.packageManager.getPackageInfo(context.packageName, flags)
-        val archiveSignatures = if (Build.VERSION.SDK_INT >= 28) archive.signingInfo?.apkContentsSigners else archive.signatures
-        val currentSignatures = if (Build.VERSION.SDK_INT >= 28) current.signingInfo?.apkContentsSigners else current.signatures
-        check(!archiveSignatures.isNullOrEmpty() && !currentSignatures.isNullOrEmpty() &&
-            archiveSignatures.toSet() == currentSignatures.toSet()) { appText("安装包签名不一致，无法覆盖安装") }
+    fun pauseDownload() {
+        AppUpdateDownloadService.pause()
+        mutableState.value = UpdateState()
     }
 
     private fun runOperation(
         silent: Boolean = false,
-        downloading: Boolean = false,
+        progress: String? = if (silent) null else appText("正在检查更新…"),
         operation: suspend () -> UpdateState
     ) {
         // 取消后的 IO 清理完成前不启动第二个写入相同缓存文件的任务。
         if (operationJob != null) return
-        mutableState.value = UpdateState(busy = true, downloading = downloading,
-            status = if (silent) null else appText(if (downloading) "正在准备下载…" else "正在检查更新…"))
+        mutableState.value = UpdateState(busy = true, status = progress)
         operationJob = viewModelScope.launch {
             try {
                 mutableState.value = withContext(Dispatchers.IO) { operation() }

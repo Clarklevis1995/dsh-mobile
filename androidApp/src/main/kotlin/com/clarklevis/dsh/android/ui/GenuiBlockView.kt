@@ -62,7 +62,8 @@ private val GENUI_ASSETS = mapOf(
     "genui-bridge.js" to "application/javascript",
     "standalone-runtime.js" to "application/javascript",
     "echarts-core.js" to "application/javascript",
-    "icons.js" to "application/javascript"
+    "icons.js" to "application/javascript",
+    "mermaid.js" to "application/javascript"
 )
 
 @Composable

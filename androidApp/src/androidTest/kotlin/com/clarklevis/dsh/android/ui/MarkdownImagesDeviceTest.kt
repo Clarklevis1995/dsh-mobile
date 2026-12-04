@@ -153,8 +153,6 @@ class MarkdownImagesDeviceTest {
                     }
                 }
             }
-            compose.waitUntil(10_000) { compose.onAllNodesWithTag("workspace-markdown-preview-tab").fetchSemanticsNodes().isNotEmpty() }
-            compose.onNodeWithTag("workspace-markdown-preview-tab").performClick()
             compose.waitUntil(10_000) { compose.onAllNodesWithContentDescription("表格图").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithContentDescription("正文图").assertExists()
             compose.runOnIdle { assertEquals(setOf("docs/screenshots/body.png", "shared/table.png"), loaded) }

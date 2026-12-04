@@ -10,7 +10,10 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
 import okhttp3.HttpUrl.Companion.toHttpUrl
 
-internal fun supportsInPlaceUpdates(packageName: String): Boolean = packageName == "com.clarklevis.dsh.android"
+internal fun supportsUpdateChecks(packageName: String): Boolean = packageName == "com.clarklevis.dsh.android"
+
+internal fun supportsInPlaceUpdates(packageName: String, debuggable: Boolean): Boolean =
+    supportsUpdateChecks(packageName) && !debuggable
 
 internal const val UPDATE_MANIFEST_URL = "https://download.whaleness.cc/latest.json"
 
@@ -18,7 +21,7 @@ internal fun parseUpdateManifest(
     source: String,
     packageName: String,
     installedVersion: String,
-    installedBuild: Long,
+    installedBuild: Long?,
     supportedAbis: List<String> = emptyList()
 ): AndroidRelease? {
     val manifest = Json.parseToJsonElement(source).jsonObject
@@ -40,8 +43,13 @@ internal fun parseUpdateManifest(
         fallback.username.isEmpty() && fallback.password.isEmpty() &&
         fallback.encodedPath.startsWith("/Clarklevis1995/dsh-mobile/releases/download/v$version/") &&
         fallback.encodedPath.endsWith(".apk"))) { appText("不可信的 GitHub 备用地址") }
-    // 同一版本重新打包时也以构建号判断；禁止降级和无法覆盖安装的构建。
-    if (build <= installedBuild || compareVersions(version, installedVersion) < 0) return null
+    val versionOrder = compareVersions(version, installedVersion)
+    // 正式版允许同版本的新构建；仅下载的调试版按版本号判断。
+    if (installedBuild == null) {
+        if (versionOrder <= 0) return null
+    } else if (build <= installedBuild || versionOrder < 0) {
+        return null
+    }
     return AndroidRelease(version, url.toString(), size, "sha256:$hash", build,
         fallback?.toString(), manifest["releaseNotes"]?.jsonPrimitive?.contentOrNull)
 }

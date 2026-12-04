@@ -17,6 +17,8 @@
       --dsw-alias-background-prominent: #e5e5ea;
       --dsw-alias-border-default: rgba(60, 60, 67, 0.18);
       --dsw-alias-border-prominent: rgba(60, 60, 67, 0.29);
+      --dsw-alias-bg-layer-2: var(--dsw-alias-background-default);
+      --dsw-alias-border-l2: var(--dsw-alias-border-default);
       --dsw-semantic-brand-default: #007aff;
       --dsw-semantic-positive-default: #34c759;
       --dsw-semantic-warning-default: #ff9500;
@@ -84,6 +86,27 @@
     }
     #genui-root > * { max-width: 100%; }
     img, video, canvas, svg { max-width: 100%; }
+    /* Native sizes the WebView to the card. Its viewport units may still reflect the initial frame. */
+    dialog[open]:has([data-genui-mermaid-stage]) {
+      display: grid;
+      grid-template-rows: auto minmax(0, 1fr);
+      height: min(440px, calc(var(--genui-rendered-height, 72px) - 16px));
+      max-height: calc(100% - 16px);
+    }
+    dialog:has([data-genui-mermaid-stage]) > div:first-child {
+      flex-wrap: wrap;
+      gap: 4px 8px;
+    }
+    dialog:has([data-genui-mermaid-stage]) h3 { font-size: min(20px, var(--dsl-g-font-h3)); }
+    dialog [data-genui-mermaid-stage] { height: 100%; min-height: 0; }
+    dialog [data-genui-mermaid-surface] {
+      position: absolute;
+      inset: 0;
+      display: grid;
+      place-items: center;
+    }
+    dialog [data-genui-mermaid-surface] > svg { width: 100%; height: 100%; }
+    dialog:has([data-genui-mermaid-stage]) > p { display: none; }
   </style>
 </head>
 <body>

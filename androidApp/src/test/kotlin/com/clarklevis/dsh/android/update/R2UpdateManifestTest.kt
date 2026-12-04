@@ -15,7 +15,7 @@ class R2UpdateManifestTest {
         "versionCode":$build,"size":37627206,"sha256":"$hash","downloadUrl":"$url",
         "githubDownloadUrl":"$fallback","releaseNotes":"新功能说明"}"""
 
-    private fun parse(source: String, installed: String = "1.7.3", build: Long = 21) =
+    private fun parse(source: String, installed: String = "1.7.3", build: Long? = 21) =
         parseUpdateManifest(source, "com.clarklevis.dsh.android", installed, build)
 
     @Test fun selectsR2WithVerifiedFallbackAndNotes() {
@@ -49,6 +49,12 @@ class R2UpdateManifestTest {
         assertNull(parse(manifest(), "1.7.4", 22))
         assertNull(parse(manifest(build = 50), "1.8.0", 21))
         assertNull(parse(manifest(build = 20)))
+    }
+
+    @Test fun downloadOnlyDebugBuildUsesItsConfiguredVersionInsteadOfBuildNumber() {
+        assertNotNull(parse(manifest(), installed = "1.7.3", build = null))
+        assertNull(parse(manifest(), installed = "1.7.4", build = null))
+        assertNull(parse(manifest(), installed = "999.999.999", build = null))
     }
 
     @Test fun rejectsInvalidHashPackageSchemaAndUrls() {

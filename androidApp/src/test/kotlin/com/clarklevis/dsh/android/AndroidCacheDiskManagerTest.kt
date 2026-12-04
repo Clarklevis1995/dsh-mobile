@@ -192,6 +192,20 @@ class AndroidCacheDiskManagerTest {
         assertFalse(partial.exists())
     }
 
+    @Test fun startupCleanupKeepsResumableUpdateUntilItExpires() = directory { root ->
+        val partial = file(root, "updates/update.part", 20)
+        File(partial.parentFile, "update.identity").writeText("sha256:${"a".repeat(64)}:50")
+        partial.parentFile!!.setLastModified(300)
+        var clock = 1000L
+        val manager = manager(root, now = { clock })
+        manager.maintain()
+        assertTrue(partial.exists())
+
+        clock = 3L * 24 * 60 * 60 * 1000
+        manager.maintain()
+        assertFalse(partial.exists())
+    }
+
     @Test fun slowMetadataScanDoesNotBlockMainThreadLease() = directory { root ->
         file(root, "workspace-previews/test/file", 10)
         val entered = java.util.concurrent.CountDownLatch(1)

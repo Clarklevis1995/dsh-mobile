@@ -460,13 +460,12 @@ internal fun WorkspaceScreen(
 
     val workspaces = stateHolder.availableWorkspaces
     val selectedWorkspace = stateHolder.activeWorkspace
-    // 单工作区视图使用归属标签；同一索引也用于快速统计未分组会话。
-    val sessionFolderLabels = remember(workspaces) {
-        buildMap { workspaces.forEach { ws -> ws.sessionIds.forEach { sid -> put(sid, ws.title) } } }
+    val groupedSessionIds = remember(workspaces) {
+        workspaces.flatMapTo(mutableSetOf()) { it.sessionIds }
     }
-    val ungroupedCount = remember(stateHolder.snapshot.sessions, stateHolder.childSessionIds, sessionFolderLabels) {
+    val ungroupedCount = remember(stateHolder.snapshot.sessions, stateHolder.childSessionIds, groupedSessionIds) {
         stateHolder.snapshot.sessions.count { session ->
-            session.isVisibleInHistory && session.id !in stateHolder.childSessionIds && session.id !in sessionFolderLabels
+            session.isVisibleInHistory && session.id !in stateHolder.childSessionIds && session.id !in groupedSessionIds
         }
     }
     val showingAllWorkspaces = stateHolder.selectedWorkspaceId == AndroidSharedStateHolder.ALL_WORKSPACES_ID
@@ -635,7 +634,6 @@ internal fun WorkspaceScreen(
                                     isPinned = entry.isPinned,
                                     canPin = stateHolder.canPinWorkspaceSession,
                                     onTogglePin = { stateHolder.setWorkspaceSessionPinned(entry.session.id, !entry.isPinned) },
-                                    folderLabel = if (showingAllWorkspaces) null else sessionFolderLabel(entry.session, sessionFolderLabels),
                                     onOpen = { id ->
                                         if (searchQuery.isNotBlank()) stateHolder.localChatMatches.firstOrNull { it.sessionId == id }
                                             ?.let(stateHolder::prepareLocalChatMatch)
@@ -941,17 +939,9 @@ private fun EmptySessions() {
     )
 }
 
-// 会话归属标签：优先工作区标题，其次退回 cwd 末段；与标题相同则不显示，避免重复。
-private fun sessionFolderLabel(session: SessionSummary, folderLabels: Map<String, String>): String? {
-    val label = folderLabels[session.id]
-        ?: session.cwd?.trimEnd('/')?.substringAfterLast('/')?.takeIf { it.isNotEmpty() }
-    return label?.takeIf { it != session.title }
-}
-
 @Composable
 private fun SessionListItem(
     session: SessionSummary,
-    folderLabel: String?,
     isPinned: Boolean,
     canPin: Boolean,
     onTogglePin: () -> Unit,
@@ -969,7 +959,6 @@ private fun SessionListItem(
         Box {
             SessionRow(
                 session,
-                folderLabel = folderLabel,
                 isPinned = isPinned,
                 onClick = { onOpen(session.id) },
                 onLongClick = { offset ->
@@ -1032,7 +1021,6 @@ private fun SessionListItem(
 @Composable
 private fun SessionRow(
     session: SessionSummary,
-    folderLabel: String? = null,
     isPinned: Boolean,
     onClick: () -> Unit,
     onLongClick: (IntOffset?) -> Unit
@@ -1077,7 +1065,7 @@ private fun SessionRow(
                 )
             }
             Text(
-                text = folderLabel?.let { "$it · ${session.id.take(16)}" } ?: session.id.take(16),
+                text = session.id.take(16),
                 color = Color.White.copy(alpha = 0.42f),
                 fontSize = 12.sp,
                 lineHeight = 14.sp,

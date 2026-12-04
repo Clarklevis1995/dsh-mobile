@@ -1,5 +1,145 @@
 import XCTest
 
+final class WorkspaceHTMLPreviewUITests: XCTestCase {
+    func testScrollingHTMLLeavesPreviewHeaderInPlace() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["DSH_WORKSPACE_HTML_UI_TEST"] = "1"
+        app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN",
+                                "-appearance.fontScale", "1.5", "-appearance.fontFollowsSystem", "NO"]
+        app.launch()
+        if app.alerts.firstMatch.waitForExistence(timeout: 1) { app.alerts.firstMatch.buttons.firstMatch.tap() }
+        XCUIDevice.shared.orientation = .portrait
+        defer { XCUIDevice.shared.orientation = .portrait }
+
+        let browser = app.webViews.firstMatch
+        let title = app.staticTexts["workspace-preview-title"]
+        XCTAssertTrue(browser.buttons["Run JavaScript"].waitForExistence(timeout: 10))
+        XCTAssertTrue(title.exists)
+        let top = title.frame.minY
+        let section = browser.staticTexts["Section 1"]
+        let firstPosition = section.frame.minY
+        attachPreview("HTML 面板滚动前")
+        let start = browser.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72))
+        let end = browser.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.28))
+        start.press(forDuration: 0.06, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.3)
+        XCTAssertEqual(title.frame.minY, top, accuracy: 1)
+        XCTAssertLessThan(section.frame.minY, firstPosition)
+        attachPreview("HTML 面板滚动后")
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            XCUIDevice.shared.orientation = .landscapeLeft
+            XCTAssertTrue(NSPredicate { _, _ in app.frame.width > app.frame.height }.evaluateAfterWaiting(timeout: 5))
+            let landscapeTop = title.frame.minY
+            browser.swipeUp()
+            XCTAssertEqual(title.frame.minY, landscapeTop, accuracy: 1)
+            attachPreview("HTML 面板横屏滚动后")
+        }
+    }
+
+    func testRunsHTMLAndKeepsJavaScriptStateInFullScreen() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["DSH_WORKSPACE_HTML_UI_TEST"] = "1"
+        app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN",
+                                "-appearance.fontScale", "1.5", "-appearance.fontFollowsSystem", "NO"]
+        app.launch()
+        if app.alerts.firstMatch.waitForExistence(timeout: 1) { app.alerts.firstMatch.buttons.firstMatch.tap() }
+        XCUIDevice.shared.orientation = .portrait
+        defer { XCUIDevice.shared.orientation = .portrait }
+
+        let run = app.webViews.buttons["Run JavaScript"]
+        XCTAssertTrue(run.waitForExistence(timeout: 15))
+        run.tap()
+        let first = app.webViews.buttons["Score 1"]
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        let previewFrame = app.webViews.firstMatch.frame
+        attachPreview("HTML 面板")
+
+        let menu = app.buttons["workspace-preview-menu"]
+        let fullScreen = app.buttons["workspace-html-fullscreen"]
+        XCTAssertFalse(fullScreen.exists)
+        menu.tap()
+        XCTAssertTrue(fullScreen.waitForExistence(timeout: 5))
+        attachPreview("HTML 文件菜单")
+        fullScreen.tap()
+        let exit = app.buttons["workspace-html-exit-fullscreen"]
+        XCTAssertTrue(exit.waitForExistence(timeout: 5))
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["workspace-preview-title"].isHittable)
+        let browserFrame = app.webViews.firstMatch.frame
+        XCTAssertGreaterThan(browserFrame.height, previewFrame.height + 44)
+        XCTAssertGreaterThan(exit.frame.midX, browserFrame.midX)
+        XCTAssertGreaterThan(exit.frame.midY, browserFrame.midY)
+        first.tap()
+        let second = app.webViews.buttons["Score 2"]
+        XCTAssertTrue(second.waitForExistence(timeout: 5))
+        attachPreview("HTML 全屏")
+        let browser = app.webViews.firstMatch
+        let tag = app.descendants(matching: .any)["workspace-html-file-tag"].firstMatch
+        XCTAssertEqual(exit.frame.height, 48, accuracy: 1)
+        XCTAssertLessThan(tag.frame.height, 32)
+        XCTAssertEqual(tag.frame.midY, exit.frame.midY, accuracy: 1)
+        let expandedWidth = tag.frame.width
+        tag.swipeLeft(velocity: .slow)
+        attachPreview("HTML 文件名单行滑动")
+        XCTAssertTrue(exit.isHittable)
+        browser.swipeUp()
+        XCTAssertTrue(NSPredicate { _, _ in tag.exists && tag.frame.width < expandedWidth * 0.75 && !exit.exists }
+            .evaluateAfterWaiting(timeout: 5))
+        attachPreview("HTML 向下滚动")
+        browser.swipeDown(velocity: .slow)
+        XCTAssertTrue(exit.waitForExistence(timeout: 5))
+        XCTAssertTrue(NSPredicate { _, _ in abs(tag.frame.midY - exit.frame.midY) <= 1 }
+            .evaluateAfterWaiting(timeout: 5))
+        attachPreview("HTML 反向滚动")
+        browser.swipeUp()
+        XCTAssertTrue(NSPredicate { _, _ in tag.exists && !exit.exists }.evaluateAfterWaiting(timeout: 5))
+        tag.tap()
+        XCTAssertTrue(exit.waitForExistence(timeout: 5))
+        browser.swipeDown()
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            XCUIDevice.shared.orientation = .landscapeLeft
+            XCTAssertTrue(NSPredicate { _, _ in app.frame.width > app.frame.height }.evaluateAfterWaiting(timeout: 5))
+            XCTAssertTrue(second.waitForExistence(timeout: 5))
+            XCTAssertTrue(exit.isHittable)
+            XCTAssertEqual(tag.frame.midY, exit.frame.midY, accuracy: 1)
+            attachPreview("HTML 横屏全屏")
+            tag.swipeLeft(velocity: .slow)
+            attachPreview("HTML 横屏文件名滑动")
+        }
+        exit.tap()
+        XCTAssertTrue(second.waitForExistence(timeout: 5))
+
+        menu.tap()
+        app.buttons["workspace-html-toggle-source"].tap()
+        XCTAssertTrue(app.textViews["workspace-code-text"].waitForExistence(timeout: 5))
+        menu.tap()
+        app.buttons["workspace-html-toggle-source"].tap()
+        XCTAssertTrue(second.waitForExistence(timeout: 5))
+
+        menu.tap()
+        fullScreen.tap()
+        swipeLeftFromEdge(of: app.webViews.firstMatch)
+        let previewTitle = app.staticTexts["workspace-preview-title"]
+        XCTAssertTrue(previewTitle.waitForExistence(timeout: 5))
+        swipeLeftFromEdge(of: app.webViews.firstMatch)
+        XCTAssertTrue(NSPredicate { _, _ in !previewTitle.exists }.evaluateAfterWaiting(timeout: 5))
+    }
+
+    private func swipeLeftFromEdge(of surface: XCUIElement) {
+        let start = surface.coordinate(withNormalizedOffset: CGVector(dx: 0.994, dy: 0.46))
+        let end = surface.coordinate(withNormalizedOffset: CGVector(dx: 0.64, dy: 0.46))
+        start.press(forDuration: 0.05, thenDragTo: end)
+    }
+
+    private func attachPreview(_ name: String) {
+        let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        screenshot.name = name
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+    }
+}
+
 final class WorkspaceReviewUITests: XCTestCase {
     func testDropdownAndWrappedDiffKeepCurrentPage() throws {
         continueAfterFailure = false

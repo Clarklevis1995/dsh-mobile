@@ -2,7 +2,6 @@ package com.clarklevis.dsh.android.ui
 
 import android.os.Build
 import androidx.compose.foundation.background
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
@@ -17,14 +16,6 @@ import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.backdrops.LayerBackdrop
 import com.kyant.backdrop.drawPlainBackdrop
 import com.kyant.backdrop.effects.blur
-
-/** 标题后保留毛玻璃，模糊与底色共用连续的透明度遮罩。 */
-@Composable
-internal fun Modifier.conversationTopGlass(
-    backdrop: LayerBackdrop,
-    protectedHeight: Dp,
-    fadeHeight: Dp,
-): Modifier = topBarGlassOverlay(backdrop, protectedHeight, fadeHeight, MaterialTheme.colorScheme.surface)
 
 /** 顶栏采样实际滚动内容，下沿使用渐变衔接；旧系统使用半透明底色降级。 */
 @Composable

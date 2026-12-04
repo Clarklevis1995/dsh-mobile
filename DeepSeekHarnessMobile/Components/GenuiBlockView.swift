@@ -68,6 +68,7 @@ private final class GenuiResourceSchemeHandler: NSObject, WKURLSchemeHandler {
         "genui-bridge.js": "application/javascript",
         "echarts-core.js": "application/javascript",
         "icons.js": "application/javascript",
+        "mermaid.js": "application/javascript",
         "standalone-runtime.js": "application/javascript"
     ]
 

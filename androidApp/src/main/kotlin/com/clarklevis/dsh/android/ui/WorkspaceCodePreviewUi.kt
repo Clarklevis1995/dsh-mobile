@@ -143,7 +143,7 @@ private fun CodePreviewDocument(document: WorkspaceCodeDocument) {
     val verticalScroll = rememberScrollState()
     val horizontalScroll = rememberScrollState()
     val previewScroll = rememberScrollState()
-    var previewsMarkdown by remember(document) { mutableStateOf(false) }
+    var previewsMarkdown by remember(document) { mutableStateOf(document.isMarkdown) }
     val markdownPreloader = rememberDshMarkdownPreloader()
     var markdownReady by remember(document, markdownPreloader) { mutableStateOf(false) }
     LaunchedEffect(previewsMarkdown, document, markdownPreloader) {
@@ -178,7 +178,7 @@ private fun CodePreviewDocument(document: WorkspaceCodeDocument) {
             Spacer(Modifier.weight(1f))
             Text(appText("%1\$s 行 · UTF-8", document.lineCount), color = secondary, fontSize = 12.sp)
         }
-        if (document.language == "markdown") {
+        if (document.isMarkdown) {
             Box(Modifier.fillMaxWidth().background(gutterBackground).padding(horizontal = 14.dp)
                 .padding(bottom = 10.dp), contentAlignment = Alignment.Center) {
                 MarkdownPreviewModePicker(previewsMarkdown, dark) { previewsMarkdown = it }

@@ -83,6 +83,7 @@ import com.clarklevis.dsh.android.R
 import com.clarklevis.dsh.android.localization.appText
 import com.clarklevis.dsh.android.platform.AndroidBackgroundBattery
 import com.clarklevis.dsh.android.platform.TunnelUiStage
+import com.clarklevis.dsh.android.update.UpdateDownloadStatus
 import com.clarklevis.dsh.shared.gateway.GatewayConnectionState
 import com.clarklevis.dsh.shared.gateway.GatewayConnectionMethod
 import com.clarklevis.dsh.shared.gateway.GatewayIdentity
@@ -114,6 +115,7 @@ internal fun SettingsScreen(
     updateModel: com.clarklevis.dsh.android.update.AppUpdateViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
 ) {
     val updateState by updateModel.state.collectAsStateWithLifecycle()
+    val downloadStatus by updateModel.downloadStatus.collectAsStateWithLifecycle()
     val connectionMethod by stateHolder.connectionMethod.collectAsStateWithLifecycle()
     var showPermissionPicker by remember { mutableStateOf(false) }
     var pendingPermission by remember { mutableStateOf<String?>(null) }
@@ -318,7 +320,20 @@ internal fun SettingsScreen(
                             SettingsDivider()
                             SettingsValueRow(appText("本版本新功能"), appText("查看发布说明")) { showReleaseNotes = true }
                             SettingsDivider()
-                            SettingsActionRow(appText("检查更新"), enabled = !updateState.busy, onClick = updateModel::check)
+                            SettingsActionRow(
+                                appText(when (downloadStatus) {
+                                    is UpdateDownloadStatus.Running -> "下载更新"
+                                    is UpdateDownloadStatus.Paused -> "继续下载"
+                                    is UpdateDownloadStatus.Ready -> "安装包已下载"
+                                    UpdateDownloadStatus.Idle -> "检查更新"
+                                }),
+                                enabled = !updateState.busy,
+                                onClick = updateModel::openDownload
+                            )
+                            if (downloadStatus is UpdateDownloadStatus.Paused) {
+                                SettingsDivider()
+                                SettingsActionRow(appText("检查更新"), enabled = !updateState.busy, onClick = updateModel::check)
+                            }
                             SettingsDivider()
                             SettingsActionRow(appText("隐私政策")) {
                                 showPrivacyPolicy = true

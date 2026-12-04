@@ -172,7 +172,7 @@ private fun ConversationPageIndicator(sessionId: String?, selectedPage: Int, mod
 }
 
 @Composable
-internal fun ConversationTopGlass(backdrop: LayerBackdrop, topInset: Dp) {
+internal fun ConversationTopGlass(backdrop: LayerBackdrop, topInset: Dp, surfaceAlpha: Float = 0.95f) {
     // 标题和模式文字后保持完整遮挡，40dp 渐变从栏底前 8dp 延伸到栏底后 32dp。
     val glassProtectedHeight = (topInset - 8.dp).coerceAtLeast(0.dp)
     val glassFadeHeight = 40.dp
@@ -180,7 +180,9 @@ internal fun ConversationTopGlass(backdrop: LayerBackdrop, topInset: Dp) {
     Box(
         Modifier.fillMaxWidth().height(glassHeight)
             .clipToBounds()
-            .conversationTopGlass(backdrop, glassProtectedHeight, glassFadeHeight)
+            .topBarGlassOverlay(
+                backdrop, glassProtectedHeight, glassFadeHeight, MaterialTheme.colorScheme.surface, surfaceAlpha
+            )
             .semantics { hideFromAccessibility() }
             .testTag("conversation-top-glass")
     )

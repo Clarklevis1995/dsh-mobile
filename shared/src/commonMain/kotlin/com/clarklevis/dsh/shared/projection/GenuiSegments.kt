@@ -46,8 +46,7 @@ object GenuiBlockParser {
     private val fencePattern = Regex("^ {0,3}(`{3,}|~{3,})(.*)$")
     private val trailingTagPunctuation = setOf('>', ':', ';', ',', '.')
 
-    // Excludes unbundled engines (`mermaid`, `scene3d`) so blocks requiring them
-    // fail closed deterministically to their original Markdown code fence.
+    // The local WebView bundles Mermaid. Unavailable engines such as scene3d fall back to Markdown.
     private val supportedTypes = setOf(
         "text", "row", "col", "grid", "card", "button", "input", "select", "date-picker",
         "segmented-control", "checkbox", "link", "carousel", "image-group", "entity-card",
@@ -56,7 +55,7 @@ object GenuiBlockParser {
         "blocks", "arrow", "plot", "callout", "steps", "keyvalue", "diff", "json", "code",
         "radio", "submit", "switch", "slider", "textarea", "accordion", "copy",
         "svg", "timeline", "file-tree", "breadcrumb", "quiz", "diagram", "editor",
-        "echart", "map"
+        "echart", "map", "mermaid"
     )
     private val nodeContainerTypes = setOf("row", "col", "grid", "card", "carousel")
     // Mirrors official `@changfenhuang/dsh-genui` `COMPONENT_SCHEMAS` entries that declare their own `title` field.

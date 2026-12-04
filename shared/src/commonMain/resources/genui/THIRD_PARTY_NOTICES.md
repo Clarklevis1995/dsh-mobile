@@ -3,7 +3,7 @@
 ## Local native packaging modifications
 
 This app vendors the official `@changfenhuang/dsh-genui@0.17.0` standalone
-runtime, ECharts core bundle, and icon bundle for offline rendering. The
+runtime, ECharts core, icons, and Mermaid assets for offline rendering. The
 upstream MIT license is included in `LICENSE`.
 
 ### Upstream package and SHA-256 checksums
@@ -13,6 +13,8 @@ upstream MIT license is included in `LICENSE`.
   - SHA-256: `5eed01ed23a0246559d14f59c2ff5fc1b4fcca13558c2ed763a73724cd2b01e0`
 - `icons.js` (verbatim copy of `lib/assets/icons.js`):
   - SHA-256: `1b2bb5c7256fb28de549cf0f43fa908dc8ae674ed4d6d13006909f9995aa1fe1`
+- `mermaid.js` (verbatim copy of `lib/assets/mermaid.js`):
+  - SHA-256: `95ca96372cd16e2354a311c70fbf67d7f28a134394e0fa9de0b7347d8677a0f5`
 - `standalone-runtime.js` (patched from `lib/assets/standalone-runtime.js`):
   - Upstream SHA-256: `59f8f45789d53132fd3f210027decdc89b129290eb3866ad18274be2f1d00f17`
   - Vendored SHA-256: `be936e1e321a880b19b191f278af2e331ed15b87b6b476d388eddc95234e2572`
@@ -60,10 +62,19 @@ fs.writeFileSync("standalone-runtime.js", s);
 '
 ```
 
-Mermaid and three.js are not included in this native package; blocks requiring
-those engines (`mermaid`, `scene3d`) fail closed in KMP to their original
-Markdown code fence. `map` nodes render using the built-in offline coordinate
-map view without MapLibre or network requests.
+The local bridge loads Mermaid on the first diagram in each GenUI WebView.
+`scene3d` requires the unbundled three.js engine and falls back to Markdown.
+`map` nodes use the built-in offline coordinate map view.
+
+## Mermaid 11.16.0 (MIT)
+
+The Mermaid code in `mermaid.js` is copyright (c) 2014–2022 Knut Sveidqvist.
+The MIT license terms are reproduced in `LICENSE`.
+
+## DOMPurify 3.4.13 (Apache-2.0 or MPL-2.0)
+
+`mermaid.js` includes DOMPurify, copyright (c) Cure53 and other contributors,
+distributed here under the Apache 2.0 license in `LICENSE-APACHE-2.0.txt`.
 
 ## React, ReactDOM, and scheduler (MIT)
 

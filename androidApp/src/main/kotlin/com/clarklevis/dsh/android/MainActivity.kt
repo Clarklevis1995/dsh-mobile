@@ -7,6 +7,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import com.clarklevis.dsh.android.ui.AppearanceSettings
+import com.clarklevis.dsh.android.update.AppUpdateDownloadService
 
 class MainActivity : ComponentActivity() {
     override fun attachBaseContext(newBase: Context) {
@@ -34,6 +35,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun consumeNotificationIntent(intent: Intent?) {
+        AppUpdateDownloadService.openFromNotification(intent)
         (application as DshAndroidApplication).openNotificationSession(intent)
         intent?.removeExtra(EXTRA_NOTIFICATION_GATEWAY_ID)
         intent?.removeExtra(EXTRA_NOTIFICATION_SESSION_ID)

@@ -172,7 +172,7 @@ class WorkspacePdfPreviewDeviceTest {
     }
 
     @Test
-    fun markdownSwitchRendersAndRestoresBothSourceScrollAxes() {
+    fun markdownOpensRenderedAndRestoresBothSourceScrollAxes() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val local = File(context.cacheDir, "markdown-preview-test.md")
         try {
@@ -180,23 +180,30 @@ class WorkspacePdfPreviewDeviceTest {
                 (1..100).joinToString("\n") { "- 项目 $it " + "long_value_".repeat(100) })
             val file = AndroidWorkspaceLocalFile(local, "s1", local.name, local.name, "text/markdown", "preview")
             compose.setContent { DshTheme { WorkspaceCodePreviewSheet(file, {}, {}) } }
+            val preview = compose.onNodeWithTag("workspace-markdown-preview")
+            val previewTab = compose.onNodeWithTag("workspace-markdown-preview-tab")
+            val sourceTab = compose.onNodeWithTag("workspace-markdown-source-tab")
+            val vertical = compose.onNodeWithTag("workspace-code-content")
+            compose.waitUntil(15_000) { compose.onAllNodesWithTag("workspace-markdown-preview").fetchSemanticsNodes().isNotEmpty() }
+            previewTab.assertIsSelected()
+            preview.assertIsDisplayed()
+            vertical.assertDoesNotExist()
+            screenshot("preview-sheet-markdown-rendered.png")
+            sourceTab.performClick()
             compose.waitUntil(15_000) { compose.onAllNodesWithTag("workspace-code-horizontal").fetchSemanticsNodes().isNotEmpty() }
-            compose.onNodeWithTag("workspace-markdown-source-tab").assertIsSelected()
+            sourceTab.assertIsSelected()
             val horizontal = compose.onNodeWithTag("workspace-code-horizontal")
             horizontal.performTouchInput { swipeLeft(durationMillis = 400) }
             val horizontalOffset = horizontal.fetchSemanticsNode().config[SemanticsProperties.HorizontalScrollAxisRange].value()
             assertTrue("代码正文必须能左右滚动", horizontalOffset > 0f)
-            val vertical = compose.onNodeWithTag("workspace-code-content")
             vertical.performTouchInput { swipeUp(durationMillis = 400) }
             val verticalOffset = vertical.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value()
             assertTrue(verticalOffset > 0f)
-            compose.onNodeWithTag("workspace-markdown-preview-tab").performClick()
-            compose.waitUntil(15_000) { compose.onAllNodesWithTag("workspace-markdown-preview").fetchSemanticsNodes().isNotEmpty() }
-            compose.onNodeWithTag("workspace-markdown-preview").assertIsDisplayed()
-            compose.onNodeWithTag("workspace-markdown-preview-tab").assertIsSelected()
-            compose.onNodeWithTag("workspace-code-content").assertDoesNotExist()
-            screenshot("preview-sheet-markdown-rendered.png")
-            compose.onNodeWithTag("workspace-markdown-source-tab").performClick()
+            previewTab.performClick()
+            preview.assertIsDisplayed()
+            previewTab.assertIsSelected()
+            vertical.assertDoesNotExist()
+            sourceTab.performClick()
             assertTrue(abs(horizontal.fetchSemanticsNode().config[SemanticsProperties.HorizontalScrollAxisRange].value() - horizontalOffset) < 2f)
             assertTrue(abs(vertical.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value() - verticalOffset) < 2f)
             screenshot("preview-sheet-markdown-source.png")
@@ -244,20 +251,34 @@ class WorkspacePdfPreviewDeviceTest {
     }
 
     @Test
-    fun previewCanBeDismissedByDraggingDown() {
+    fun previewCanBeDismissedByDraggingHeaderDown() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val file = AndroidWorkspaceLocalFile(
             File(context.cacheDir, "gesture-test.txt"), "s1", "gesture-test.txt",
             "gesture-test.txt", "text/plain", "preview"
         )
         var visible by mutableStateOf(true)
+        var loading by mutableStateOf<Boolean?>(true)
         var dismissCount = 0
         compose.setContent {
             MaterialTheme {
-                if (visible) WorkspaceFilePreviewSheet(file, { dismissCount++; visible = false }) { Text("文件内容") }
+                if (visible) WorkspaceFilePreviewSheet(file, { dismissCount++; visible = false }) { padding ->
+                    loading?.let { WorkspaceFilePreviewLoadingContent(it, null, padding, 0.5f) }
+                }
             }
         }
-        compose.onNodeWithTag("workspace-file-preview-sheet").performTouchInput { swipeDown(durationMillis = 500) }
+        val sheet = compose.onNodeWithTag("workspace-file-preview-sheet")
+        val position = sheet.fetchSemanticsNode().boundsInWindow
+        for (state in listOf(true, null, false)) {
+            compose.runOnIdle { loading = state }
+            sheet.performTouchInput {
+                swipeDown(startY = height * 0.25f, endY = height * 0.85f, durationMillis = 450)
+            }
+            assertTrue(sheet.fetchSemanticsNode().boundsInWindow == position)
+        }
+        sheet.performTouchInput {
+            swipeDown(startY = top + 10f, durationMillis = 500)
+        }
         compose.onNodeWithTag("workspace-file-preview-sheet").assertDoesNotExist()
         compose.runOnIdle { assertTrue("下拉只触发一次关闭", dismissCount == 1) }
     }

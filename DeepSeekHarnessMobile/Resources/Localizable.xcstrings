@@ -12749,6 +12749,23 @@
         }
       }
     },
+    "全屏查看" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "View full screen"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "フルスクリーンで表示"
+          }
+        }
+      }
+    },
     "全屏浏览表格" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -26146,6 +26163,23 @@
         }
       }
     },
+    "查看源码" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "View source"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ソースを表示"
+          }
+        }
+      }
+    },
     "查看详情" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -34802,6 +34836,23 @@
         }
       }
     },
+    "退出全屏" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Exit full screen"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "フルスクリーンを終了"
+          }
+        }
+      }
+    },
     "选填，会显示在 Bot 名字下方。" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -36017,6 +36068,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "预览文字大小"
+          }
+        }
+      }
+    },
+    "预览网页" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Preview webpage"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ウェブページをプレビュー"
           }
         }
       }

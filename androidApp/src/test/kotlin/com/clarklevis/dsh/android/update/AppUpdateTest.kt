@@ -51,10 +51,13 @@ class AppUpdateTest {
         selectReleasePageApk("v1.8.0-beta", "")
     }
 
-    @Test fun independentTestBuildsCannotUpdateFromProductionManifest() {
-        assertTrue(supportsInPlaceUpdates("com.clarklevis.dsh.android"))
-        assertFalse(supportsInPlaceUpdates("com.clarklevis.dsh.android.reference"))
-        assertFalse(supportsInPlaceUpdates("com.clarklevis.dsh.android.dev"))
+    @Test fun matchingDebugPackageCanCheckButCannotInstallUpdates() {
+        val packageName = "com.clarklevis.dsh.android"
+        assertTrue(supportsUpdateChecks(packageName))
+        assertTrue(supportsInPlaceUpdates(packageName, debuggable = false))
+        assertFalse(supportsInPlaceUpdates(packageName, debuggable = true))
+        assertFalse(supportsUpdateChecks("com.clarklevis.dsh.android.reference"))
+        assertFalse(supportsUpdateChecks("com.clarklevis.dsh.android.dev"))
     }
 
     @Test fun githubFallbackPrefersNativeAbiAndRetainsUniversalForUnknownAbi() {

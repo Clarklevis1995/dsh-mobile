@@ -1,0 +1,9 @@
+<!-- Lucide Minimize 2, rotated to the northwest–southeast diagonal. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <group android:pivotX="12" android:pivotY="12" android:rotation="90">
+        <path android:fillColor="@android:color/transparent" android:strokeColor="#FF000000"
+            android:strokeWidth="2" android:strokeLineCap="round" android:strokeLineJoin="round"
+            android:pathData="M4,14H10V20 M20,10H14V4 M14,10L21,3 M3,21L10,14" />
+    </group>
+</vector>

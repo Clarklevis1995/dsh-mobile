@@ -22,7 +22,9 @@ data class WorkspaceCodeDocument(
     val languageDisplayName: String,
     val tokens: List<WorkspaceCodeToken>,
     val lineCount: Int
-)
+) {
+    val isMarkdown: Boolean get() = language == "markdown"
+}
 
 object WorkspaceCodePreviewSupport {
     private const val TAB_WIDTH = 4

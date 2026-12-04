@@ -19,7 +19,10 @@ import com.clarklevis.dsh.shared.projection.MarkdownSegment
 import com.clarklevis.dsh.shared.protocol.GatewayEvent
 import com.clarklevis.dsh.shared.protocol.SessionEvent
 import com.clarklevis.dsh.shared.protocol.wireJson
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import kotlin.test.Test
+import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
@@ -197,8 +200,28 @@ class GenuiBlockParserTest {
 
         // Unknown / unbundled engine types fail closed
         assertFalse(GenuiBlockParser.isValidArtifact(artifact().replace("\"type\":\"text\"", "\"type\":\"script\"")))
-        assertFalse(GenuiBlockParser.isValidPayload("""{"items":[{"type":"mermaid","code":"graph TD\nA-->B"}]}"""))
         assertFalse(GenuiBlockParser.isValidPayload("""{"items":[{"type":"scene3d","meshes":[{"shape":"box"}]}]}"""))
+    }
+
+    @Test
+    fun mermaidFencePreservesSourceAndSurroundingMarkdown() {
+        val code = "flowchart TD\nA[\"启动 Activity\"] --> B[\"显示界面\"]"
+        val node = buildJsonObject {
+            put("type", "mermaid")
+            put("code", code)
+        }
+        for (body in listOf(node.toString(), """{"items":[$node]}""")) {
+            val fence = "```dsh-ui\n$body\n```\n"
+            val segments = GenuiBlockParser.parse("m", "Before\n${fence}After", isFinal = true)!!
+            assertEquals(MarkdownSegment("Before\n"), segments.first())
+            val block = assertIs<GenuiSegment>(segments[1])
+            assertEquals(GenuiSegmentState.READY, block.state)
+            assertTrue(block.interactive)
+            assertEquals(fence, block.fallbackMarkdown)
+            assertTrue(GenuiBlockParser.isValidArtifact(block.rawJson))
+            assertContains(block.rawJson, node.toString())
+            assertEquals(MarkdownSegment("After"), segments.last())
+        }
     }
 
     @Test
@@ -625,7 +648,7 @@ class GenuiBlockParserTest {
 
         // Unbundled single-component root still fails closed
         val unsupported = assertIs<GenuiSegment>(
-            GenuiBlockParser.parse("m", "```dsh-ui\n{\"type\":\"mermaid\",\"code\":\"graph TD\"}\n```", isFinal = true)!!.single()
+            GenuiBlockParser.parse("m", "```dsh-ui\n{\"type\":\"scene3d\",\"meshes\":[]}\n```", isFinal = true)!!.single()
         )
         assertEquals(GenuiSegmentState.INVALID, unsupported.state)
     }
