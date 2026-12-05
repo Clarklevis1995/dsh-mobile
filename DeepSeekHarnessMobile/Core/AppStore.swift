@@ -4221,8 +4221,8 @@ final class AppStore: ObservableObject {
 
     private func handleContentRoute(_ route: GatewayContentRoute) {
         switch route {
-        case .sent(let sessionID, let command):
-            handleSent(sessionID: sessionID, command: command)
+        case .sent(let sessionID, let command, let agentPreset):
+            handleSent(sessionID: sessionID, command: command, agentPreset: agentPreset)
         case .liveEvent(let record):
             merge(record)
             enqueueImageAttachments(in: [record], sessionId: record.sessionId)
@@ -4774,7 +4774,7 @@ final class AppStore: ObservableObject {
         )
     }
 
-    private func handleSent(sessionID: String, command: JSONValue?) {
+    private func handleSent(sessionID: String, command: JSONValue?, agentPreset: String?) {
         if !isSubagentSession(sessionID) {
             let workspace = workspaces.first { $0.sessionIds.contains(sessionID) }
             let conversation = SharedConversation(gatewayID: gatewayLocalID, sessionID: sessionID,
@@ -4788,7 +4788,7 @@ final class AppStore: ObservableObject {
         }
         backgroundExecutionController.messageAccepted(sessionID: sessionID)
         waitingForNewSession = false
-        dispatchSessionListIntent(.messageSent(sessionID: sessionID, agentPreset: agentPresetDefault))
+        dispatchSessionListIntent(.messageSent(sessionID: sessionID, agentPreset: agentPreset))
         notice(
             command == nil ? String(localized: "消息已发送") : String(localized: "命令已执行"),
             command?.displayText

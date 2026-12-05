@@ -11551,6 +11551,65 @@ final class ScheduledTaskCardPresentationTests: XCTestCase {
     }
 }
 
+final class SentSessionPresetTests: XCTestCase {
+    @MainActor
+    func testSentWithoutPresetPreservesKnownSessionPreset() async throws {
+        for frame in [
+            #"{"kind":"sent","sessionId":"s1"}"#,
+            #"{"kind":"sent","sessionId":"s1","agentPreset":null}"#
+        ] {
+            let store = try await configuredStore()
+            defer { store.deactivateGateway() }
+            store.gateway.onFrame?(try GatewayWireDecoder.decode(Data(frame.utf8)))
+            await store.awaitPendingKMPEventDeliveriesForTesting()
+            XCTAssertEqual(store.sessions.first { $0.id == "s1" }?.agentPreset, "cordis")
+            XCTAssertEqual(store.sessions.first { $0.id == "s1" }?.hasConversation, true)
+            XCTAssertEqual(store.agentPresetDefault, "standard")
+        }
+    }
+
+    @MainActor
+    func testSentWithExplicitPresetUsesAcknowledgedValue() async throws {
+        let store = try await configuredStore()
+        defer { store.deactivateGateway() }
+        store.gateway.onFrame?(try GatewayWireDecoder.decode(Data(
+            #"{"kind":"sent","sessionId":"s1","agentPreset":"reviewer"}"#.utf8)))
+        await store.awaitPendingKMPEventDeliveriesForTesting()
+        XCTAssertEqual(store.sessions.first { $0.id == "s1" }?.agentPreset, "reviewer")
+        XCTAssertEqual(store.agentPresetDefault, "standard")
+    }
+
+    @MainActor
+    func testSentForNewSessionDoesNotInventPreset() async throws {
+        let store = try await configuredStore()
+        defer { store.deactivateGateway() }
+        store.gateway.onFrame?(try GatewayWireDecoder.decode(Data(
+            #"{"kind":"sent","sessionId":"new"}"#.utf8)))
+        await store.awaitPendingKMPEventDeliveriesForTesting()
+        let session = try XCTUnwrap(store.sessions.first { $0.id == "new" })
+        XCTAssertNil(session.agentPreset)
+    }
+
+    @MainActor
+    private func configuredStore() async throws -> AppStore {
+        let bridge = SharedSessionControlStore()
+        _ = bridge.requestDefaults(isConnected: true)
+        let store = AppStore(
+            preferences: AppPreferencesSpy(endpoint: "", selectedWorkspaceID: nil, sessions: []),
+            sessionControlBridge: bridge,
+            sessionControlEffectExecutor: SessionControlEffectExecutorSpy()
+        )
+        store.gateway.onFrame?(try GatewayWireDecoder.decode(Data(
+            #"{"kind":"defaults","agentPresetDefault":"standard"}"#.utf8)))
+        store.gateway.onFrame?(try GatewayWireDecoder.decode(Data(
+            #"{"kind":"sessions","items":[{"sessionId":"s1","updatedAt":1,"running":false,"agentPreset":"cordis","blank":true}]}"#.utf8)))
+        await store.awaitPendingKMPEventDeliveriesForTesting()
+        XCTAssertEqual(store.sessions.first { $0.id == "s1" }?.agentPreset, "cordis")
+        XCTAssertEqual(store.agentPresetDefault, "standard")
+        return store
+    }
+}
+
 final class SessionHistoryVisibilityTests: XCTestCase {
     @MainActor
     func testTeamDiscoveryHidesLegacyChildRowWithoutDeletingTeamMember() async throws {

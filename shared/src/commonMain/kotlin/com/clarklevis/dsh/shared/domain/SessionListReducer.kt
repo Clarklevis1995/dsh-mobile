@@ -79,7 +79,7 @@ object SessionListReducer {
                 labels,
                 action.insertedAtEpochSeconds
             ).map {
-                if (it.id == action.sessionId) it.copy(agentPreset = action.agentPreset, hasConversation = true) else it
+                if (it.id == action.sessionId) it.copy(agentPreset = action.agentPreset ?: it.agentPreset, hasConversation = true) else it
             }
             state.copy(
                 sessions = sessions,
