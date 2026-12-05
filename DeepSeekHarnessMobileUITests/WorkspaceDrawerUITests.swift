@@ -407,6 +407,44 @@ final class CompactComposerUITests: XCTestCase {
         #endif
     }
 
+    func testCompactVoiceModeKeepsKeyboardButtonReachable() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["DSH_COMPOSER_CAMERA_UI_TEST"] = "1"
+        app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN",
+                                "-appearance.fontScale", "1.5", "-appearance.fontFollowsSystem", "NO"]
+        app.launch()
+        if app.alerts.firstMatch.waitForExistence(timeout: 2) { app.alerts.firstMatch.buttons.firstMatch.tap() }
+
+        let input = app.textViews["composer-input"]
+        let attachment = app.buttons["添加附件"]
+        let action = app.buttons["composer-action"]
+        let hold = app.buttons["composer-voice-hold"]
+        XCTAssertTrue(input.waitForExistence(timeout: 10))
+        let compactAttachment = attachment.frame
+        XCTAssertFalse(action.isHittable)
+        input.tap()
+        XCTAssertTrue(NSPredicate { _, _ in action.isHittable }.evaluateAfterWaiting(timeout: 5))
+        action.tap()
+        XCTAssertTrue(hold.waitForExistence(timeout: 5))
+        XCTAssertTrue(NSPredicate { _, _ in !app.keyboards.firstMatch.exists }.evaluateAfterWaiting(timeout: 5))
+        attach(app, name: "语音待机-紧凑输入区")
+        XCTAssertEqual(hold.frame.midY, attachment.frame.midY, accuracy: 12,
+                       "语音待机时，按住说话与附件按钮应保持在同一行")
+        XCTAssertEqual(attachment.frame.minY, compactAttachment.minY, accuracy: 2)
+        XCTAssertTrue(hold.isHittable)
+        XCTAssertTrue(action.isHittable, "语音待机时必须能切回文字输入")
+        XCTAssertEqual(action.label, "切换到文字输入")
+        XCTAssertLessThan(hold.frame.maxX, action.frame.minX)
+
+        action.tap()
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        XCTAssertFalse(hold.exists)
+        input.typeText("Voice fallback")
+        XCTAssertEqual(input.value as? String, "Voice fallback")
+        attach(app, name: "语音切回文字-可输入")
+    }
+
     func testFocusExpandsComposerAndTimelineTapRestoresCompactLayout() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
