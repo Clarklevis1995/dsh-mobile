@@ -53,6 +53,31 @@ import kotlin.test.assertTrue
 @OptIn(ExperimentalCoroutinesApi::class)
 class GatewayRuntimeIntegrationTest {
     @Test
+    fun archiveBatchSendsEveryDistinctSessionDespiteASingleRejection() = runTest {
+        val transport = FakeTransport()
+        val runtime = newRuntime(transport, clock = RecordingDelayClock())
+        runCurrent()
+        runtime.connect("wss://gateway.example/ws/mobile")
+        transport.opened()
+        transport.receive("""{"kind":"hello","authenticated":true}""")
+        runCurrent()
+        assertEquals(GatewayConnectionState.CONNECTED, runtime.state.value.connection)
+        for (request in GatewayRequests.archiveSessions(listOf("a", "b", "b", "c"))) {
+            assertTrue(runtime.sendRequest(request))
+        }
+        assertEquals(1, transport.sentTypes.count { it == "session-archive" })
+        transport.receive("""{"kind":"session-archived","sessionId":"a","archivedSessionIds":["a"]}""")
+        runCurrent()
+        assertEquals(2, transport.sentTypes.count { it == "session-archive" })
+        transport.receive("""{"kind":"error","requestType":"session-archive","sessionId":"b","code":"session/not-found"}""")
+        runCurrent()
+        assertEquals(3, transport.sentTypes.count { it == "session-archive" })
+        transport.receive("""{"kind":"session-archived","sessionId":"c","archivedSessionIds":["a","c"]}""")
+        runCurrent()
+        assertEquals(3, transport.sentTypes.count { it == "session-archive" })
+    }
+
+    @Test
     fun botRequestsCorrelateIndependentlyAndPreserveErrors() = runTest {
         val transport = FakeTransport()
         val runtime = newRuntime(transport, clock = RecordingDelayClock())

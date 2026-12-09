@@ -2230,6 +2230,7 @@ struct WorkspaceFilePreview: View {
     let gatewayID: String
     var onSaved: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
     @State private var showsExporter = false
     @State private var usesSystemPreview = false
     @State private var showsHTMLSource = false
@@ -2239,13 +2240,21 @@ struct WorkspaceFilePreview: View {
     @StateObject private var html = WorkspaceHTMLPreviewSession()
 
     private var rendersHTML: Bool {
-        WorkspaceHtmlPreviewSupport.shared.isSupported(name: file.name, mediaType: file.mediaType)
+        !rendersXmind && WorkspaceHtmlPreviewSupport.shared.isSupported(name: file.name, mediaType: file.mediaType)
+    }
+
+    private var rendersXmind: Bool {
+        WorkspaceXmindPreviewSupport.shared.isSupported(name: file.name)
+    }
+
+    private var rendersWebDocument: Bool {
+        rendersHTML || rendersXmind
     }
 
     var body: some View {
         previewWithHeader
         .background {
-            if rendersHTML && !showsHTMLFullScreen {
+            if rendersWebDocument && !showsHTMLFullScreen {
                 WorkspaceHTMLEdgeDismiss { dismiss() }
             }
         }
@@ -2253,7 +2262,7 @@ struct WorkspaceFilePreview: View {
         .presentationDetents([.large])
         .presentationDragIndicator(.hidden)
         .task(id: htmlReload) {
-            if rendersHTML { await html.load(file.url) }
+            if rendersWebDocument { await html.load(file.url, rendersXmind: rendersXmind, isDark: colorScheme == .dark) }
         }
         .fullScreenCover(isPresented: $showsHTMLFullScreen, onDismiss: { isHTMLExpanded = false }) {
             WorkspaceHTMLFullscreen(
@@ -2291,7 +2300,7 @@ struct WorkspaceFilePreview: View {
             fileName: file.name,
             onClose: { dismiss() },
             onSave: { showsExporter = true },
-            onExpandHTML: rendersHTML && !showsHTMLSource ? {
+            onExpandHTML: rendersWebDocument && !showsHTMLSource ? {
                 isHTMLExpanded = true
                 showsHTMLFullScreen = true
             } : nil,
@@ -2305,7 +2314,7 @@ struct WorkspaceFilePreview: View {
 
     private var previewContent: some View {
         Group {
-            if rendersHTML && !showsHTMLSource {
+            if rendersWebDocument && !showsHTMLSource {
                 htmlContent(isActive: !isHTMLExpanded)
             } else if !usesSystemPreview,
                       rendersHTML || WorkspaceCodePreviewSupport.shared.isSupported(name: file.name, mediaType: file.mediaType) {

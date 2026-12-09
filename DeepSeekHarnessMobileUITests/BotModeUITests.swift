@@ -329,6 +329,46 @@ final class BotModeUITests: XCTestCase {
 /// 固定业务快照只用于布局验收；生产页面和导航、抽屉、原生控件完全复用。
 final class BotDesignUITests: XCTestCase {
     @MainActor
+    func testBotAttachmentMenuExposesCameraInBothOrientations() throws {
+        #if targetEnvironment(simulator)
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["DSH_BOT_DESIGN_UI_TEST"] = "1"
+        app.launchEnvironment["DSH_BOT_DESIGN_STATE"] = "camera"
+        app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN",
+                                "-appearance.fontScale", "1.5", "-appearance.fontFollowsSystem", "NO"]
+        defer { XCUIDevice.shared.orientation = .portrait }
+
+        for orientation: UIDeviceOrientation in [.portrait, .landscapeLeft] {
+            XCUIDevice.shared.orientation = orientation
+            app.launch()
+            let start = app.buttons["bot.start-chat"]
+            XCTAssertTrue(start.waitForExistence(timeout: 10))
+            start.tap()
+            let addAttachment = app.buttons["添加附件"]
+            XCTAssertTrue(addAttachment.waitForExistence(timeout: 5))
+            addAttachment.tap()
+            let camera = app.buttons["相机"]
+            let photos = app.buttons["图片"]
+            let files = app.buttons["文件"]
+            XCTAssertTrue(camera.waitForExistence(timeout: 5))
+            XCTAssertTrue(camera.isEnabled)
+            XCTAssertLessThan(files.frame.midY, photos.frame.midY)
+            XCTAssertLessThan(photos.frame.midY, camera.frame.midY)
+            capture(app, orientation == .portrait ? "Bot 附件菜单 · 竖屏" : "Bot 附件菜单 · 横屏")
+            camera.tap()
+            let unavailable = app.alerts.firstMatch
+            XCTAssertTrue(unavailable.staticTexts["此设备没有可用相机。"].waitForExistence(timeout: 5))
+            unavailable.buttons.firstMatch.tap()
+            XCTAssertFalse(app.buttons["移除"].exists)
+            app.terminate()
+        }
+        #else
+        throw XCTSkip("此用例验证无相机的模拟器")
+        #endif
+    }
+
+    @MainActor
     func testNewConversationMenuAndOrderedGroupSelection() {
         continueAfterFailure = false
         let app = XCUIApplication()

@@ -20,6 +20,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.clarklevis.dsh.android.platform.MarkdownImageAsset
 import com.clarklevis.dsh.android.localization.appText
@@ -158,7 +159,7 @@ internal fun rememberDshMarkdownImages(
 internal val LocalDshMarkdownImages = staticCompositionLocalOf<DshMarkdownImageContext?> { null }
 
 @Composable
-internal fun DshMarkdownImage(marker: DshMarkdownImageMarker) {
+internal fun DshMarkdownImage(marker: DshMarkdownImageMarker, sentPhotoMaxWidth: Dp? = null) {
     val context = LocalDshMarkdownImages.current
     if (context == null) { Text(marker.alt); return }
     val source = remember(context.id, marker.source) { runCatching { context.source(marker.source) }.getOrNull() }
@@ -201,12 +202,23 @@ internal fun DshMarkdownImage(marker: DshMarkdownImageMarker) {
         catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
         catch (_: Exception) { failed = true }
     }
-    Box(Modifier.fillMaxWidth().aspectRatio(ratio).clip(RoundedCornerShape(12.dp))
+    val loaded = asset
+    val sizeModifier = if (sentPhotoMaxWidth != null) {
+        // 发出的照片沿用工作模式的预览尺寸。实际位图优先，兼容缺少尺寸的 Bot 历史记录。
+        val sourceWidth = loaded?.image?.width ?: reference?.width?.takeIf { it > 0 }
+        val sourceHeight = loaded?.image?.height ?: reference?.height?.takeIf { it > 0 }
+        if (sourceWidth != null && sourceHeight != null) {
+            val size = userSingleAttachmentPreviewSize(sourceWidth, sourceHeight, sentPhotoMaxWidth)
+            Modifier.size(size.width, size.height)
+        } else {
+            Modifier.size(minOf(sentPhotoMaxWidth, 320.dp))
+        }
+    } else Modifier.fillMaxWidth().aspectRatio(ratio)
+    Box(sizeModifier.clip(RoundedCornerShape(12.dp))
         .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f))
         .testTag("markdown-image:${marker.source}")
         .clickable(enabled = !opening && (asset != null || failed)) { if (failed) retry++ else openPreview() },
         contentAlignment = Alignment.Center) {
-        val loaded = asset
         if (loaded != null) Image(loaded.image, marker.alt.ifEmpty { appText("图片") },
             Modifier.fillMaxSize().drawWithCache {
                 // 缺少远端尺寸时保持占位高度，圆角仍落在实际图片边缘，不能只裁剪留白外框。

@@ -9,6 +9,8 @@ import android.content.ClipboardManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.activity.compose.BackHandler
+import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
@@ -42,12 +44,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -447,6 +451,24 @@ internal fun WorkspaceScreen(
         if (modeWave === wave) modeWave = null
     }
     val workspaceListState = rememberLazyListState()
+    val focus = androidx.compose.ui.platform.LocalFocusManager.current
+    val workspacePreferences = LocalContext.current.getSharedPreferences("workspace_view", android.content.Context.MODE_PRIVATE)
+    var sortsAllSessionsByActivity by rememberSaveable {
+        mutableStateOf(workspacePreferences.getBoolean("sort_all_sessions_by_activity", false))
+    }
+    var selectedSessionIds by remember(stateHolder.gatewayLocalId, stateHolder.selectedWorkspaceId) {
+        mutableStateOf<Set<String>?>(null)
+    }
+    var archiveConfirmationIds by remember(stateHolder.gatewayLocalId, stateHolder.selectedWorkspaceId) {
+        mutableStateOf(emptySet<String>())
+    }
+    val canArchive = stateHolder.gatewayState.connection == GatewayConnectionState.CONNECTED
+    BackHandler(enabled = selectedSessionIds != null) { selectedSessionIds = null }
+    LaunchedEffect(stateHolder.snapshot.archivedSessionIds) {
+        val archived = stateHolder.snapshot.archivedSessionIds
+        selectedSessionIds = selectedSessionIds?.minus(archived)
+        archiveConfirmationIds = archiveConfirmationIds - archived
+    }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var showManualPairing by rememberSaveable { mutableStateOf(false) }
     var showQrScanner by rememberSaveable { mutableStateOf(false) }
@@ -508,12 +530,13 @@ internal fun WorkspaceScreen(
     // 分组排序与展开投影在后台执行；滚动只消费稳定 key 的扁平条目。
     val sessionEntries by produceState(
         emptyList<WorkspaceSessionListEntry>(),
-        sessions, workspaces, Triple(showingAllWorkspaces, sessionScopeId, expandedSectionIds), pins
+        sessions, workspaces, Triple(showingAllWorkspaces, sessionScopeId, expandedSectionIds),
+        pins, sortsAllSessionsByActivity
     ) {
         val expandedIds = expandedSectionIds.toSet()
         value = withContext(Dispatchers.Default) {
             if (showingAllWorkspaces) {
-                allWorkspaceSessionEntries(sessions, workspaces, expandedIds, pins)
+                allWorkspaceSessionEntries(sessions, workspaces, expandedIds, pins, sortsAllSessionsByActivity)
             } else {
                 recentWorkspaceSessionEntries(
                     sessions, sessionScopeId, expandedIds, pins
@@ -609,13 +632,43 @@ internal fun WorkspaceScreen(
                     }
                 },
                 recentSessions = {
+                    val selection = selectedSessionIds
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(if (showingAllWorkspaces) appText("全部会话") else appText("最近会话"),
+                        Text(when {
+                            selection != null -> appText("已选 %1\$s 个会话", selection.size)
+                            showingAllWorkspaces -> appText("全部会话")
+                            else -> appText("最近会话")
+                        },
                             color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
                         Spacer(Modifier.weight(1f))
-                        ConnectionStatusText(stateHolder.gatewayState)
+                        if (selection == null) {
+                            ConnectionStatusText(stateHolder.gatewayState)
+                        } else {
+                            Text(appText("取消"), color = Color.White, fontSize = 16.sp,
+                                modifier = Modifier.clickable(role = Role.Button) { selectedSessionIds = null }
+                                    .testTag("workspace-cancel-session-selection"))
+                        }
                     }
-                    LocalChatSearchContent(stateHolder, searchQuery, { searchQuery = it }, onOpenSession)
+                    LocalChatSearchContent(stateHolder, searchQuery, { searchQuery = it }, onOpenSession,
+                        showMatches = selection == null
+                    ) {
+                        if (selection != null) {
+                            WorkspaceSessionListIcon(R.drawable.ic_trash, appText("删除所选会话"),
+                                "workspace-archive-selection", tint = Color(0xFFFF3B30),
+                                enabled = canArchive && selection.isNotEmpty()
+                            ) { archiveConfirmationIds = selection }
+                        } else if (showingAllWorkspaces) {
+                            WorkspaceSessionListIcon(
+                                if (sortsAllSessionsByActivity) R.drawable.ic_workspace_session_group else R.drawable.ic_filter_list,
+                                if (sortsAllSessionsByActivity) appText("按工作区分组") else appText("按最近活动排序"),
+                                "workspace-session-sort"
+                            ) {
+                                focus.clearFocus()
+                                sortsAllSessionsByActivity = !sortsAllSessionsByActivity
+                                workspacePreferences.edit().putBoolean("sort_all_sessions_by_activity", sortsAllSessionsByActivity).apply()
+                            }
+                        }
+                    }
                     if (sessions.isEmpty()) EmptySessions()
                 },
                 listState = workspaceListState,
@@ -633,6 +686,18 @@ internal fun WorkspaceScreen(
                                     session = entry.session,
                                     isPinned = entry.isPinned,
                                     canPin = stateHolder.canPinWorkspaceSession,
+                                    canArchive = canArchive,
+                                    isSelected = selectedSessionIds?.contains(entry.session.id),
+                                    onSelect = {
+                                        focus.clearFocus()
+                                        selectedSessionIds = setOf(entry.session.id)
+                                    },
+                                    onToggleSelection = {
+                                        selectedSessionIds = selectedSessionIds?.let { selection ->
+                                            if (entry.session.id in selection) selection - entry.session.id
+                                            else selection + entry.session.id
+                                        }
+                                    },
                                     onTogglePin = { stateHolder.setWorkspaceSessionPinned(entry.session.id, !entry.isPinned) },
                                     onOpen = { id ->
                                         if (searchQuery.isNotBlank()) stateHolder.localChatMatches.firstOrNull { it.sessionId == id }
@@ -640,7 +705,7 @@ internal fun WorkspaceScreen(
                                         onOpenSession(id)
                                     },
                                     onRename = stateHolder::renameSession,
-                                    onArchive = stateHolder::archiveSession
+                                    onArchive = { archiveConfirmationIds = setOf(entry.session.id) }
                                 )
                             }
                         }
@@ -650,6 +715,21 @@ internal fun WorkspaceScreen(
         }
     }
 
+    if (archiveConfirmationIds.isNotEmpty()) {
+        DshAlertDialog(
+            title = if (archiveConfirmationIds.size == 1) appText("删除会话？")
+                else appText("删除这 %1\$s 个会话？", archiveConfirmationIds.size),
+            message = appText("会话将被归档并从列表隐藏，历史记录会保留。"),
+            onDismissRequest = { archiveConfirmationIds = emptySet() },
+            dismissLabel = appText("取消"),
+            confirmLabel = appText("删除"),
+            confirmDestructive = true,
+            onConfirm = {
+                if (stateHolder.archiveSessions(archiveConfirmationIds.sorted())) selectedSessionIds = null
+                archiveConfirmationIds = emptySet()
+            }
+        )
+    }
     if (showQrScanner) {
         GatewayQrScannerScreen(
             onCode = { payload ->
@@ -838,10 +918,15 @@ internal fun LocalChatSearchContent(
     stateHolder: AndroidSharedStateHolder,
     searchQuery: String,
     onQueryChange: (String) -> Unit,
-    onOpenSession: (String) -> Unit
+    onOpenSession: (String) -> Unit,
+    showMatches: Boolean = true,
+    trailingAction: @Composable () -> Unit = {}
 ) {
-    SessionSearch(searchQuery, onQueryChange)
-    if (searchQuery.isBlank()) return
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        SessionSearch(searchQuery, onQueryChange, modifier = Modifier.weight(1f))
+        trailingAction()
+    }
+    if (searchQuery.isBlank() || !showMatches) return
     Text(
         text = if (stateHolder.localSearchHasMore) {
             appText("本地聊天内容（仅已缓存部分，显示前 50 条）。打开结果可定位对应消息。")
@@ -860,7 +945,8 @@ internal fun LocalChatSearchContent(
     ).mapTo(mutableSetOf()) { it.id }
     val catalogIds = stateHolder.snapshot.sessions.mapTo(mutableSetOf()) { it.id }
     stateHolder.localChatMatches.filter {
-        !stateHolder.isSubagentSession(it.sessionId) && (it.sessionId !in catalogIds || it.sessionId in scopedIds)
+        it.sessionId !in stateHolder.snapshot.archivedSessionIds && !stateHolder.isSubagentSession(it.sessionId) &&
+            (it.sessionId !in catalogIds || it.sessionId in scopedIds)
     }.forEach { match ->
         Column(
             Modifier.fillMaxWidth().clickable {
@@ -879,6 +965,29 @@ internal fun LocalChatSearchContent(
 }
 
 @Composable
+private fun WorkspaceSessionListIcon(
+    @DrawableRes icon: Int,
+    label: String,
+    tag: String,
+    tint: Color = Color.White,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    val shape = RoundedCornerShape(13.dp)
+    Box(
+        Modifier.size(44.dp).clip(shape)
+            .background(Color.White.copy(alpha = 0.06f))
+            .border(1.dp, Color.White.copy(alpha = 0.10f), shape)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = label }
+            .testTag(tag),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(painterResource(icon), null, Modifier.size(22.dp), tint = tint.copy(alpha = if (enabled) 1f else 0.35f))
+    }
+}
+
+@Composable
 internal fun SessionSearch(query: String, onChange: (String) -> Unit,
     placeholder: String = appText("搜索会话内容"), appearanceDark: Boolean = true, modifier: Modifier = Modifier,
     foreground: Color = Color.White, clearable: Boolean = false) {
@@ -887,7 +996,7 @@ internal fun SessionSearch(query: String, onChange: (String) -> Unit,
     val fieldShape = RoundedCornerShape(13.dp)
     var focused by remember { mutableStateOf(false) }
     Row(
-        modifier = modifier.fillMaxWidth().height(if (appearanceDark) 42.dp else 44.dp)
+        modifier = modifier.fillMaxWidth().heightIn(min = if (appearanceDark) 42.dp else 44.dp)
             .dshWorkspaceGlass(fieldShape, DshGlassStyle.FIELD)
             .padding(horizontal = 12.dp)
             .then(if (appearanceDark) Modifier.testTag("workspace-session-search") else Modifier),
@@ -944,33 +1053,38 @@ private fun SessionListItem(
     session: SessionSummary,
     isPinned: Boolean,
     canPin: Boolean,
+    canArchive: Boolean,
+    isSelected: Boolean?,
+    onSelect: () -> Unit,
+    onToggleSelection: () -> Unit,
     onTogglePin: () -> Unit,
     onOpen: (String) -> Unit,
     onRename: (String, String) -> Unit,
-    onArchive: (String) -> Unit
+    onArchive: () -> Unit
 ) {
     val context = LocalContext.current
     var menuVisible by remember { mutableStateOf(false) }
     var pressOffset by remember { mutableStateOf<IntOffset?>(null) }
     var renaming by remember { mutableStateOf(false) }
-    var archiving by remember { mutableStateOf(false) }
     var title by remember { mutableStateOf(session.title) }
     Column {
         Box {
             SessionRow(
                 session,
                 isPinned = isPinned,
-                onClick = { onOpen(session.id) },
+                isSelected = isSelected,
+                onClick = { if (isSelected == null) onOpen(session.id) else onToggleSelection() },
                 onLongClick = { offset ->
                     pressOffset = offset
                     menuVisible = true
                 }
             )
             SessionContextMenu(
-                expanded = menuVisible,
+                expanded = menuVisible && isSelected == null,
                 pressOffset = pressOffset,
                 isPinned = isPinned,
                 canPin = canPin,
+                canArchive = canArchive,
                 onDismissRequest = { menuVisible = false },
                 onCopyId = {
                     menuVisible = false
@@ -986,9 +1100,13 @@ private fun SessionListItem(
                     menuVisible = false
                     renaming = true
                 },
+                onSelect = {
+                    menuVisible = false
+                    onSelect()
+                },
                 onArchive = {
                     menuVisible = false
-                    archiving = true
+                    onArchive()
                 }
             )
         }
@@ -1007,27 +1125,21 @@ private fun SessionListItem(
             renaming = false
         }
     )
-    if (archiving) AlertDialog(
-        onDismissRequest = { archiving = false },
-        title = { Text(appText("删除会话？")) },
-        text = { Text(appText("会话将被归档并从列表隐藏，历史记录会保留。")) },
-        confirmButton = {
-            TextButton(onClick = { onArchive(session.id); archiving = false }) { Text(appText("删除")) }
-        },
-        dismissButton = { TextButton(onClick = { archiving = false }) { Text(appText("取消")) } }
-    )
 }
 
 @Composable
 private fun SessionRow(
     session: SessionSummary,
     isPinned: Boolean,
+    isSelected: Boolean?,
     onClick: () -> Unit,
     onLongClick: (IntOffset?) -> Unit
 ) {
     var pressOffset by remember { mutableStateOf<IntOffset?>(null) }
-    Row(
-        Modifier.fillMaxWidth().pointerInput(Unit) {
+    val interaction = if (isSelected != null) {
+        Modifier.toggleable(value = isSelected, role = Role.Checkbox, onValueChange = { onClick() })
+    } else {
+        Modifier.pointerInput(Unit) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                 pressOffset = IntOffset(down.position.x.roundToInt(), down.position.y.roundToInt())
@@ -1037,17 +1149,22 @@ private fun SessionRow(
                 pressOffset = null
             }
         }.combinedClickable(onClick = onClick, onLongClick = { onLongClick(pressOffset) })
+    }
+    Row(
+        Modifier.fillMaxWidth().then(interaction)
             .padding(horizontal = 4.dp, vertical = 10.dp)
             .testTag("workspace-session-${session.id}"),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(11.dp)
     ) {
         val dot = if (session.isRunning) DshColors.Success else if (session.hasUnread) DshColors.Ocean else Color.White.copy(alpha = 0.35f)
-        StatusIndicatorDot(
-            color = dot,
-            modifier = Modifier.size(7.dp),
-            glowing = session.isRunning
-        )
+        if (isSelected == null) {
+            StatusIndicatorDot(color = dot, modifier = Modifier.size(7.dp), glowing = session.isRunning)
+        } else {
+            Icon(painterResource(if (isSelected) R.drawable.ic_workspace_session_selected else R.drawable.ic_menu_circle),
+                contentDescription = null, modifier = Modifier.size(24.dp),
+                tint = Color.White.copy(alpha = if (isSelected) 1f else 0.62f))
+        }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 if (isPinned) {
@@ -1061,6 +1178,7 @@ private fun SessionRow(
                     lineHeight = 17.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
                 )
             }
@@ -1076,7 +1194,8 @@ private fun SessionRow(
         Text(
             if (session.isRunning) appText("运行中") else relativeTime(session.lastActivityEpochSeconds),
             color = if (session.isRunning) Color(0xFF68A0FF) else Color.White.copy(alpha = 0.48f),
-            fontSize = 13.sp
+            fontSize = 13.sp,
+            maxLines = 1
         )
     }
 }

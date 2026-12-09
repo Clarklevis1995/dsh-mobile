@@ -248,8 +248,12 @@ object GatewayRequests {
     }
 
     fun archiveSession(sessionId: String): GatewayRequest = request(
-        "session-archive", "session-archived", targetSessionId = sessionId
+        "session-archive", "session-archived", targetSessionId = sessionId,
+        lanePolicy = GatewayRequestLanePolicy.FIFO
     ) { put("sessionId", sessionId) }
+
+    fun archiveSessions(sessionIds: List<String>): List<GatewayRequest> =
+        sessionIds.distinct().map(::archiveSession)
 
     fun setSessionPinned(sessionId: String, pinned: Boolean, requestId: String): GatewayRequest = request(
         "session-pin", "session-pin-set", targetSessionId = sessionId, correlationId = requestId,

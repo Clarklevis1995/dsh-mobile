@@ -8,16 +8,21 @@ final class WorkspaceHTMLPreviewSession: NSObject, ObservableObject, WKNavigatio
     @Published private(set) var webView: WKWebView?
     @Published private(set) var failed = false
 
-    func load(_ url: URL) async {
+    func load(_ url: URL, rendersXmind: Bool = false, isDark: Bool = false) async {
         failed = false
         webView = nil
         do {
+            let errorMessage = String(localized: "无法在应用内预览")
+            let sheetLabel = String(localized: "画布")
             let data = try await Task.detached(priority: .userInitiated) {
                 WorkspaceFileLifetime.shared.retain(url)
                 defer {
                     WorkspaceFileLifetime.shared.release(
                         url, deleteTemporary: url.path.hasPrefix(WorkspacePreviewCache.temporaryRoot.path + "/")
                     )
+                }
+                if rendersXmind {
+                    return try Self.xmindDocument(url, errorMessage: errorMessage, sheetLabel: sheetLabel, isDark: isDark)
                 }
                 return try Data(contentsOf: url, options: .mappedIfSafe)
             }.value
@@ -31,11 +36,34 @@ final class WorkspaceHTMLPreviewSession: NSObject, ObservableObject, WKNavigatio
             let browser = WKWebView(frame: .zero, configuration: configuration)
             browser.navigationDelegate = self
             browser.scrollView.contentInsetAdjustmentBehavior = .never
+            if rendersXmind {
+                browser.scrollView.pinchGestureRecognizer?.isEnabled = false
+            }
             webView = browser
             browser.load(URLRequest(url: resource.url))
         } catch {
             if !Task.isCancelled { failed = true }
         }
+    }
+
+    nonisolated private static func xmindDocument(_ url: URL, errorMessage: String, sheetLabel: String, isDark: Bool) throws -> Data {
+        let support = WorkspaceXmindPreviewSupport.shared
+        let limit = Int(support.maximumArchiveBytes)
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        guard let archive = try file.read(upToCount: limit + 1), archive.count <= limit else {
+            throw CocoaError(.fileReadTooLarge)
+        }
+        func resource(_ name: String, _ ext: String) throws -> String {
+            guard let url = Bundle.main.url(forResource: name, withExtension: ext, subdirectory: support.resourceDirectory) else {
+                throw CocoaError(.fileReadNoSuchFile)
+            }
+            return try String(contentsOf: url, encoding: .utf8)
+        }
+        return Data(try support.document(
+            template: resource("viewer", "html"), runtime: resource("runtime", "js"), viewer: resource("viewer", "js"),
+            archiveBase64: archive.base64EncodedString(), errorMessage: errorMessage, sheetLabel: sheetLabel, isDark: isDark
+        ).utf8)
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
@@ -358,6 +386,17 @@ struct WorkspaceHTMLPreviewUITestHarness: View {
     var body: some View {
         Color.clear
             .task {
+                if let encoded = ProcessInfo.processInfo.environment["DSH_WORKSPACE_XMIND_UI_TEST_DATA"],
+                   let data = Data(base64Encoded: encoded) {
+                    let name = "XMind.xmind"
+                    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".xmind")
+                    do {
+                        try data.write(to: url, options: .atomic)
+                        file = WorkspaceLocalFile(url: url, sessionID: "test", remotePath: name, name: name,
+                                                  mediaType: "application/octet-stream", purpose: "preview")
+                    } catch { return }
+                    return
+                }
                 let name = "HTML 网页预览与全屏交互验证示例文件.html" // i18n-ignore: 固定文件名样例，用于验证中文长标题。
                 let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".html")
                 let source = """

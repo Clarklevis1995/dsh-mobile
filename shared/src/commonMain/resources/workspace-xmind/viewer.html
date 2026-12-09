@@ -1,0 +1,24 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="<!--XMIND_SCHEME-->">
+  <style>
+    html, body { height: 100%; margin: 0; overflow: hidden; }
+    body { display: flex; flex-direction: column; font: 1rem system-ui; }
+    #sheets { padding: .5rem 1rem; }
+    #sheets select { max-width: 100%; font: inherit; }
+    #map { position: relative; flex: 1; min-height: 0; overflow: hidden; touch-action: none; }
+    #error { margin: auto; padding: 1.5rem; text-align: center; }
+  </style>
+</head>
+<body>
+  <label id="sheets" hidden><!--XMIND_SHEET_LABEL--> <select id="sheet"></select></label>
+  <main id="map"></main>
+  <p id="error" role="alert" hidden><!--XMIND_ERROR--></p>
+  <script id="archive" type="application/octet-stream"><!--XMIND_ARCHIVE--></script>
+  <script><!--XMIND_RUNTIME--></script>
+  <script><!--XMIND_VIEWER--></script>
+</body>
+</html>

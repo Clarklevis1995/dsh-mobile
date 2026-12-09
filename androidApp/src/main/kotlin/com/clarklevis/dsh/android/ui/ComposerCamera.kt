@@ -21,6 +21,7 @@ import androidx.core.content.FileProvider
 import androidx.core.os.bundleOf
 import com.clarklevis.dsh.android.AndroidSharedStateHolder
 import com.clarklevis.dsh.android.localization.appText
+import kotlinx.coroutines.Job
 import java.io.File
 import java.io.IOException
 import java.util.UUID
@@ -35,7 +36,19 @@ private object ComposerTakePicture : ActivityResultContracts.TakePicture() {
 }
 
 @Composable
-internal fun rememberComposerCamera(stateHolder: AndroidSharedStateHolder): () -> Unit {
+internal fun rememberComposerCamera(stateHolder: AndroidSharedStateHolder): () -> Unit =
+    rememberComposerCamera(
+        currentTarget = { ComposerCameraTarget(stateHolder.gatewayLocalId, stateHolder.snapshot.selectedSessionId) },
+        onPhoto = { uri, target -> stateHolder.prepareImages(listOf(uri), target.sessionId) }
+    )
+
+internal data class ComposerCameraTarget(val gatewayId: String, val sessionId: String?, val chatId: String? = null)
+
+@Composable
+internal fun rememberComposerCamera(
+    currentTarget: () -> ComposerCameraTarget?,
+    onPhoto: (Uri, ComposerCameraTarget) -> Job?
+): () -> Unit {
     val context = LocalContext.current
     val directory = File(context.cacheDir, "composer-camera")
     // 相机在外部 Activity 中运行。保存请求来源，旋转后仍可处理返回结果。
@@ -50,25 +63,26 @@ internal fun rememberComposerCamera(stateHolder: AndroidSharedStateHolder): () -
         error = appText("未获得相机权限。请在系统设置中允许 DeepSeek Harness 使用相机后重试。")
     }
 
+    fun Bundle.target() = ComposerCameraTarget(requireNotNull(getString("gateway")), getString("session"), getString("chat"))
+
     val capture = rememberLauncherForActivityResult(ComposerTakePicture) { success ->
         val request = pending
         pending = null
         val name = request?.getString("name") ?: return@rememberLauncherForActivityResult
         val file = File(directory, name)
-        if (!success || request.getString("gateway") != stateHolder.gatewayLocalId ||
-            request.getString("session") != stateHolder.snapshot.selectedSessionId) {
+        val target = request.target()
+        if (!success || target != currentTarget()) {
             file.delete()
             return@rememberLauncherForActivityResult
         }
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.workspace-files", file)
-        val job = stateHolder.prepareImages(listOf(uri), request.getString("session"))
+        val job = onPhoto(uri, target)
         if (job == null) file.delete() else job.invokeOnCompletion { file.delete() }
     }
 
     fun openCamera() {
         val request = pending ?: return
-        if (request.getString("gateway") != stateHolder.gatewayLocalId ||
-            request.getString("session") != stateHolder.snapshot.selectedSessionId) {
+        if (request.target() != currentTarget()) {
             pending = null
             return
         }
@@ -103,17 +117,19 @@ internal fun rememberComposerCamera(stateHolder: AndroidSharedStateHolder): () -
 
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) openCamera() else {
-            val gateway = pending?.getString("gateway")
+            val target = pending?.target()
             pending = null
-            if (gateway == stateHolder.gatewayLocalId) reportPermissionDenied()
+            if (target != null && target == currentTarget()) reportPermissionDenied()
         }
     }
     return launch@{
         if (pending != null) return@launch
+        val target = currentTarget() ?: return@launch
         pending = bundleOf(
             "name" to "${UUID.randomUUID()}.jpg",
-            "gateway" to stateHolder.gatewayLocalId,
-            "session" to stateHolder.snapshot.selectedSessionId
+            "gateway" to target.gatewayId,
+            "session" to target.sessionId,
+            "chat" to target.chatId
         )
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
             openCamera()

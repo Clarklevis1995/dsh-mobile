@@ -1,4 +1,5 @@
 import Combine
+import DeepSeekHarnessShared
 import Foundation
 
 enum WorkspaceSessionScope {
@@ -39,6 +40,7 @@ struct WorkspaceSessionListInput: Equatable, Sendable {
     var query = ""
     var expandedSectionIDs: Set<String> = []
     var pins: [String] = []
+    var sortsAllByActivity = false
 
     func project() -> WorkspaceSessionListSnapshot {
         guard !Task.isCancelled else { return .init() }
@@ -93,14 +95,24 @@ struct WorkspaceSessionListInput: Equatable, Sendable {
                     || $0.id.localizedCaseInsensitiveContains(query)
             }
         }
+        let count = scoped.count
+        let ranks = Dictionary(pins.enumerated().map { ($1, $0) }, uniquingKeysWith: min)
+        if isAll && sortsAllByActivity {
+            let byID = Dictionary(scoped.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let orderedIDs = WorkspaceSessionActivityOrder.shared.sortedIds(sessions: scoped.map {
+                WorkspaceSessionActivity(id: $0.id, lastActivityEpochSeconds: $0.lastActivity.timeIntervalSince1970,
+                    isRunning: $0.isRunning)
+            })
+            return WorkspaceSessionListSnapshot(entries: orderedIDs.compactMap { id in
+                byID[id].map { .session($0, snippet: query.isEmpty ? nil : hits[id], isPinned: ranks[id] != nil) }
+            }, matchingCount: count, visibleCount: visible.count)
+        }
         scoped.sort {
             $0.lastActivity == $1.lastActivity ? $0.id < $1.id : $0.lastActivity > $1.lastActivity
         }
-        let count = scoped.count
         var entries: [WorkspaceSessionListEntry] = []
         entries.reserveCapacity(scoped.count + workspaces.count + 1)
 
-        let ranks = Dictionary(pins.enumerated().map { ($1, $0) }, uniquingKeysWith: min)
         func appendRows(_ rows: [SessionSummary], toggleID: String, limit: Int) {
             let pinned = ranks.isEmpty ? [] : rows.filter { ranks[$0.id] != nil }.sorted {
                 ranks[$0.id, default: .max] < ranks[$1.id, default: .max]
@@ -167,6 +179,7 @@ final class WorkspaceSessionListModel: ObservableObject {
     @Published private(set) var isLoading = true
     private let query = CurrentValueSubject<String, Never>("")
     private let expandedSectionIDs = CurrentValueSubject<Set<String>, Never>([])
+    private let sortsAllByActivity = CurrentValueSubject<Bool, Never>(false)
     private var observation: AnyCancellable?
     private var projection: Task<Void, Never>?
     private var isScrolling = false
@@ -177,12 +190,14 @@ final class WorkspaceSessionListModel: ObservableObject {
         guard observation == nil else { return }
         let catalog = Publishers.CombineLatest4(store.$sessions, store.$workspaces,
             store.$archivedSessionIds, store.$selectedWorkspaceId)
-        let presentation = Publishers.CombineLatest3(query, expandedSectionIDs, store.$pinnedWorkspaceSessionIDs)
+        let presentation = Publishers.CombineLatest4(query, expandedSectionIDs,
+            store.$pinnedWorkspaceSessionIDs, sortsAllByActivity)
         observation = Publishers.CombineLatest4(catalog, store.$searchResults, store.$persistedTeamRouting, presentation)
             .map { catalog, hits, routing, presentation in
                 WorkspaceSessionListInput(sessions: catalog.0, workspaces: catalog.1,
                     archivedIDs: catalog.2, selection: catalog.3, searchResults: hits,
-                    routingJSON: routing, query: presentation.0, expandedSectionIDs: presentation.1, pins: presentation.2 ?? [])
+                    routingJSON: routing, query: presentation.0, expandedSectionIDs: presentation.1,
+                    pins: presentation.2 ?? [], sortsAllByActivity: presentation.3)
             }
             .removeDuplicates()
             // 持续状态更新也必须有进展，避免 debounce 在运行中会话上无限推迟结果。
@@ -191,6 +206,8 @@ final class WorkspaceSessionListModel: ObservableObject {
     }
 
     func search(_ value: String) { query.send(value) }
+
+    func sortAllByActivity(_ value: Bool) { sortsAllByActivity.send(value) }
 
     func toggleSection(_ id: String) {
         var expanded = expandedSectionIDs.value
@@ -230,6 +247,7 @@ final class WorkspaceSessionListModel: ObservableObject {
     private func shouldDefer(_ input: WorkspaceSessionListInput) -> Bool {
         guard isScrolling, let displayedInput else { return false }
         return displayedInput.selection == input.selection
+            && displayedInput.sortsAllByActivity == input.sortsAllByActivity
             && displayedInput.pins == input.pins
             && displayedInput.expandedSectionIDs == input.expandedSectionIDs
     }

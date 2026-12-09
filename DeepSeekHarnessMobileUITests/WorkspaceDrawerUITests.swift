@@ -1,6 +1,43 @@
 import XCTest
 
 final class WorkspaceHTMLPreviewUITests: XCTestCase {
+    func testPreviewsXmindInWorkspaceFileSheet() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["DSH_WORKSPACE_HTML_UI_TEST"] = "1"
+        // A ZIP containing two sheets in content.json, including a Chinese topic title.
+        app.launchEnvironment["DSH_WORKSPACE_XMIND_UI_TEST_DATA"] =
+            "UEsDBBQAAAAIADOhhF1o3yx3nAAAAPYAAAAMAAAAY29udGVudC5qc29ui65WKsksyUlVslJQCshJzMvLzEtX0lFQKsrPLwnJL8hMBkogKQnPSMxJzUstLlYIKEoty0wtB6lNzsjMSSlKzQMrTSwpSUzOSE0BcqKRNPqXpRaB1dfqIJv3ZMfaZ9PaX3Q1PW/aiSZlU5xclFlQYlecmFuQk2qjD+Uq1cbW1qKqDE5Nzs9LUSjOSE0tweP2oPzElNzEAqXa2lgAUEsBAhQDFAAAAAgAM6GEXWjfLHecAAAA9gAAAAwAAAAAAAAAAAAAAIABAAAAAGNvbnRlbnQuanNvblBLBQYAAAAAAQABADoAAADGAAAAAAA="
+        app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN",
+                                "-appearance.fontScale", "1.5", "-appearance.fontFollowsSystem", "NO"]
+        app.launch()
+        if app.alerts.firstMatch.waitForExistence(timeout: 1) { app.alerts.firstMatch.buttons.firstMatch.tap() }
+        XCUIDevice.shared.orientation = .portrait
+        defer { XCUIDevice.shared.orientation = .portrait }
+
+        let browser = app.webViews.firstMatch
+        let sheet = browser.descendants(matching: .any).matching(NSPredicate(format: "value == %@", "Planning")).firstMatch
+        XCTAssertTrue(sheet.waitForExistence(timeout: 10))
+        XCTAssertEqual(app.staticTexts["workspace-preview-title"].label, "XMind.xmind")
+        attachPreview("XMind 预览")
+        browser.pinch(withScale: 1.55, velocity: 0.6)
+        attachPreview("XMind 缩放后")
+        sheet.tap()
+        let second = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Second sheet")).firstMatch
+        XCTAssertTrue(second.waitForExistence(timeout: 5))
+        second.tap()
+        let selected = browser.descendants(matching: .any).matching(NSPredicate(format: "value == %@", "Second sheet")).firstMatch
+        XCTAssertTrue(selected.waitForExistence(timeout: 5))
+
+        XCUIDevice.shared.orientation = .landscapeLeft
+        if NSPredicate(block: { _, _ in app.frame.width > app.frame.height }).evaluateAfterWaiting(timeout: 5) {
+            XCTAssertTrue(selected.exists)
+            attachPreview("XMind 横屏预览")
+        }
+        app.buttons["workspace-preview-close"].tap()
+        XCTAssertTrue(NSPredicate { _, _ in !browser.exists }.evaluateAfterWaiting(timeout: 5))
+    }
+
     func testScrollingHTMLLeavesPreviewHeaderInPlace() {
         continueAfterFailure = false
         let app = XCUIApplication()

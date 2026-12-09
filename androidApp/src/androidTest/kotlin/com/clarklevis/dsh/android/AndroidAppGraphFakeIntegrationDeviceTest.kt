@@ -8,7 +8,10 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import com.clarklevis.dsh.android.ui.WorkspaceFilePreviewHost
 import com.clarklevis.dsh.android.ui.ConversationScreen
+import com.clarklevis.dsh.android.ui.BotModeScreen
 import com.clarklevis.dsh.android.ui.DshTheme
+import com.clarklevis.dsh.android.ui.AdaptiveWindowHost
+import com.clarklevis.dsh.android.ui.WorkspaceScreen
 import com.clarklevis.dsh.android.ui.decodeWorkspaceLoadingLogo
 import com.clarklevis.dsh.android.ui.AppearanceSettings
 import com.clarklevis.dsh.android.ui.rememberComposerCamera
@@ -47,6 +50,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.Json
@@ -58,6 +62,96 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class AndroidAppGraphFakeIntegrationDeviceTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test
+    fun allSessionsCanSortAndArchiveAcrossWorkspaces() = runBlocking<Unit> {
+        val application = ApplicationProvider.getApplicationContext<Application>()
+        val preferences = application.getSharedPreferences("workspace_view", android.content.Context.MODE_PRIVATE)
+        val originalSort = preferences.getBoolean("sort_all_sessions_by_activity", false)
+        val originalLocale = Locale.getDefault()
+        Locale.setDefault(Locale.SIMPLIFIED_CHINESE)
+        preferences.edit().putBoolean("sort_all_sessions_by_activity", false).apply()
+        val transport = FakeTransport()
+        val graph = AndroidAppGraph(
+            application = application, transportOverride = transport, preferencesOverride = FakePreferences(),
+            credentialStoreOverride = FakeCredentials, attachmentCacheOverride = FakeCache(),
+            networkMonitorOverride = FakeNetwork, clockOverride = FakeClock,
+            gatewayLocalId = "session-list-${UUID.randomUUID()}"
+        )
+        val holder = graph.stateHolder
+        try {
+            waitUntil { transport.specs.isNotEmpty() }
+            transport.open()
+            transport.receive("""{"kind":"hello","authenticated":true,"protocol":3}""")
+            waitUntil { holder.gatewayState.connection.name == "CONNECTED" }
+            waitUntil { transport.sentTypes.containsAll(listOf("sessions", "workspaces")) }
+            transport.receive("""{"kind":"sessions","items":[
+                {"sessionId":"older","updatedAt":1800000000,"running":false,"blank":false},
+                {"sessionId":"new","updatedAt":1800000002,"running":false,"blank":false},
+                {"sessionId":"running","updatedAt":1800000001,"running":true,"blank":false,
+                 "projections":{"values":{"title":"用于手机和平板大字号验收的超长会话标题，检查搜索和选择按钮边界"}}}
+            ]}""")
+            transport.receive("""{"kind":"workspaces","items":[
+                {"workspaceId":"a","path":"/a","title":"Workspace A","sessionIds":["older","running"],"createdAt":"","updatedAt":""},
+                {"workspaceId":"b","path":"/b","title":"Workspace B","sessionIds":["new"],"createdAt":"","updatedAt":""}
+            ]}""")
+            waitUntil { holder.snapshot.sessions.size == 3 && holder.availableWorkspaces.size == 2 }
+            onMain { holder.selectWorkspace(AndroidSharedStateHolder.ALL_WORKSPACES_ID) }
+            val appearance = AppearanceSettings(
+                application.getSharedPreferences("session-list-test-appearance", android.content.Context.MODE_PRIVATE)
+            ).apply { selectUiEffectsReduced(true) }
+            compose.setContent {
+                DshTheme(appearance = appearance) {
+                    AdaptiveWindowHost { WorkspaceScreen(holder, { error("多选时不应打开会话") }, {}, {}, {}, {}, {}) }
+                }
+            }
+            val list = compose.onNodeWithTag("workspace-session-list")
+            fun reveal(tag: String) = compose.onNodeWithTag(tag).also {
+                list.performScrollToNode(hasTestTag(tag))
+                it.assertIsDisplayed()
+            }
+            reveal("workspace-section-b")
+            val sortTag = "workspace-session-sort"
+            reveal(sortTag).performClick()
+            compose.waitUntil(5_000) {
+                compose.onAllNodesWithTag("workspace-section-b").fetchSemanticsNodes().isEmpty()
+            }
+            reveal("workspace-session-running").performTouchInput { longClick() }
+            compose.onNodeWithText("多选会话").performClick()
+            reveal("workspace-session-running").assertIsOn()
+            reveal("workspace-session-new").performClick().assertIsOn()
+            reveal("workspace-session-running").performClick().assertIsOff()
+            reveal("workspace-session-running").performClick().assertIsOn()
+            val archiveTag = "workspace-archive-selection"
+            val trash = reveal(archiveTag)
+            val search = compose.onNodeWithTag("workspace-session-search")
+            assertTrue(search.fetchSemanticsNode().boundsInRoot.right < trash.fetchSemanticsNode().boundsInRoot.left)
+            val context = InstrumentationRegistry.getInstrumentation().targetContext
+            java.io.File(context.getExternalFilesDir(null), "workspace-session-selection.png").outputStream().use {
+                InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot().compress(Bitmap.CompressFormat.PNG, 100, it)
+            }
+            trash.performClick()
+            compose.onNodeWithText("删除这 2 个会话？").assertIsDisplayed()
+            compose.onNode(hasText("取消") and hasAnyAncestor(isDialog())).performClick()
+            reveal("workspace-session-new").assertIsOn()
+            reveal(archiveTag).performClick()
+            compose.onNodeWithText("删除").performClick()
+
+            fun archivedRequests() =
+                transport.payloadsOfType("session-archive").map { it.getValue("sessionId").jsonPrimitive.content }
+            waitUntil { archivedRequests() == listOf("new") }
+            transport.receive("""{"kind":"session-archived","sessionId":"new","archivedSessionIds":["new"]}""")
+            waitUntil { archivedRequests() == listOf("new", "running") }
+            transport.receive("""{"kind":"session-archived","sessionId":"running","archivedSessionIds":["new","running"]}""")
+            waitUntil { holder.snapshot.sessions.map { it.id } == listOf("older") }
+            reveal("workspace-session-older")
+            reveal(sortTag).assertContentDescriptionEquals("按工作区分组")
+        } finally {
+            onMain { holder.close() }
+            preferences.edit().putBoolean("sort_all_sessions_by_activity", originalSort).apply()
+            Locale.setDefault(originalLocale)
+        }
+    }
 
     @Test
     fun connectorStatusTraversesRuntimeAndMissingRegistrationIsNotReportedAsOffline() = runBlocking<Unit> {
@@ -180,8 +274,71 @@ class AndroidAppGraphFakeIntegrationDeviceTest {
 
     @Test
     fun systemCameraStagesConfirmedPhotoAndDiscardsCancelledPhoto() = runBlocking {
-        val instrumentation = InstrumentationRegistry.getInstrumentation()
         org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("systemCamera") == "true")
+        withFilePreview(showConversation = true, systemCamera = true) { holder, transport ->
+            verifyCameraDraft("system-camera-menu-test.png")
+            assertTrue(holder.preparedImages.single().byteCount > 0)
+            assertTrue(transport.payloadsOfType("message").isEmpty())
+        }
+    }
+
+    @Test
+    fun botCameraStagesConfirmedPhotoInBotDraftOnly() = runBlocking {
+        org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("systemCamera") == "true")
+        val transport = FakeTransport()
+        val graph = AndroidAppGraph(
+            application = ApplicationProvider.getApplicationContext<Application>(),
+            transportOverride = transport, preferencesOverride = FakePreferences(),
+            credentialStoreOverride = FakeCredentials, attachmentCacheOverride = FakeCache(),
+            networkMonitorOverride = FakeNetwork, clockOverride = FakeClock,
+            gatewayLocalId = "bot-camera-test-${UUID.randomUUID()}"
+        )
+        val holder = graph.stateHolder
+        try {
+            waitUntil("Bot 相机测试连接已创建") { transport.specs.isNotEmpty() }
+            transport.open()
+            transport.receive("""{"kind":"hello","authenticated":true,"protocol":3,"capabilities":["bot-v1","images"]}""")
+            waitUntil("Bot 相机测试网关已连接") { holder.gatewayState.connection.name == "CONNECTED" }
+            onMain { holder.activateBotMode() }
+            waitUntil("Bot 订阅请求") { transport.payloadsOfType("bot-subscribe").isNotEmpty() }
+            val subscription = transport.payloadsOfType("bot-subscribe").last().getValue("requestId").jsonPrimitive.content
+            transport.receive("""{"kind":"bot-subscribed","requestId":"$subscription","hello":{"capabilities":["bot-attachments"]}}""")
+            fun botCall(endpoint: String) = transport.payloadsOfType("bot-call")
+                .lastOrNull { it["endpoint"]?.jsonPrimitive?.content == endpoint }
+            waitUntil("Bot 列表请求") { botCall("state") != null }
+            val state = botCall("state")!!.getValue("requestId").jsonPrimitive.content
+            transport.receive("""{"kind":"bot-result","endpoint":"state","requestId":"$state","value":{"revision":1,"mainBotId":"chief","bots":[{"id":"chief","name":"Chief","sessionId":"camera-chat"}]}}""")
+            waitUntil("Bot 会话和附件能力已加载") { holder.botSnapshot.attachmentsSupported && holder.botSnapshot.chats.isNotEmpty() }
+            val preferences = graph.application.getSharedPreferences("bot-camera-ui-test", android.content.Context.MODE_PRIVATE)
+            val appearance = AppearanceSettings(preferences).apply {
+                selectFontScale(1.5f)
+                selectUiEffectsReduced(true)
+            }
+            compose.setContent {
+                DshTheme(appearance = appearance) { BotModeScreen(holder, onStandardMode = {}, scrollEnabled = false) }
+            }
+            compose.onNodeWithTag("bot.start-chat").performClick()
+            waitUntil("Chief 会话已打开") { holder.botSnapshot.selectedChatId == "chief" }
+            waitUntil("Bot 历史请求") { botCall("chat") != null }
+            val chat = botCall("chat")!!.getValue("requestId").jsonPrimitive.content
+            transport.receive("""{"kind":"bot-result","endpoint":"chat","requestId":"$chat","value":{"sessionId":"camera-chat","items":[{"kind":"bot","id":"welcome","text":"可以。我会先整理项目中已有的交互，再补充需要的截图和说明。你也可以在这条对话里添加照片，让我根据图片里的细节继续处理。"}]}}""")
+            waitUntil("Bot 历史已显示") { holder.botSnapshot.messages.any { it.text.contains("添加照片") } }
+
+            verifyCameraDraft("bot-camera-menu-test.png")
+            assertTrue(holder.preparedImages.isEmpty())
+            assertTrue(botCall("send-attachments") == null)
+            compose.onNode(hasContentDescription("发送消息") or hasContentDescription("Send message")).performClick()
+            waitUntil("Bot 照片提交请求") { botCall("send-attachments") != null }
+            val payload = botCall("send-attachments")!!.getValue("payload").jsonObject
+            assertEquals("camera-chat", payload.getValue("sessionId").jsonPrimitive.content)
+            assertTrue(payload.getValue("images").jsonArray.single().jsonObject.getValue("data").jsonPrimitive.content.isNotEmpty())
+        } finally {
+            onMain { holder.close() }
+        }
+    }
+
+    private suspend fun verifyCameraDraft(screenshot: String) {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val automation = instrumentation.uiAutomation
         automation.serviceInfo = automation.serviceInfo.apply {
@@ -200,34 +357,32 @@ class AndroidAppGraphFakeIntegrationDeviceTest {
             }
         }
 
-        withFilePreview(showConversation = true, systemCamera = true) { holder, transport ->
-            fun openCamera() {
-                compose.onNode(hasContentDescription("添加附件") or hasContentDescription("Add attachment")).performClick()
-                val button = compose.onNode(hasText("相机") or hasText("Camera"))
-                button.assertIsDisplayed().assertIsEnabled()
-                val files = compose.onNode(hasText("文件") or hasText("File"))
-                val photos = compose.onNode(hasText("图片") or hasText("Image"))
-                val top = { node: SemanticsNodeInteraction -> node.fetchSemanticsNode().boundsInRoot.top }
-                assertTrue(top(files) < top(photos) && top(photos) < top(button))
-                context.cacheDir.resolve("system-camera-menu-test.png").outputStream().use { stream ->
-                    automation.takeScreenshot()?.compress(Bitmap.CompressFormat.PNG, 100, stream)
-                }
-                button.performClick()
+        fun openCamera() {
+            compose.onNode(hasContentDescription("添加附件") or hasContentDescription("Add attachment")).performClick()
+            val button = compose.onNode(hasText("相机") or hasText("Camera"))
+            button.assertIsDisplayed().assertIsEnabled()
+            val files = compose.onNode(hasText("文件") or hasText("File"))
+            val photos = compose.onNode(hasText("图片") or hasText("Image"))
+            val top = { node: SemanticsNodeInteraction -> node.fetchSemanticsNode().boundsInRoot.top }
+            assertTrue(top(files) < top(photos) && top(photos) < top(button))
+            context.cacheDir.resolve(screenshot).outputStream().use { stream ->
+                automation.takeScreenshot()?.compress(Bitmap.CompressFormat.PNG, 100, stream)
             }
-            openCamera()
-            tapCameraControl("shutter_button")
-            tapCameraControl("cancel_button")
-            waitUntil { cameraDirectory.list()?.none { it !in initialFiles } == true }
-            assertTrue(holder.preparedImages.isEmpty())
-
-            openCamera()
-            tapCameraControl("shutter_button")
-            tapCameraControl("done_button")
-            waitUntil { holder.preparedImages.size == 1 && cameraDirectory.list()?.none { it !in initialFiles } == true }
-            compose.onNode(hasContentDescription("移除图片") or hasContentDescription("Remove image")).assertIsDisplayed()
-            assertTrue(holder.preparedImages.single().byteCount > 0)
-            assertTrue(transport.payloadsOfType("message").isEmpty())
+            button.performClick()
         }
+        val remove = hasContentDescription("移除图片") or hasContentDescription("Remove image")
+        openCamera()
+        tapCameraControl("shutter_button")
+        tapCameraControl("cancel_button")
+        waitUntil { cameraDirectory.list()?.none { it !in initialFiles } == true }
+        compose.onNode(remove).assertDoesNotExist()
+
+        openCamera()
+        tapCameraControl("shutter_button")
+        tapCameraControl("done_button")
+        waitUntil { cameraDirectory.list()?.none { it !in initialFiles } == true }
+        compose.waitUntil(10_000) { compose.onAllNodes(remove).fetchSemanticsNodes().size == 1 }
+        compose.onNode(remove).assertIsDisplayed()
     }
 
     @Test

@@ -11834,6 +11834,22 @@
         }
       }
     },
+    "会话归档超时，请重试。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Session archiving timed out. Try again."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "セッションのアーカイブがタイムアウトしました。もう一度お試しください。"
+          }
+        }
+      }
+    },
     "会话名称" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -14167,6 +14183,38 @@
         }
       }
     },
+    "删除所选会话" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Delete selected sessions"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "選択したセッションを削除"
+          }
+        }
+      }
+    },
+    "删除这 %lld 个会话？" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Delete these %lld sessions?"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この %lld 件のセッションを削除しますか？"
+          }
+        }
+      }
+    },
     "删除（归档）" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -16471,6 +16519,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "复制分工和模型，新 Bot 从空白记忆开始。"
+          }
+        }
+      }
+    },
+    "多选会话" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Select sessions"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "セッションを複数選択"
           }
         }
       }
@@ -18948,6 +19012,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已选"
+          }
+        }
+      }
+    },
+    "已选 %lld 个会话" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld selected"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 件を選択中"
           }
         }
       }
@@ -22041,6 +22121,38 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "搜索 Apple Music 歌曲"
+          }
+        }
+      }
+    },
+    "按工作区分组" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Group by workspace"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ワークスペースでグループ化"
+          }
+        }
+      }
+    },
+    "按最近活动排序" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sort by recent activity"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "最近のアクティビティ順"
           }
         }
       }
@@ -29165,6 +29277,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "现在"
+          }
+        }
+      }
+    },
+    "画布" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sheet"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "シート"
           }
         }
       }
@@ -36347,6 +36476,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "デフォルトの権限"
+          }
+        }
+      }
+    },
+    "默认展开思考和工具调用" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Expand thinking and tool calls by default"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "思考とツール呼び出しをデフォルトで展開"
           }
         }
       }

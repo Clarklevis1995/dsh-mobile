@@ -28,6 +28,8 @@ import com.clarklevis.dsh.android.AndroidSharedStateHolder
 import com.clarklevis.dsh.android.R
 import com.clarklevis.dsh.android.localization.appText
 import com.clarklevis.dsh.shared.domain.SessionSummary
+import com.clarklevis.dsh.shared.domain.WorkspaceSessionActivity
+import com.clarklevis.dsh.shared.domain.WorkspaceSessionActivityOrder
 import com.clarklevis.dsh.shared.protocol.GatewayWorkspace
 
 private const val COLLAPSED_SECTION_LIMIT = 5
@@ -67,8 +69,17 @@ internal fun allWorkspaceSessionEntries(
     sessions: List<SessionSummary>,
     workspaces: List<GatewayWorkspace>,
     expandedSectionIds: Set<String> = emptySet(),
-    pins: List<String> = emptyList()
+    pins: List<String> = emptyList(),
+    sortsByActivity: Boolean = false
 ): List<WorkspaceSessionListEntry> {
+    if (sortsByActivity) {
+        val pinned = pins.toSet()
+        val byId = sessions.associateBy(SessionSummary::id)
+        val order = WorkspaceSessionActivityOrder.sortedIds(sessions.map {
+            WorkspaceSessionActivity(it.id, it.lastActivityEpochSeconds, it.isRunning)
+        })
+        return order.map { id -> WorkspaceSessionListEntry.Session(byId.getValue(id), id in pinned) }
+    }
     val owners = buildMap {
         workspaces.forEach { workspace ->
             workspace.sessionIds.forEach { id ->

@@ -4196,12 +4196,14 @@ final class AppStore: ObservableObject {
         }
     }
 
-    func archiveSession(_ sessionID: String) {
+    @discardableResult
+    func archiveSessions(_ sessionIDs: [String]) -> Bool {
         guard gateway.state.isConnected else {
             lastError = String(localized: "请先在设置中连接 DeepSeek Harness")
-            return
+            return false
         }
-        gateway.archiveSession(sessionId: sessionID)
+        gateway.archiveSessions(sessionIds: sessionIDs.filter { !archivedSessionIds.contains($0) })
+        return true
     }
 
     func setWorkspaceSessionPinned(_ sessionID: String, pinned: Bool) {

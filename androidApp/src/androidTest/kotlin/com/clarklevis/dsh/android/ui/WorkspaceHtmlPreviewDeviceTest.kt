@@ -3,6 +3,7 @@ package com.clarklevis.dsh.android.ui
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
+import android.webkit.WebView
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.getValue
@@ -42,6 +43,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.clarklevis.dsh.android.AndroidWorkspaceLocalFile
 import com.clarklevis.dsh.android.localization.appText
+import com.clarklevis.dsh.shared.facade.WorkspaceXmindPreviewSupport
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -50,11 +52,68 @@ import org.junit.runner.RunWith
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import kotlin.math.abs
 
 @RunWith(AndroidJUnit4::class)
 class WorkspaceHtmlPreviewDeviceTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test
+    fun rendersLocalXmindAndSwitchesSheetsInWorkspacePreview() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val local = File.createTempFile("workspace-", ".xmind", context.cacheDir)
+        try {
+            ZipOutputStream(local.outputStream()).use { archive ->
+                archive.putNextEntry(ZipEntry("content.json"))
+                archive.write("""
+                    [{"title":"Planning","rootTopic":{"title":"Project","children":{"attached":[{"title":"Overview"},{"title":"中文节点"}]}}},
+                     {"title":"Roadmap","rootTopic":{"title":"Milestones"}}]
+                """.trimIndent().encodeToByteArray())
+                archive.closeEntry()
+            }
+            val name = "项目计划与多画布思维导图验证样例.XMIND"
+            val file = AndroidWorkspaceLocalFile(local, "test", name, name, "application/octet-stream", "preview")
+            compose.setContent {
+                MaterialTheme {
+                    val session = rememberWorkspaceHtmlPreview(local, rendersXmind = WorkspaceXmindPreviewSupport.isSupported(file.name))
+                    WorkspaceFilePreviewSheet(file, onDismiss = {}, onSave = {}) { padding ->
+                        WorkspaceHtmlPreviewContent(session, isActive = true, modifier = Modifier.padding(padding))
+                    }
+                }
+            }
+            compose.onNodeWithTag("workspace-html-preview").assertIsDisplayed()
+            compose.waitUntil(10_000) { evaluate("document.querySelector('svg')?.textContent.includes('中文节点')") == "true" }
+            waitForMapPaint()
+            screenshot("workspace-xmind-first-sheet.png")
+            val transform = "document.querySelector('.smm-container').getAttribute('transform')"
+            val original = evaluate(transform)
+            browser().perform(GeneralSwipeAction(Swipe.SLOW, GeneralLocation.translate(GeneralLocation.CENTER, 0f, 0.18f),
+                GeneralLocation.translate(GeneralLocation.CENTER, 0.2f, 0.18f), Press.FINGER))
+            compose.waitUntil(5_000) { evaluate(transform) != original }
+            evaluate("sheet.value = '1'; sheet.dispatchEvent(new Event('change'))")
+            compose.waitUntil(10_000) { evaluate("document.querySelector('svg')?.textContent.includes('Milestones')") == "true" }
+            waitForMapPaint()
+            screenshot("workspace-xmind-second-sheet.png")
+        } finally {
+            local.delete()
+        }
+    }
+
+    private fun waitForMapPaint() {
+        val painted = CountDownLatch(1)
+        browser().check { view, error ->
+            error?.let { throw it }
+            val browser = view as WebView
+            browser.postVisualStateCallback(0, object : WebView.VisualStateCallback() {
+                override fun onComplete(requestId: Long) {
+                    browser.postOnAnimation { browser.postOnAnimation { painted.countDown() } }
+                }
+            })
+        }
+        assertTrue(painted.await(5, TimeUnit.SECONDS))
+    }
 
     @Test
     fun keepsFilenameCenteredOnEveryAnimationFrame() {

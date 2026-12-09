@@ -31,7 +31,12 @@ import org.junit.runner.RunWith
 class BotDesignDeviceTest {
     @get:Rule val compose = createAndroidComposeRule<BotDesignTestActivity>()
 
-    @Test fun designHomeDrawerChatAndSchedule() {
+    @Test fun designHomeDrawerChatAndSchedule() =
+        verifyDesignScenario(InstrumentationRegistry.getArguments().getString("botDesignState") ?: "normal")
+
+    @Test fun sentPhotoBubbleFitsDecodedImage() = verifyDesignScenario("sent-photo")
+
+    private fun verifyDesignScenario(scenario: String) {
         val args = InstrumentationRegistry.getArguments()
         val label = args.getString("botCaptureLabel")?.takeIf { it.matches(Regex("[a-zA-Z0-9-]{1,64}")) } ?: "design"
         val application = ApplicationProvider.getApplicationContext<Application>()
@@ -69,7 +74,6 @@ class BotDesignDeviceTest {
         val appearance = AppearanceSettings(appearancePrefs)
         appearance.selectFontScale(args.getString("botFontScale")?.toFloatOrNull() ?: 1f)
         val holder = graph.stateHolder
-        val scenario = args.getString("botDesignState") ?: "normal"
         val homeProfile = scenario == "home-scroll-profile"
         val profileBotMode = args.getString("botProfileMode") != "standard"
         val liveWork = scenario == "live-work" || scenario == "live-work-night"
@@ -83,7 +87,7 @@ class BotDesignDeviceTest {
             "long", "markdown-images", "files", "failure", "approval", "genui", "bubble-widths", "role-profile", "page-parity" -> "-$scenario"
             "navigation" -> "-page-parity"
             "role-schedule" -> "-role-profile"
-            "images", "image-error" -> "-images"
+            "images", "image-error", "sent-photo" -> "-images"
             else -> ""
         }
         val baseFixture = InstrumentationRegistry.getInstrumentation().context.assets
@@ -106,6 +110,28 @@ class BotDesignDeviceTest {
                     .put("text", body))
             }
             org.json.JSONObject(baseFixture).put("histories", org.json.JSONObject().put("chief", messages)).toString()
+        } else if (scenario == "sent-photo") {
+            org.json.JSONObject(baseFixture).apply {
+                val encoded = android.util.Base64.decode(getString("previewImageBase64"), android.util.Base64.DEFAULT)
+                val landscape = android.graphics.BitmapFactory.decodeByteArray(encoded, 0, encoded.size)
+                val portrait = android.graphics.Bitmap.createBitmap(landscape, 0, 0, landscape.width, landscape.height,
+                    android.graphics.Matrix().apply { postRotate(90f) }, true)
+                val bytes = java.io.ByteArrayOutputStream().use { output ->
+                    portrait.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, output)
+                    output.toByteArray()
+                }
+                put("previewImageBase64", android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP))
+                landscape.recycle()
+                portrait.recycle()
+                val items = org.json.JSONArray("""
+                    [{"id":"long-photo-caption","kind":"user",
+                      "text":"这是一条较长的照片说明。请帮我看看照片里有哪些细节，并把你的观察按顺序列出来。这里继续补充文字，用来检查放大字号后说明能否自然换行。",
+                      "images":[{"attachmentId":"old-photo-size","sessionId":"chief","name":"caption.png","width":640,"height":640}]},
+                     {"id":"short-photo-caption","kind":"user","text":"看看这是啥",
+                      "images":[{"attachmentId":"no-photo-size","sessionId":"chief","name":"portrait.png"}]}]
+                """.trimIndent())
+                getJSONObject("histories").put("chief", items)
+            }.toString()
         } else if (scenario.startsWith("conversation")) {
             org.json.JSONObject(baseFixture).apply {
                 put("conversationTest", scenario)
@@ -975,6 +1001,45 @@ class BotDesignDeviceTest {
                 compose.onNodeWithTag("sent-reply-bubble").assertIsDisplayed()
                 compose.onNodeWithTag("sent-reply-quote-0").assertTextContains("收到，结论我会整理进接入方案。")
                 capture("04-group-sent-quote")
+                return
+            }
+            if (scenario == "sent-photo") {
+                val rotated = args.getString("botLandscape") == "1"
+                if (rotated) {
+                    compose.runOnIdle { activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
+                    device.setRotation(landscapeRotation)
+                } else device.setRotation(portraitRotation)
+                compose.waitUntil(5_000) {
+                    activity?.resources?.configuration?.orientation == if (rotated)
+                        android.content.res.Configuration.ORIENTATION_LANDSCAPE
+                    else android.content.res.Configuration.ORIENTATION_PORTRAIT
+                }
+                compose.onNodeWithTag("bot.start-chat").performScrollTo().performClick()
+                fun inspect(id: String, reference: String, filename: String) {
+                    val slot = compose.onNodeWithTag("markdown-image:/__bot_image__/$reference", useUnmergedTree = true)
+                    compose.onNodeWithTag("bot.timeline").performScrollToNode(hasTestTag("bot.message.$id"))
+                    compose.waitUntil(10_000) {
+                        compose.onAllNodesWithContentDescription(filename, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+                    }
+                    val frame = slot.fetchSemanticsNode().size
+                    check(frame.width < frame.height * 0.8f) { "竖照应采用实际宽高比，实际尺寸 $frame" }
+                    val bubble = compose.onNodeWithTag("bot.bubble.$id", useUnmergedTree = true).fetchSemanticsNode().size
+                    val density = compose.density.density
+                    check(kotlin.math.abs(bubble.width - frame.width - 28f * density) <= 2f) {
+                        "气泡宽度应等于照片和横向边距，实际气泡 $bubble，照片 $frame"
+                    }
+                    if (id == "short-photo-caption") {
+                        capture("01-sent-photo")
+                        slot.performClick()
+                        compose.onNodeWithTag("conversation-image-preview").assertIsDisplayed()
+                        compose.onNodeWithContentDescription("关闭图片预览").performClick()
+                    } else {
+                        check(bubble.height - frame.height >= 80f * density) { "长说明应在照片宽度内换行" }
+                        capture("02-long-photo-caption")
+                    }
+                }
+                inspect("short-photo-caption", "no-photo-size", "portrait.png")
+                inspect("long-photo-caption", "old-photo-size", "caption.png")
                 return
             }
             if (scenario == "bubble-widths") {

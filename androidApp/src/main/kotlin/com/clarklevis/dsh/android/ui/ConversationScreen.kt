@@ -1,5 +1,6 @@
 package com.clarklevis.dsh.android.ui
 
+import androidx.annotation.DrawableRes
 import android.os.Build
 import android.content.pm.PackageManager
 import android.widget.Toast
@@ -108,6 +109,7 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.snapshots.Snapshot
@@ -156,7 +158,9 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
@@ -198,6 +202,7 @@ import com.clarklevis.dsh.shared.facade.VoiceInputInteraction
 import com.clarklevis.dsh.shared.gateway.GatewayConnectionState
 import com.clarklevis.dsh.shared.projection.ConversationItem
 import com.clarklevis.dsh.shared.projection.ConversationItemKind
+import com.clarklevis.dsh.shared.projection.ConversationProcessExpansion
 import com.clarklevis.dsh.shared.protocol.GatewayImageAttachment
 import com.clarklevis.dsh.shared.protocol.GatewayModelItem
 import com.clarklevis.dsh.shared.protocol.GatewayReasoningEffort
@@ -1515,23 +1520,25 @@ private fun DeepSearchProgressRow(
         Row(
             modifier = Modifier.padding(top = 13.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(processColumnSpacing)
         ) {
             // Web UI 的运行鲸尾是 60 帧 APNG 遮罩；这里使用同源帧图保持外观和时序。
-            Canvas(modifier = Modifier.size(17.dp)) {
-                drawImage(
-                    image = whaleSprite,
-                    srcOffset = IntOffset((if (reduceMotion) 0 else whaleFrame.toInt().coerceIn(0, 59)) * 28, 0),
-                    srcSize = IntSize(28, 28),
-                    dstSize = IntSize(size.width.toInt(), size.height.toInt()),
-                    colorFilter = ColorFilter.tint(base)
-                )
+            Box(Modifier.size(processIconColumn), contentAlignment = Alignment.Center) {
+                Canvas(modifier = Modifier.size(processIconSize)) {
+                    drawImage(
+                        image = whaleSprite,
+                        srcOffset = IntOffset((if (reduceMotion) 0 else whaleFrame.toInt().coerceIn(0, 59)) * 28, 0),
+                        srcSize = IntSize(28, 28),
+                        dstSize = IntSize(size.width.toInt(), size.height.toInt()),
+                        colorFilter = ColorFilter.tint(base)
+                    )
+                }
             }
             Text(
                 text = if (timing == null) appText("正在同步执行状态…")
                     else appText("%1\$s，用时 %2\$s 秒…", appText(phrase), elapsedSeconds),
                 modifier = Modifier.onSizeChanged { textWidth = it.width.coerceAtLeast(1) },
-                style = TextStyle(brush = shimmerBrush, fontSize = 14.sp, fontWeight = FontWeight.Medium),
+                style = TextStyle(brush = shimmerBrush, fontSize = 15.sp),
                 maxLines = 1
             )
         }
@@ -2966,109 +2973,125 @@ private fun ConversationRow(
     }
 }
 
+private val processIconSize = 16.dp
+private val processIconColumn = 20.dp
+private val processColumnSpacing = 8.dp
+private val processDetailIndent = processIconColumn + processColumnSpacing
+
+private enum class ConversationProcessTone(val light: Color, val dark: Color) {
+    NEUTRAL(Color(0xFF707070), Color(0xFFB0B0B0)),
+    CONTEXT(Color(0xFF1C704B), Color(0xFF78C9A3)),
+    REASONING(Color(0xFF6843A0), Color(0xFFC4A7F6)),
+    TOOL(Color(0xFF9B530C), Color(0xFFE6AE6B)),
+    FAILURE(Color(0xFFB3353D), Color(0xFFF38A91));
+
+    @Composable
+    fun color(): Color = if (isSystemInDarkTheme()) dark else light
+}
+
+@Composable
+private fun ConversationProcessRowHeader(
+    title: String,
+    summary: String = "",
+    @DrawableRes iconRes: Int? = null,
+    tone: ConversationProcessTone = ConversationProcessTone.NEUTRAL,
+    expanded: Boolean? = null,
+    onToggle: () -> Unit = {}
+) {
+    val accent = tone.color()
+    val ink = ConversationProcessTone.NEUTRAL.color()
+    val state = if (expanded == true) appText("已展开") else appText("已收起")
+    val label = buildAnnotatedString {
+        withStyle(SpanStyle(color = accent)) { append(title) }
+        if (summary.isNotEmpty()) {
+            withStyle(SpanStyle(color = ink)) {
+                append(" · ")
+                append(summary)
+            }
+        }
+    }
+    val action = if (expanded == null) Modifier else Modifier
+        .clickable(role = Role.Button, onClick = onToggle)
+        .semantics { stateDescription = state }
+    Row(
+        modifier = Modifier.fillMaxWidth().then(action).heightIn(min = 36.dp).padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(processColumnSpacing)
+    ) {
+        Box(Modifier.size(processIconColumn), contentAlignment = Alignment.Center) {
+            iconRes?.let { Icon(painterResource(it), null, Modifier.size(processIconSize), tint = accent) }
+        }
+        Text(
+            text = label,
+            modifier = Modifier.weight(1f),
+            fontSize = 15.sp,
+            lineHeight = 20.sp,
+            maxLines = if (LocalDensity.current.fontScale >= 1.3f) 2 else 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Box(Modifier.size(processIconColumn), contentAlignment = Alignment.Center) {
+            if (expanded != null) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_chevron_right),
+                    contentDescription = null,
+                    modifier = Modifier.size(12.dp).rotate(if (expanded) 90f else 0f),
+                    tint = ink
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConversationProcessMarkdown(text: String, modifier: Modifier = Modifier) {
+    DshMarkdownText(text, modifier.fillMaxWidth(), compact = true, textSizeSp = 13f)
+}
+
+@Composable
+private fun conversationProcessPanel(): Color =
+    if (isSystemInDarkTheme()) Color(0xFF2C2C2E) else Color(0xFFE9E9EB)
+
 @Composable
 private fun ConversationProcessRow(group: ConversationProcessGroup) {
-    var expanded by remember(group.id) { mutableStateOf(false) }
+    val expandsProcessByDefault = LocalAppearanceSettings.current.expandsProcessByDefault
+    var expansionOverride by rememberSaveable(group.id, expandsProcessByDefault) { mutableStateOf<Boolean?>(null) }
+    val expanded = expansionOverride ?: ConversationProcessExpansion.expandsGroup(
+        expandsProcessByDefault, group.reasoningText.isNotEmpty(), group.tools.isNotEmpty()
+    )
     val command = group.command
-    val commandColor = if (command?.isError == true) {
-        MaterialTheme.colorScheme.error
-    } else {
-        MaterialTheme.colorScheme.onSurface
-    }
-    Column(Modifier.fillMaxWidth().padding(vertical = 7.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth().clickable(enabled = group.isExpandable) {
-                expanded = !expanded
-            },
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp)
-        ) {
-            if (command != null) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_command_status),
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                    tint = if (command.isError) MaterialTheme.colorScheme.error
-                        else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.58f)
-                )
-            }
-            if (command != null) {
-                Text(
-                    command.title,
-                    color = commandColor,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1
-                )
-                Text(
-                    "·",
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f),
-                    fontSize = 14.sp
-                )
-                Text(
-                    command.text.singleLinePreview(),
-                    modifier = Modifier.weight(1f),
-                    color = if (command.isError) MaterialTheme.colorScheme.error
-                        else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.58f),
-                    fontSize = 14.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            } else {
-                Text(
-                    group.title,
-                    modifier = Modifier.weight(1f),
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.58f),
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            if (group.isExpandable) ProcessChevron(expanded)
-        }
-        if (expanded && group.isExpandable) {
-            Column(
-                modifier = Modifier.padding(start = 2.dp, top = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                if (command != null && group.commandHasDetailedText) {
-                    Box(
-                        Modifier.fillMaxWidth()
-                            .background(
-                                MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
-                                RoundedCornerShape(14.dp)
-                            )
-                            .border(
-                                1.dp,
-                                MaterialTheme.colorScheme.outline.copy(alpha = 0.16f),
-                                RoundedCornerShape(14.dp)
-                            )
-                            .padding(horizontal = 14.dp, vertical = 12.dp)
-                    ) {
-                        Text(
-                            command.text,
-                            color = commandColor,
-                            fontSize = 13.sp,
-                            lineHeight = 19.sp,
-                            fontFamily = FontFamily.Monospace
-                        )
-                    }
-                }
-                group.contexts.forEach { ProcessContextDisclosure(it) }
-                if (group.reasoningText.isNotEmpty()) {
-                    ProcessReasoningDisclosure(group.id, group.reasoningText)
-                }
-                if (group.tools.isNotEmpty()) {
-                    ProcessToolBundle(group.id, group.tools)
-                }
-            }
-        }
-        HorizontalDivider(
-            modifier = Modifier.padding(top = 7.dp),
-            thickness = 1.dp,
-            color = Color.Gray.copy(alpha = 0.16f)
+    val failed = command?.isError == true
+    val commandSummary = command?.text?.singleLinePreview().orEmpty()
+    Column(Modifier.fillMaxWidth()) {
+        ConversationProcessRowHeader(
+            title = command?.title ?: group.title,
+            summary = if (failed) listOf(appText("失败"), commandSummary).filter(String::isNotEmpty)
+                .joinToString(" · ") else commandSummary,
+            iconRes = command?.let { if (failed) R.drawable.ic_process_warning else R.drawable.ic_command_status },
+            tone = if (failed) ConversationProcessTone.FAILURE else ConversationProcessTone.NEUTRAL,
+            expanded = expanded.takeIf { group.isExpandable },
+            onToggle = { expansionOverride = !expanded }
         )
+        HorizontalDivider(thickness = 1.dp, color = Color.Gray.copy(alpha = 0.16f))
+        if (expanded && group.isExpandable) {
+            if (command != null && group.commandHasDetailedText) {
+                Text(
+                    command.text,
+                    modifier = Modifier.fillMaxWidth().padding(start = processDetailIndent, bottom = 6.dp)
+                        .background(conversationProcessPanel(), RoundedCornerShape(9.dp))
+                        .padding(10.dp),
+                    color = ConversationProcessTone.NEUTRAL.color(),
+                    fontSize = 13.sp,
+                    fontFamily = FontFamily.Monospace
+                )
+            }
+            group.contexts.forEach { ProcessContextDisclosure(it) }
+            if (group.reasoningText.isNotEmpty()) {
+                ProcessReasoningDisclosure(group.id, group.reasoningText, expandsProcessByDefault)
+            }
+            if (group.tools.isNotEmpty()) {
+                ProcessToolBundle(group.id, group.tools, expandsProcessByDefault)
+            }
+        }
     }
 }
 
@@ -3079,29 +3102,32 @@ private fun ProcessContextDisclosure(item: ConversationItem) {
         title = item.title.toContextDisplayTitle(),
         preview = item.text.singleLinePreview(),
         iconRes = R.drawable.ic_dsh_context_injection,
-        tint = DshColors.Success
+        tone = ConversationProcessTone.CONTEXT,
+        isExpandable = item.text.isNotEmpty()
     ) {
-        DshMarkdownText(item.text, Modifier.fillMaxWidth(), compact = true)
+        ConversationProcessMarkdown(item.text)
     }
 }
 
 @Composable
-private fun ProcessReasoningDisclosure(groupId: String, text: String) {
+private fun ProcessReasoningDisclosure(groupId: String, text: String, expandsByDefault: Boolean) {
     ProcessDisclosure(
         id = "reasoning-$groupId",
-        title = "Think",
+        title = appText("思考"),
         preview = text.singleLinePreview(),
         iconRes = R.drawable.ic_dsh_think,
-        tint = DshColors.Purple
+        tone = ConversationProcessTone.REASONING,
+        expandsByDefault = expandsByDefault
     ) {
-        DshMarkdownText(text, Modifier.fillMaxWidth(), compact = true)
+        ConversationProcessMarkdown(text)
     }
 }
 
 @Composable
 private fun ProcessToolBundle(
     groupId: String,
-    tools: List<ConversationProcessTool>
+    tools: List<ConversationProcessTool>,
+    expandsByDefault: Boolean
 ) {
     val names = tools.mapNotNull { it.call?.title }.take(2)
     val title = when {
@@ -3111,58 +3137,49 @@ private fun ProcessToolBundle(
     ProcessDisclosure(
         id = "tools-$groupId",
         title = title,
-        preview = "",
         iconRes = R.drawable.ic_process_tool,
-        tint = DshColors.Orange,
-        bodyStartPadding = 14.dp
+        tone = ConversationProcessTone.TOOL,
+        isToolBundle = true,
+        expandsByDefault = expandsByDefault
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            tools.forEach { ProcessToolDisclosure(it) }
+        Column {
+            tools.forEach { tool -> key(tool.id) { ProcessToolDisclosure(tool, expandsByDefault) } }
         }
     }
 }
 
 @Composable
-private fun ProcessToolDisclosure(tool: ConversationProcessTool) {
+private fun ProcessToolDisclosure(tool: ConversationProcessTool, expandsByDefault: Boolean) {
     val failed = tool.result?.isError == true
-    val summary = remember(tool.call?.title, tool.call?.text, tool.result?.title) {
+    val resultTone = if (failed) ConversationProcessTone.FAILURE else ConversationProcessTone.NEUTRAL
+    val activity = remember(tool.call?.title, tool.call?.text, tool.result?.title) {
         com.clarklevis.dsh.shared.projection.ToolActivitySummaryFormatter.summarize(
             tool.call?.title ?: tool.result?.title.orEmpty(), tool.call?.text.orEmpty()
         )
     }
+    val status = if (failed) appText("失败") else if (tool.result == null) appText("等待结果") else null
     ProcessDisclosure(
         id = "tool-${tool.id}",
-        title = toolActivityTitle(summary),
-        preview = listOf(
-            summary.detail,
-            if (failed) appText("失败") else if (tool.result == null) appText("等待结果") else ""
-        ).filter(String::isNotBlank).joinToString(" · "),
-        stackedPreview = true,
-        iconRes = processToolIcon(tool.call?.title),
-        tint = if (failed) Color.Red else DshColors.Orange
+        title = appText(activity.labelMessage),
+        preview = listOfNotNull(status, activity.annotationMessage?.let { appText(it) }, activity.detail.singleLinePreview())
+            .filter(String::isNotBlank).joinToString(" · "),
+        iconRes = if (failed) R.drawable.ic_process_warning else processToolIcon(tool.call?.title),
+        tone = if (failed) ConversationProcessTone.FAILURE else ConversationProcessTone.TOOL,
+        expandsByDefault = expandsByDefault,
+        isExpandable = tool.call?.text?.isNotEmpty() == true || tool.result?.text?.isNotEmpty() == true
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             tool.call?.text?.takeIf(String::isNotEmpty)?.let { arguments ->
-                Text(
-                    appText("调用参数"),
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.58f),
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-                DshMarkdownText(
-                    "```json\n$arguments\n```",
-                    Modifier.fillMaxWidth(),
-                    compact = true
-                )
+                Text(appText("调用参数"), color = ConversationProcessTone.NEUTRAL.color(),
+                    fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                ConversationProcessMarkdown("```json\n$arguments\n```")
             }
             tool.result?.text?.takeIf(String::isNotEmpty)?.let { result ->
-                Text(
-                    if (failed) appText("错误") else appText("结果"),
-                    color = if (failed) Color.Red else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.58f),
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-                DshMarkdownText(result, Modifier.fillMaxWidth(), compact = true)
+                Text(if (failed) appText("错误") else appText("结果"),
+                    color = resultTone.color(), fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                ConversationProcessMarkdown(result, Modifier
+                    .testTag("process-tool-result-${tool.id}")
+                    .background(conversationProcessPanel(), RoundedCornerShape(9.dp)).padding(10.dp))
             }
         }
     }
@@ -3172,78 +3189,28 @@ private fun ProcessToolDisclosure(tool: ConversationProcessTool) {
 private fun ProcessDisclosure(
     id: String,
     title: String,
-    preview: String,
-    iconRes: Int,
-    tint: Color,
-    bodyStartPadding: Dp = 26.dp,
-    stackedPreview: Boolean = false,
+    preview: String = "",
+    @DrawableRes iconRes: Int,
+    tone: ConversationProcessTone,
+    isToolBundle: Boolean = false,
+    expandsByDefault: Boolean = false,
+    isExpandable: Boolean = true,
     content: @Composable () -> Unit
 ) {
-    var expanded by remember(id) { mutableStateOf(false) }
-    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth().clickable { expanded = !expanded },
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Box(Modifier.size(18.dp), contentAlignment = Alignment.Center) {
-                Icon(
-                    painter = painterResource(iconRes),
-                    contentDescription = null,
-                    modifier = Modifier.size(14.dp),
-                    tint = tint
-                )
-            }
-            if (stackedPreview) {
-                Column(Modifier.weight(1f).padding(vertical = 5.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(title, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
-                        fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                    if (preview.isNotEmpty()) Text(preview,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.52f),
-                        fontSize = 12.sp, fontFamily = FontFamily.Monospace,
-                        maxLines = 2, overflow = TextOverflow.Ellipsis)
-                }
-            } else {
-                Text(
-                    title,
-                    color = tint,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (preview.isNotEmpty()) {
-                    Text("·", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.32f))
-                    Text(
-                        preview,
-                        modifier = Modifier.weight(1f),
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.52f),
-                        fontSize = 14.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                } else {
-                    Spacer(Modifier.weight(1f))
-                }
-            }
-            ProcessChevron(expanded)
+    var expansionOverride by rememberSaveable(id, expandsByDefault) { mutableStateOf<Boolean?>(null) }
+    val expanded = isExpandable && (expansionOverride ?: expandsByDefault)
+    Column {
+        ConversationProcessRowHeader(title, preview, iconRes, tone, expanded.takeIf { isExpandable }) {
+            expansionOverride = !expanded
         }
         if (expanded) {
-            Box(Modifier.fillMaxWidth().padding(start = bodyStartPadding, bottom = 3.dp)) {
+            Box(Modifier.fillMaxWidth().then(
+                if (isToolBundle) Modifier else Modifier.padding(start = processDetailIndent, bottom = 6.dp)
+            )) {
                 content()
             }
         }
     }
-}
-
-@Composable
-private fun ProcessChevron(expanded: Boolean) {
-    Icon(
-        painter = painterResource(R.drawable.ic_chevron_right),
-        contentDescription = null,
-        modifier = Modifier.size(15.dp).rotate(if (expanded) 90f else 0f),
-        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.30f)
-    )
 }
 
 private fun String.singleLinePreview(): String =
@@ -3852,22 +3819,12 @@ private fun AssistantMessageHeader(
 
 @Composable
 private fun StatusRow(item: ConversationItem) {
-    Row(
-        Modifier.fillMaxWidth().padding(vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Icon(
-            painter = painterResource(R.drawable.ic_command_status),
-            contentDescription = null,
-            modifier = Modifier.size(16.dp),
-            tint = if (item.isError) MaterialTheme.colorScheme.error
-                else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.58f)
-        )
-        Text(item.title, fontSize = 14.sp, color = if (item.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
-        Text("·", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f))
-        Text(item.text, fontSize = 14.sp, color = if (item.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.58f))
-    }
+    ConversationProcessRowHeader(
+        title = item.title,
+        summary = item.text.singleLinePreview(),
+        iconRes = if (item.isError) R.drawable.ic_process_warning else R.drawable.ic_command_status,
+        tone = if (item.isError) ConversationProcessTone.FAILURE else ConversationProcessTone.NEUTRAL
+    )
 }
 
 @Composable

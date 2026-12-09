@@ -3,15 +3,25 @@ package com.clarklevis.dsh.android.ui
 import android.graphics.Bitmap
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.dp
 import com.clarklevis.dsh.android.AndroidSharedStateHolder
 import java.util.Locale
 import org.junit.Assert.assertEquals
@@ -115,6 +125,56 @@ class ConversationHistoryPagingDeviceTest {
             waitForPresentation()
             assertEquals(before, top(bodyId), 1f)
         } finally { compose.runOnIdle { holder.close() } }
+    }
+
+    @Test fun processExpansionPreferenceOpensExistingAndIncomingDetails() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val preferences = context.getSharedPreferences("process-expansion-test", android.content.Context.MODE_PRIVATE)
+        val appearance = AppearanceSettings(preferences)
+        appearance.selectProcessExpansion(false)
+        val events = listOf(
+            """{"type":"user/message","seq":100,"time":100,"data":{"content":[{"type":"text","text":"Fixture question"}]}}""",
+            """{"type":"tool/call","seq":102,"time":102,"data":{"turn":1,"step":1,"callId":"c1","name":"Read","arguments":{"path":"fixture.txt"}}}""",
+            """{"type":"tool/result","seq":103,"time":103,"data":{"turn":1,"step":1,"callId":"c1","output":"Fixture tool output","message":{"isError":true}}}""",
+            """{"type":"assistant/message","seq":104,"time":104,"data":{"turn":1,"step":2,"message":{"content":[{"type":"reasoning","text":"Fixture reasoning with [reference notes](https://example.com/reference)"},{"type":"text","text":"Fixture answer"}]}}}"""
+        ).joinToString(",")
+        val holder = showConversation(events, hasMore = false, appearance = appearance)
+        val toggle = compose.onNodeWithTag("conversation-process-expansion")
+        val list = compose.onNodeWithTag("conversation-message-list")
+        val existingResult = "process-tool-result-s-102"
+        val newResult = "process-tool-result-s-120"
+        try {
+            assertTrue(holder.snapshot.conversation.any { it.text == "Fixture tool output" })
+            assertTrue(holder.snapshot.conversation.any { it.text.startsWith("Fixture reasoning") })
+            toggle.assertIsOff()
+            compose.onNodeWithTag(existingResult).assertDoesNotExist()
+            compose.onNodeWithText("思考 ·", substring = true).assertDoesNotExist()
+            toggle.performClick().assertIsOn()
+            assertTrue(AppearanceSettings(preferences).expandsProcessByDefault)
+            list.performScrollToNode(hasText("思考 ·", substring = true))
+            compose.onNodeWithText("思考 ·", substring = true).assertIsDisplayed()
+            list.performScrollToNode(hasTestTag(existingResult))
+            compose.onNodeWithTag(existingResult).assertIsDisplayed()
+            compose.onNodeWithText("错误").assertExists()
+            captureVisual("process-expansion")
+            val previousRowCount = list.fetchSemanticsNode().config[SemanticsProperties.CollectionInfo].rowCount
+            compose.runOnIdle {
+                holder.frame("""{"kind":"event","sessionId":"s","subscriptionId":"sub","streamId":"stream","seq":120,"time":120,"event":{"type":"tool/call","turn":2,"step":1,"callId":"c2","name":"Read","arguments":{"path":"new.txt"}}}""")
+                holder.frame("""{"kind":"event","sessionId":"s","subscriptionId":"sub","streamId":"stream","seq":121,"time":121,"event":{"type":"tool/result","turn":2,"step":1,"callId":"c2","output":"New tool output"}}""")
+            }
+            compose.waitUntil(5_000) {
+                list.fetchSemanticsNode().config[SemanticsProperties.CollectionInfo].rowCount > previousRowCount
+            }
+            list.performScrollToNode(hasTestTag(newResult))
+            compose.onNodeWithTag(newResult).assertIsDisplayed()
+            toggle.performClick().assertIsOff()
+            compose.onNodeWithTag(newResult).assertDoesNotExist()
+        } finally {
+            compose.runOnIdle {
+                appearance.selectProcessExpansion(false)
+                holder.close()
+            }
+        }
     }
 
     @Test fun metadataOnlyPageCannotLeavePreparingForever() {
@@ -452,7 +512,12 @@ class ConversationHistoryPagingDeviceTest {
         compose.waitForIdle()
     }
 
-    private fun showConversation(initialEvents: String = events(100..119), hasMore: Boolean = true, running: Boolean = false): AndroidSharedStateHolder {
+    private fun showConversation(
+        initialEvents: String = events(100..119),
+        hasMore: Boolean = true,
+        running: Boolean = false,
+        appearance: AppearanceSettings? = null
+    ): AndroidSharedStateHolder {
         val holder = AndroidSharedStateHolder().apply {
             frame("""{"kind":"hello","historyFormatVersion":3,"capabilities":["assistant-stream-v1"]}""")
             selectSession("s")
@@ -461,7 +526,16 @@ class ConversationHistoryPagingDeviceTest {
             frame("""{"kind":"session-snapshot","sessionId":"s","subscriptionId":"sub","streamId":"stream","historyFormatVersion":3,"cursor":119,"events":[$initialEvents],"hasMore":$hasMore,"nextBeforeSeq":100$stream}""")
             if (running) frame("""{"kind":"sessions","items":[{"sessionId":"s","updatedAt":120,"running":true,"blank":false}]}""")
         }
-        compose.setContent { DshTheme { ConversationScreen(holder, onPickImage = {}, onBack = {}) } }
+        compose.setContent {
+            DshTheme(appearance = appearance ?: rememberAppearanceSettings()) {
+                Column {
+                    if (appearance != null) {
+                        Column(Modifier.padding(horizontal = 20.dp)) { ConversationProcessExpansionSettingsRow() }
+                    }
+                    ConversationScreen(holder, onPickImage = {}, onBack = {})
+                }
+            }
+        }
         compose.waitUntil(10_000) { compose.onAllNodesWithTag("conversation-message-list").fetchSemanticsNodes().isNotEmpty() }
         compose.waitForIdle()
         return holder

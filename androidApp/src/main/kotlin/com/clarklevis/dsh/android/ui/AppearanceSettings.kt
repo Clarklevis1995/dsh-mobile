@@ -13,6 +13,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.platform.LocalContext
 import com.clarklevis.dsh.android.localization.appText
 import com.clarklevis.dsh.android.localization.appTextKey
+import com.clarklevis.dsh.shared.projection.ConversationProcessExpansion
 import java.util.Locale
 
 internal enum class InterfaceStyle(private val sourceTitle: String) {
@@ -44,6 +45,14 @@ internal fun appLocale(language: AppLanguage, systemLocale: Locale): Locale = wh
 }
 
 internal class AppearanceSettings(private val preferences: SharedPreferences) {
+    var expandsProcessByDefault by mutableStateOf(preferences.getBoolean(ConversationProcessExpansion.preferenceKey, false))
+        private set
+
+    fun selectProcessExpansion(value: Boolean) {
+        preferences.edit().putBoolean(ConversationProcessExpansion.preferenceKey, value).apply()
+        expandsProcessByDefault = value
+    }
+
     var uiEffectsReduced by mutableStateOf(preferences.getBoolean("ui_effects_reduced", false))
         private set
 

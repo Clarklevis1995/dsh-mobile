@@ -8,13 +8,33 @@ import UIKit
 import WebKit
 import DeepSeekHarnessShared
 
-private struct ComposerCameraCapture: Identifiable {
+struct ComposerCameraCapture: Identifiable {
     let id = UUID()
     let sessionID: String?
 }
 
-private struct ComposerCameraPicker: UIViewControllerRepresentable {
+struct ComposerCameraPicker: UIViewControllerRepresentable {
     let onCompletion: (Result<UIImage?, Error>) -> Void
+
+    static func authorize() async throws {
+        guard UIImagePickerController.isSourceTypeAvailable(.camera) else { throw CameraUnavailable() }
+        let authorized = switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .authorized: true
+        case .notDetermined: await AVCaptureDevice.requestAccess(for: .video)
+        default: false
+        }
+        guard authorized else { throw CameraPermissionDenied() }
+    }
+
+    static func prepare(_ image: UIImage) async throws -> GatewayOutgoingImage {
+        try await Task.detached(priority: .userInitiated) {
+            guard let data = image.jpegData(compressionQuality: 0.95) else {
+                throw GatewayImagePreprocessorError.cannotEncode
+            }
+            let prepared = try GatewayImagePreprocessor.prepare(data: data)
+            return GatewayOutgoingImage(mediaType: prepared.mediaType, data: prepared.data)
+        }.value
+    }
 
     func makeUIViewController(context: Context) -> UIViewController {
         // 权限对话框或外部相机占用可能改变可用性。
@@ -38,6 +58,12 @@ private struct ComposerCameraPicker: UIViewControllerRepresentable {
     private struct CameraUnavailable: LocalizedError {
         var errorDescription: String? {
             String(localized: "camera.unavailable", defaultValue: "此设备没有可用相机。")
+        }
+    }
+
+    private struct CameraPermissionDenied: LocalizedError {
+        var errorDescription: String? {
+            String(localized: "camera.denied", defaultValue: "未获得相机权限。请在系统设置中允许 Whaleness 使用相机后重试。")
         }
     }
 
@@ -712,7 +738,8 @@ struct ConversationView: View {
     @State private var viewportScrollToBottomToken = 0
     @State private var viewportProxy = ConversationViewportProxy()
     @State private var imageGalleryRequest: ConversationImageGalleryRequest?
-    @State private var expandedConversationNodeIDsBySession: [String: Set<String>] = [:]
+    @AppStorage(ConversationProcessExpansion.shared.preferenceKey) private var expandsProcessByDefault = false
+    @State private var conversationExpansionOverrides: [String: [String: Bool]] = [:]
     @State private var isPreparingHistoryPresentation = false
     @State private var historyPresentationSessionID: String?
     @State private var viewportHasConversationContent = false
@@ -916,6 +943,9 @@ struct ConversationView: View {
             // controller，不能让上一 Session 的 diffable snapshot 参与新页面首帧。
             .id(sessionID ?? "__empty__")
             .opacity(shouldShowHistoryPresentationMask ? 0 : 1)
+            .onChangeCompat(of: expandsProcessByDefault) { _, _ in
+                conversationExpansionOverrides.removeAll()
+            }
 
             if !hasVisibleConversationContent, let error = selectedHistoryError {
                 historyFailureState(error)
@@ -1447,20 +1477,13 @@ struct ConversationView: View {
         isRequestingCamera = true
         Task { @MainActor in
             defer { isRequestingCamera = false }
-            guard UIImagePickerController.isSourceTypeAvailable(.camera) else {
-                store.lastError = String(localized: "camera.unavailable", defaultValue: "此设备没有可用相机。")
+            do {
+                try await ComposerCameraPicker.authorize()
+            } catch {
+                if store.selectedSessionId == target { store.lastError = error.localizedDescription }
                 return
-            }
-            let authorized = switch AVCaptureDevice.authorizationStatus(for: .video) {
-            case .authorized: true
-            case .notDetermined: await AVCaptureDevice.requestAccess(for: .video)
-            default: false
             }
             guard store.selectedSessionId == target else { return }
-            guard authorized else {
-                store.lastError = String(localized: "camera.denied", defaultValue: "未获得相机权限。请在系统设置中允许 Whaleness 使用相机后重试。")
-                return
-            }
             composerIsFocused = false
             cameraCapture = ComposerCameraCapture(sessionID: target)
         }
@@ -1470,14 +1493,8 @@ struct ConversationView: View {
     private func importCapturedPhoto(_ image: UIImage, targetSessionID: String?) async {
         defer { isImportingImages = false }
         do {
-            let prepared = try await Task.detached(priority: .userInitiated) {
-                guard let data = image.jpegData(compressionQuality: 0.95) else {
-                    throw GatewayImagePreprocessorError.cannotEncode
-                }
-                return try GatewayImagePreprocessor.prepare(data: data)
-            }.value
-            appendImportedImages([GatewayOutgoingImage(mediaType: prepared.mediaType, data: prepared.data)],
-                                 targetSessionID: targetSessionID)
+            let prepared = try await ComposerCameraPicker.prepare(image)
+            appendImportedImages([prepared], targetSessionID: targetSessionID)
         } catch {
             store.lastError = String(localized: "image.process.failed", defaultValue: "处理所选图片失败：\(error.localizedDescription)")
         }
@@ -2775,7 +2792,8 @@ struct ConversationView: View {
     private func processViewportEntries(for group: ConversationProcessGroup) -> [ConversationViewportEntry] {
         ConversationProcessNode.make(
             from: group,
-            expandedNodeIDs: expandedConversationNodeIDs
+            expansionOverrides: store.selectedSessionId.flatMap { conversationExpansionOverrides[$0] } ?? [:],
+            expandsProcessByDefault: expandsProcessByDefault
         ).map { node in
             var revision = Hasher()
             revision.combine(node.revision)
@@ -2793,19 +2811,10 @@ struct ConversationView: View {
         }
     }
 
-    private var expandedConversationNodeIDs: Set<String> {
-        guard let sessionID = store.selectedSessionId else { return [] }
-        return expandedConversationNodeIDsBySession[sessionID] ?? []
-    }
-
-    private func toggleConversationNode(_ id: String) {
+    private func setConversationNodeExpanded(_ id: String, expanded: Bool) {
         guard let sessionID = store.selectedSessionId else { return }
         viewportProxy.prepareForDisclosureUpdate(anchorID: id)
-        var expanded = expandedConversationNodeIDsBySession[sessionID] ?? []
-        if !expanded.insert(id).inserted {
-            expanded.remove(id)
-        }
-        expandedConversationNodeIDsBySession[sessionID] = expanded
+        conversationExpansionOverrides[sessionID, default: [:]][id] = expanded
     }
 
     @ViewBuilder
@@ -2816,7 +2825,7 @@ struct ConversationView: View {
                 group: group,
                 expanded: isExpanded,
                 isExpandable: isExpandable,
-                onToggle: { toggleConversationNode(node.id) }
+                onToggle: { setConversationNodeExpanded(node.id, expanded: !isExpanded) }
             )
         case .commandDetail(let command):
             ConversationCommandDetailRow(command: command)
@@ -2826,7 +2835,7 @@ struct ConversationView: View {
                 role: role,
                 expanded: isExpanded,
                 isExpandable: isExpandable,
-                onToggle: { toggleConversationNode(node.id) }
+                onToggle: { setConversationNodeExpanded(node.id, expanded: !isExpanded) }
             )
         case .eventDetail(let item, let role):
             ConversationEventDetailRow(item: item, role: role)
@@ -2834,7 +2843,7 @@ struct ConversationView: View {
             ConversationReasoningHeaderRow(
                 text: text,
                 expanded: isExpanded,
-                onToggle: { toggleConversationNode(node.id) }
+                onToggle: { setConversationNodeExpanded(node.id, expanded: !isExpanded) }
             )
         case .reasoningDetail(let text):
             ConversationReasoningDetailRow(text: text)
@@ -2842,14 +2851,14 @@ struct ConversationView: View {
             ConversationToolBundleHeaderRow(
                 tools: tools,
                 expanded: isExpanded,
-                onToggle: { toggleConversationNode(node.id) }
+                onToggle: { setConversationNodeExpanded(node.id, expanded: !isExpanded) }
             )
         case .toolHeader(let tool, let isExpanded, let isExpandable):
             ConversationProcessToolHeaderRow(
                 tool: tool,
                 expanded: isExpanded,
                 isExpandable: isExpandable,
-                onToggle: { toggleConversationNode(node.id) }
+                onToggle: { setConversationNodeExpanded(node.id, expanded: !isExpanded) }
             )
         case .toolDetail(let tool):
             ConversationProcessToolDetailRow(tool: tool)
@@ -3013,12 +3022,10 @@ private struct DeepSearchProgressRow: View {
     }
 
     var body: some View {
-        let base = colorScheme == .dark
-            ? Color(red: 0.659, green: 0.745, blue: 0.859)
-            : Color(red: 0.094, green: 0.212, blue: 0.353)
-        let highlight = colorScheme == .dark
-            ? Color(red: 0.835, green: 0.890, blue: 0.957)
-            : Color(red: 0.357, green: 0.498, blue: 0.663)
+        let base = colorScheme == .dark ? Color(red: 0.66, green: 0.75, blue: 0.86)
+            : Color(red: 0.09, green: 0.21, blue: 0.35)
+        let highlight = colorScheme == .dark ? Color(red: 0.84, green: 0.89, blue: 0.96)
+            : Color(red: 0.36, green: 0.50, blue: 0.66)
         VStack(alignment: .leading, spacing: 0) {
             Rectangle()
                 .fill(Color.primary.opacity(0.025))
@@ -3033,7 +3040,7 @@ private struct DeepSearchProgressRow: View {
                     timeline.date.timeIntervalSinceReferenceDate
                         .truncatingRemainder(dividingBy: 2.2) / 2.2 * 1.8 - 0.4
 
-                HStack(spacing: 8) {
+                HStack(spacing: ConversationProcessAppearance.columnSpacing) {
                     // 与 Web UI 的 APNG 鲸尾共用逐帧素材；减少动态效果时停在首帧。
                     Image(uiImage: RunningWhaleTailFrames.images[
                         reduceMotion ? 0 : Int(timeline.date.timeIntervalSinceReferenceDate * 20) % RunningWhaleTailFrames.images.count
@@ -3041,10 +3048,11 @@ private struct DeepSearchProgressRow: View {
                         .resizable()
                         .renderingMode(.template)
                         .foregroundStyle(base)
-                        .frame(width: 18, height: 18)
+                        .frame(width: ConversationProcessAppearance.iconSize, height: ConversationProcessAppearance.iconSize)
+                        .frame(width: ConversationProcessAppearance.iconColumnWidth)
                         .accessibilityHidden(true)
                     (timing == nil ? Text("正在同步执行状态…") : Text("\(phrase)，用时 \(elapsed) 秒…"))
-                        .appFont(.system(size: 14, weight: .medium))
+                        .appFont(.subheadline)
                         .foregroundStyle(
                             LinearGradient(
                                 colors: [base, reduceMotion ? base : highlight, base],
@@ -3060,7 +3068,7 @@ private struct DeepSearchProgressRow: View {
             }
         }
         .padding(.top, 8)
-        .frame(height: 56, alignment: .top)
+        .frame(minHeight: 56, alignment: .top)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityIdentifier("deep-search-progress")
     }
@@ -4613,9 +4621,14 @@ struct ConversationProcessNode: Identifiable {
 
     static func make(
         from group: ConversationProcessGroup,
-        expandedNodeIDs: Set<String>
+        expansionOverrides: [String: Bool],
+        expandsProcessByDefault: Bool = false
     ) -> [ConversationProcessNode] {
-        let groupExpanded = expandedNodeIDs.contains(group.id)
+        let groupExpanded = expansionOverrides[group.id] ?? ConversationProcessExpansion.shared.expandsGroup(
+            expandsProcessByDefault: expandsProcessByDefault,
+            hasReasoning: group.detailItems.contains { $0.kind == .reasoning && !$0.text.isEmpty },
+            hasTools: group.detailItems.contains { $0.kind == .tool || $0.kind == .jsonTool || $0.kind == .toolResult }
+        )
         var nodes: [ConversationProcessNode] = [
             .init(
                 id: group.id,
@@ -4644,7 +4657,7 @@ struct ConversationProcessNode: Identifiable {
         for context in group.contexts {
             let headerID = "\(group.id)/context/\(context.id)"
             let isExpandable = !context.text.isEmpty
-            let isExpanded = expandedNodeIDs.contains(headerID)
+            let isExpanded = expansionOverrides[headerID] ?? false
             nodes.append(.init(
                 id: headerID,
                 parentID: group.id,
@@ -4670,7 +4683,7 @@ struct ConversationProcessNode: Identifiable {
 
         if !group.reasoningText.isEmpty {
             let headerID = "\(group.id)/reasoning"
-            let isExpanded = expandedNodeIDs.contains(headerID)
+            let isExpanded = expansionOverrides[headerID] ?? expandsProcessByDefault
             nodes.append(.init(
                 id: headerID,
                 parentID: group.id,
@@ -4691,7 +4704,7 @@ struct ConversationProcessNode: Identifiable {
 
         if !group.tools.isEmpty {
             let bundleID = "\(group.id)/tools"
-            let bundleExpanded = expandedNodeIDs.contains(bundleID)
+            let bundleExpanded = expansionOverrides[bundleID] ?? expandsProcessByDefault
             nodes.append(.init(
                 id: bundleID,
                 parentID: group.id,
@@ -4702,7 +4715,7 @@ struct ConversationProcessNode: Identifiable {
             if bundleExpanded {
                 for tool in group.tools {
                     let headerID = "\(bundleID)/\(tool.id)"
-                    let toolExpanded = tool.isExpandable && expandedNodeIDs.contains(headerID)
+                    let toolExpanded = tool.isExpandable && (expansionOverrides[headerID] ?? expandsProcessByDefault)
                     nodes.append(.init(
                         id: headerID,
                         parentID: bundleID,
@@ -4752,6 +4765,110 @@ struct ConversationProcessNode: Identifiable {
     }
 }
 
+private enum ConversationProcessAppearance {
+    static let iconSize: CGFloat = 16
+    static let iconColumnWidth: CGFloat = 20
+    static let columnSpacing: CGFloat = 8
+    static let detailIndent = iconColumnWidth + columnSpacing
+
+    static let ink = Color(uiColor: UIColor { traits in
+        let dark = traits.userInterfaceStyle == .dark
+        if traits.accessibilityContrast == .high {
+            return UIColor(white: dark ? 0.82 : 0.31, alpha: 1)
+        }
+        return UIColor(white: dark ? 0.69 : 0.44, alpha: 1)
+    })
+
+    enum Tone {
+        case neutral, context, reasoning, tool, failure
+
+        var color: Color {
+            switch self {
+            case .neutral: ConversationProcessAppearance.ink
+            case .context: Self.adaptiveColor(light: 0x1C704B, dark: 0x78C9A3)
+            case .reasoning: Self.adaptiveColor(light: 0x6843A0, dark: 0xC4A7F6)
+            case .tool: Self.adaptiveColor(light: 0x9B530C, dark: 0xE6AE6B)
+            case .failure: Self.adaptiveColor(light: 0xB3353D, dark: 0xF38A91)
+            }
+        }
+
+        private static func adaptiveColor(light: UInt32, dark: UInt32) -> Color {
+            Color(uiColor: UIColor { traits in
+                let rgb = traits.userInterfaceStyle == .dark ? dark : light
+                return UIColor(red: CGFloat((rgb >> 16) & 255) / 255,
+                               green: CGFloat((rgb >> 8) & 255) / 255,
+                               blue: CGFloat(rgb & 255) / 255, alpha: 1)
+            })
+        }
+    }
+}
+
+private struct ConversationProcessRowHeader: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    let title: String
+    var summary = ""
+    var glyph: ConversationGlyph? = nil
+    var tone: ConversationProcessAppearance.Tone = .neutral
+    var expanded: Bool? = nil
+    var onToggle: () -> Void = {}
+
+    var body: some View {
+        if let expanded {
+            Button(action: onToggle) { label }
+                .buttonStyle(.plain)
+                .accessibilityValue(expanded ? Text("已展开") : Text("已收起"))
+        } else {
+            label
+        }
+    }
+
+    private var label: some View {
+        HStack(spacing: ConversationProcessAppearance.columnSpacing) {
+            Group {
+                if let glyph {
+                    ConversationGlyphImage(glyph: glyph).foregroundStyle(tone.color)
+                } else {
+                    Color.clear.frame(height: ConversationProcessAppearance.iconSize)
+                }
+            }
+            .frame(width: ConversationProcessAppearance.iconColumnWidth)
+            .accessibilityHidden(true)
+
+            Text(headerText)
+                .appFont(.subheadline)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                .truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            Group {
+                if let expanded {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 12, weight: .semibold))
+                        .rotationEffect(.degrees(expanded ? 90 : 0))
+                        .foregroundStyle(ConversationProcessAppearance.ink)
+                } else {
+                    Color.clear.frame(height: 12)
+                }
+            }
+            .frame(width: ConversationProcessAppearance.iconColumnWidth)
+            .accessibilityHidden(true)
+        }
+        .padding(.vertical, 4)
+        .frame(minHeight: 36)
+        .contentShape(Rectangle())
+    }
+
+    private var headerText: AttributedString {
+        var heading = AttributedString(title)
+        heading.foregroundColor = tone.color
+        guard !summary.isEmpty else { return heading }
+        var detail = AttributedString(" · \(summary)")
+        detail.foregroundColor = ConversationProcessAppearance.ink
+        return heading + detail
+    }
+}
+
 private struct ConversationProcessHeaderRow: View {
     let group: ConversationProcessGroup
     let expanded: Bool
@@ -4759,48 +4876,19 @@ private struct ConversationProcessHeaderRow: View {
     let onToggle: () -> Void
 
     var body: some View {
-        Group {
-            if isExpandable {
-                Button(action: onToggle) { header.contentShape(Rectangle()) }
-                    .buttonStyle(.plain)
-            } else {
-                header
-            }
-        }
-        .padding(.vertical, 7)
+        let command = group.command
+        let failed = command?.isError == true
+        let summary = command.map { group.commandPreview($0.text) } ?? ""
+        ConversationProcessRowHeader(
+            title: command?.title ?? group.processTitle,
+            summary: failed ? [String(localized: "失败"), summary].filter { !$0.isEmpty }.joined(separator: " · ") : summary,
+            glyph: command.map { _ in .system(failed ? "exclamationmark.triangle" : "terminal") },
+            tone: failed ? .failure : .neutral,
+            expanded: isExpandable ? expanded : nil,
+            onToggle: onToggle
+        )
         .overlay(alignment: .bottom) {
             Rectangle().fill(.gray.opacity(0.16)).frame(height: 1)
-        }
-    }
-
-    private var header: some View {
-        HStack(spacing: 7) {
-            if let command = group.command {
-                Image(systemName: "terminal")
-                    .appFont(.system(size: 13, weight: .medium))
-                    .foregroundStyle(command.isError ? .red : .secondary)
-                Text(command.title)
-                    .appFont(.subheadline.weight(.medium))
-                    .foregroundStyle(command.isError ? .red : .primary)
-                    .lineLimit(1)
-                Text("·").appFont(.subheadline).foregroundStyle(.tertiary)
-                Text(group.commandPreview(command.text))
-                    .appFont(.subheadline)
-                    .foregroundStyle(command.isError ? .red : .secondary)
-                    .lineLimit(1)
-            } else {
-                Text(group.processTitle)
-                    .appFont(.subheadline.weight(.medium))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 8)
-            if isExpandable {
-                Image(systemName: "chevron.right")
-                    .appFont(.caption.weight(.semibold))
-                    .foregroundStyle(.tertiary)
-                    .rotationEffect(.degrees(expanded ? 90 : 0))
-            }
         }
     }
 }
@@ -4810,19 +4898,14 @@ private struct ConversationCommandDetailRow: View {
 
     var body: some View {
         Text(command.text)
-            .appFont(.system(.subheadline, design: .monospaced))
-            .foregroundStyle(command.isError ? .red : .primary)
+            .appFont(.system(.footnote, design: .monospaced))
+            .foregroundStyle(ConversationProcessAppearance.ink)
             .textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .stroke(.primary.opacity(0.08), lineWidth: 1)
-            }
-            .padding(.leading, 2)
-            .padding(.vertical, 4)
+            .padding(10)
+            .background(Color(uiColor: .secondarySystemFill), in: RoundedRectangle(cornerRadius: 9))
+            .padding(.leading, ConversationProcessAppearance.detailIndent)
+            .padding(.bottom, 6)
     }
 }
 
@@ -4834,49 +4917,11 @@ private struct ConversationEventHeaderRow: View {
     let onToggle: () -> Void
 
     var body: some View {
-        Group {
-            if isExpandable {
-                Button(action: onToggle) { header.contentShape(Rectangle()) }
-                    .buttonStyle(.plain)
-            } else {
-                header
-            }
-        }
-        .padding(.leading, 2)
-        .padding(.vertical, 2)
-    }
-
-    private var header: some View {
-        HStack(spacing: 8) {
-            ConversationGlyphImage(glyph: glyph)
-                .foregroundStyle(tint)
-                .frame(width: 18)
-            Text(item.title).foregroundStyle(tint).lineLimit(1)
-            let summary = preview(item.text)
-            if !summary.isEmpty {
-                Text("·").foregroundStyle(.tertiary)
-                Text(summary).foregroundStyle(.secondary).lineLimit(1)
-            }
-            Spacer(minLength: 8)
-            if isExpandable {
-                Image(systemName: "chevron.right")
-                    .appFont(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .rotationEffect(.degrees(expanded ? 90 : 0))
-            }
-        }
-        .appFont(.subheadline)
-    }
-
-    private var glyph: ConversationGlyph {
         switch role {
-        case .context: .asset("DshContextInjection")
-        }
-    }
-
-    private var tint: Color {
-        switch role {
-        case .context: .green
+        case .context:
+            ConversationProcessRowHeader(title: item.title, summary: preview(item.text),
+                glyph: .asset("DshContextInjection"), tone: .context,
+                expanded: isExpandable ? expanded : nil, onToggle: onToggle)
         }
     }
 }
@@ -4890,30 +4935,22 @@ struct ConversationEventDetailRow: View {
     }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Rectangle().fill(.gray.opacity(0.24)).frame(width: 1)
-            Group {
-                if needsViewport {
-                    ScrollView(.vertical, showsIndicators: true) {
-                        MarkdownContent(item.text, compact: true)
-                            .foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(10)
-                    }
-                    .frame(height: 320)
-                    .background(
-                        Color(uiColor: .secondarySystemFill),
-                        in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    )
-                } else {
+        Group {
+            if needsViewport {
+                ScrollView(.vertical, showsIndicators: true) {
                     MarkdownContent(item.text, compact: true)
-                        .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(10)
                 }
+                .frame(height: 320)
+                .background(Color(uiColor: .secondarySystemFill), in: RoundedRectangle(cornerRadius: 9))
+            } else {
+                MarkdownContent(item.text, compact: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .padding(.leading, 7)
-        .padding(.bottom, 5)
+        .padding(.leading, ConversationProcessAppearance.detailIndent)
+        .padding(.bottom, 6)
     }
 }
 
@@ -4923,33 +4960,8 @@ private struct ConversationReasoningHeaderRow: View {
     let onToggle: () -> Void
 
     var body: some View {
-        Button(action: onToggle) {
-            HStack(spacing: 8) {
-                ConversationGlyphImage(glyph: .asset("DshThink"))
-                    .foregroundStyle(DSHColor.purple)
-                    .frame(width: 18)
-                Text("Think")
-                    .appFont(.subheadline.weight(.medium))
-                    .foregroundStyle(DSHColor.purple)
-                let summary = preview(text)
-                if !summary.isEmpty {
-                    Text("·").foregroundStyle(.tertiary)
-                    Text(summary)
-                        .appFont(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 8)
-                Image(systemName: "chevron.right")
-                    .appFont(.caption.weight(.semibold))
-                    .foregroundStyle(.tertiary)
-                    .rotationEffect(.degrees(expanded ? 90 : 0))
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .padding(.leading, 2)
-        .padding(.vertical, 2)
+        ConversationProcessRowHeader(title: String(localized: "Think"), summary: preview(text),
+            glyph: .asset("DshThink"), tone: .reasoning, expanded: expanded, onToggle: onToggle)
     }
 }
 
@@ -4965,20 +4977,18 @@ private struct ConversationReasoningDetailRow: View {
             if needsViewport {
                 ScrollView(.vertical, showsIndicators: true) {
                     MarkdownContent(text, compact: true)
-                        .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(10)
                 }
                 .frame(height: 320)
-                .background(Color(uiColor: .secondarySystemFill), in: RoundedRectangle(cornerRadius: 10))
+                .background(Color(uiColor: .secondarySystemFill), in: RoundedRectangle(cornerRadius: 9))
             } else {
                 MarkdownContent(text, compact: true)
-                    .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .padding(.leading, 28)
-        .padding(.bottom, 5)
+        .padding(.leading, ConversationProcessAppearance.detailIndent)
+        .padding(.bottom, 6)
     }
 }
 
@@ -4988,26 +4998,8 @@ private struct ConversationToolBundleHeaderRow: View {
     let onToggle: () -> Void
 
     var body: some View {
-        Button(action: onToggle) {
-            HStack(spacing: 8) {
-                Image(systemName: "wrench.and.screwdriver")
-                    .foregroundStyle(DSHColor.orange)
-                    .frame(width: 18)
-                Text(bundleTitle)
-                    .appFont(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                Spacer(minLength: 8)
-                Image(systemName: "chevron.right")
-                    .appFont(.caption.weight(.semibold))
-                    .foregroundStyle(.tertiary)
-                    .rotationEffect(.degrees(expanded ? 90 : 0))
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .padding(.leading, 2)
-        .padding(.vertical, 2)
+        ConversationProcessRowHeader(title: bundleTitle, glyph: .system("wrench.and.screwdriver"),
+            tone: .tool, expanded: expanded, onToggle: onToggle)
     }
 
     private var bundleTitle: String {
@@ -5028,62 +5020,17 @@ private struct ConversationProcessToolHeaderRow: View {
     let onToggle: () -> Void
 
     var body: some View {
-        Group {
-            if isExpandable {
-                Button(action: onToggle) { label }
-                    .buttonStyle(.plain)
-            } else {
-                label
-            }
-        }
-        .padding(.leading, 16)
-        .padding(.vertical, 6)
-    }
-
-    private var label: some View {
-        let summary = tool.activitySummary
-        return HStack(spacing: 7) {
-            ConversationGlyphImage(
-                glyph: tool.result?.isError == true
-                    ? .system("exclamationmark.triangle")
-                    : conversationToolGlyph(tool.call?.title)
-            )
-                .foregroundStyle(tool.result?.isError == true ? .red : DSHColor.orange)
-                .frame(width: 17)
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 7) {
-                    Text(summary.labelMessage.localized)
-                        .appFont(.subheadline.weight(.medium))
-                        .foregroundStyle(.secondary)
-                    if let annotation = summary.annotationMessage?.localized {
-                        Text(annotation)
-                            .appFont(.caption.monospacedDigit())
-                            .foregroundStyle(.tertiary)
-                    }
-                    if tool.result?.isError == true {
-                        Text("失败").appFont(.caption2.weight(.semibold)).foregroundStyle(.red)
-                    } else if tool.result == nil {
-                        Text("等待结果").appFont(.caption2).foregroundStyle(.secondary)
-                    }
-                }
-                if !summary.detail.isEmpty {
-                    Text(summary.detail)
-                        .appFont(.caption.monospaced())
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                        .truncationMode(.middle)
-                        .multilineTextAlignment(.leading)
-                }
-            }
-            Spacer(minLength: 8)
-            if isExpandable {
-                Image(systemName: "chevron.right")
-                    .appFont(.caption.weight(.semibold))
-                    .foregroundStyle(.tertiary)
-                    .rotationEffect(.degrees(expanded ? 90 : 0))
-            }
-        }
-        .contentShape(Rectangle())
+        let activity = tool.activitySummary
+        let failed = tool.result?.isError == true
+        let status = failed ? String(localized: "失败") : tool.result == nil ? String(localized: "等待结果") : nil
+        let summary = [status, activity.annotationMessage?.localized, preview(activity.detail)]
+            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        ConversationProcessRowHeader(title: activity.labelMessage.localized,
+            summary: summary,
+            glyph: failed ? .system("exclamationmark.triangle") : conversationToolGlyph(tool.call?.title),
+            tone: failed ? .failure : .tool,
+            expanded: isExpandable ? expanded : nil,
+            onToggle: onToggle)
     }
 }
 
@@ -5091,22 +5038,22 @@ private struct ConversationProcessToolDetailRow: View {
     let tool: ConversationProcessTool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
+        VStack(alignment: .leading, spacing: 6) {
             if let call = tool.call, !call.text.isEmpty {
                 Text("调用参数")
-                    .appFont(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                    .appFont(.footnote.weight(.medium))
                 ToolArgumentsView(text: call.text)
             }
             if let result = tool.result, !result.text.isEmpty {
                 Text(result.isError ? String(localized: "错误") : String(localized: "结果"))
-                    .appFont(.caption.weight(.semibold))
-                    .foregroundStyle(result.isError ? .red : .secondary)
+                    .appFont(.footnote.weight(.medium))
+                    .foregroundStyle(result.isError ? ConversationProcessAppearance.Tone.failure.color : ConversationProcessAppearance.ink)
                 ToolOutputView(text: result.text)
             }
         }
-        .padding(.leading, 40)
-        .padding(.bottom, 5)
+        .padding(.leading, ConversationProcessAppearance.detailIndent)
+        .padding(.bottom, 6)
+        .foregroundStyle(ConversationProcessAppearance.ink)
     }
 }
 
@@ -5129,12 +5076,15 @@ private struct ConversationGlyphImage: View {
         switch glyph {
         case .system(let name):
             Image(systemName: name)
+                .resizable()
+                .scaledToFit()
+                .frame(width: ConversationProcessAppearance.iconSize, height: ConversationProcessAppearance.iconSize)
         case .asset(let name):
             Image(name)
                 .renderingMode(.template)
                 .resizable()
                 .scaledToFit()
-                .frame(width: 14, height: 14)
+                .frame(width: ConversationProcessAppearance.iconSize, height: ConversationProcessAppearance.iconSize)
         }
     }
 }
@@ -5666,7 +5616,7 @@ struct ConversationRow: View {
                 title: item.title,
                 text: item.text,
                 icon: .asset("DshContextInjection"),
-                tint: .green
+                tone: .context
             )
         case .assistant, .generatedImages:
             VStack(alignment: .leading, spacing: 7) {
@@ -5699,10 +5649,10 @@ struct ConversationRow: View {
             .padding(.vertical, 12)
         case .reasoning:
             ConversationFallbackEventRow(
-                title: "Think",
+                title: String(localized: "Think"),
                 text: item.text,
                 icon: .asset("DshThink"),
-                tint: DSHColor.purple
+                tone: .reasoning
             )
         case .tool, .toolResult:
             ConversationFallbackEventRow(
@@ -5713,7 +5663,7 @@ struct ConversationRow: View {
                     : item.kind == .tool
                         ? conversationToolGlyph(item.title)
                         : .system("wrench.and.screwdriver"),
-                tint: item.isError ? .red : DSHColor.orange,
+                tone: item.isError ? .failure : .tool,
                 rendersOutput: item.title == L10n.toolResultDoneTitle || item.title == L10n.toolResultFailedTitle
             )
         case .jsonTool:
@@ -5721,24 +5671,13 @@ struct ConversationRow: View {
                 title: item.title,
                 text: item.text,
                 icon: .system("curlybraces.square"),
-                tint: DSHColor.orange,
+                tone: .tool,
                 rendersJSON: true
             )
         case .status:
-            HStack(alignment: .firstTextBaseline, spacing: 9) {
-                Image(systemName: "terminal")
-                    .appFont(.system(size: 13, weight: .medium))
-                    .foregroundStyle(item.isError ? .red : .secondary)
-                Text(item.title)
-                    .foregroundStyle(item.isError ? .red : .primary)
-                Text("·")
-                    .foregroundStyle(.tertiary)
-                Text(item.text)
-                    .foregroundStyle(item.isError ? .red : .secondary)
-            }
-            .appFont(.subheadline)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.vertical, 6)
+            ConversationProcessRowHeader(title: item.title, summary: preview(item.text),
+                glyph: .system(item.isError ? "exclamationmark.triangle" : "terminal"),
+                tone: item.isError ? .failure : .neutral)
         case .system:
             ConversationSystemNotice(title: item.title, text: item.text, isError: item.isError)
         }
@@ -5858,47 +5797,29 @@ private struct ConversationFallbackEventRow: View {
     let title: String
     let text: String
     let icon: ConversationGlyph
-    let tint: Color
+    let tone: ConversationProcessAppearance.Tone
     var rendersJSON = false
     var rendersOutput = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                ConversationGlyphImage(glyph: icon)
-                    .foregroundStyle(tint)
-                    .frame(width: 18)
-                Text(title).foregroundStyle(tint).lineLimit(1)
-                if !preview.isEmpty {
-                    Text("·").foregroundStyle(.tertiary)
-                    Text(preview).foregroundStyle(.secondary).lineLimit(1)
-                }
-                Spacer(minLength: 8)
-            }
-            .appFont(.subheadline)
+            ConversationProcessRowHeader(title: title, summary: preview(text), glyph: icon, tone: tone)
 
             if !text.isEmpty {
-                HStack(alignment: .top, spacing: 10) {
-                    Rectangle().fill(.gray.opacity(0.24)).frame(width: 1)
+                Group {
                     if rendersOutput {
                         ToolOutputView(text: text)
                     } else if shouldRenderJSON {
                         MarkdownContent("```json\n\(text)\n```", compact: true)
                     } else {
-                        MarkdownContent(text, compact: true).foregroundStyle(.secondary)
+                        MarkdownContent(text, compact: true)
                     }
                 }
-                .padding(.leading, 5).padding(.top, 5).padding(.bottom, 3)
+                .padding(.leading, ConversationProcessAppearance.detailIndent)
+                .padding(.bottom, 6)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, 2)
-    }
-
-    private var preview: String {
-        text.replacingOccurrences(of: "\n", with: " ")
-            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private var shouldRenderJSON: Bool {
@@ -5921,18 +5842,13 @@ private struct ToolOutputView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Text("OUT")
-                .appFont(.caption2.monospaced())
-                .foregroundStyle(.secondary)
-
+        Group {
             if needsViewport {
                 ScrollView([.horizontal, .vertical], showsIndicators: true) {
                     LazyVStack(alignment: .leading, spacing: 2) {
                         ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
                             Text(line.isEmpty ? " " : line)
-                                .appFont(.caption.monospaced())
-                                .foregroundStyle(.primary)
+                                .appFont(.footnote.monospaced())
                                 .fixedSize(horizontal: true, vertical: false)
                         }
                     }
@@ -5943,8 +5859,7 @@ private struct ToolOutputView: View {
                 .frame(height: 280)
             } else {
                 Text(text)
-                    .appFont(.caption.monospaced())
-                    .foregroundStyle(.primary)
+                    .appFont(.footnote.monospaced())
                     .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .textSelection(.enabled)
@@ -5954,6 +5869,7 @@ private struct ToolOutputView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(uiColor: .secondarySystemFill), in: RoundedRectangle(cornerRadius: 10))
         .clipped()
+        .foregroundStyle(ConversationProcessAppearance.ink)
     }
 }
 
@@ -6058,7 +5974,8 @@ struct MarkdownContent: View {
                 }
                 return .systemAction
             })
-            .markdownTheme(.deepSeek(compact: compact, scale: CGFloat(AppFontScale.effective(fontScale, followsSystem: fontFollowsSystem)), textColor: textColor))
+            .markdownTheme(.deepSeek(compact: compact, scale: CGFloat(AppFontScale.effective(fontScale, followsSystem: fontFollowsSystem)),
+                textColor: textColor))
             .markdownCodeSyntaxHighlighter(DSHCodeSyntaxHighlighter(dark: colorScheme == .dark))
             // MarkdownUI 会自行应用 Dynamic Type。主题已合并系统与应用倍率，避免重复缩放。
             .dynamicTypeSize(.large)

@@ -21,6 +21,8 @@ final class GatewayClient: ObservableObject {
     var requestDecorator: ((String) -> String?)?
     var conversationTarget: ((String) -> MobileConversationTarget?)?
     private var sessionCatalogRefreshTask: Task<Void, Never>?
+    private var sessionArchiveRequests: [GatewayRequest] = []
+    private var sessionArchiveTimeout: Task<Void, Never>?
 
     /// status 同时用于通知外部新增/删除会话；首页也必须同步目录，不能依赖会话订阅。
     private func invalidateSessionCatalog() {
@@ -546,6 +548,7 @@ final class GatewayClient: ObservableObject {
         conversationClient?.disconnect()
         conversationClient = nil
         failSessionCreations()
+        clearSessionArchives()
         wantsConnection = reconnect
         reconnectTask?.cancel()
         reconnectTask = nil
@@ -784,7 +787,48 @@ final class GatewayClient: ObservableObject {
     }
 
     func archiveSession(sessionId: String) {
-        send(["type": "session-archive", "sessionId": sessionId])
+        archiveSessions(sessionIds: [sessionId])
+    }
+
+    func archiveSessions(sessionIds: [String]) {
+        guard state.isConnected else { return }
+        let pending = Set(sessionArchiveRequests.compactMap(\.targetSessionId))
+        sessionArchiveRequests.append(contentsOf: GatewayRequests.shared.archiveSessions(
+            sessionIds: sessionIds.filter { !pending.contains($0) }
+        ))
+        if sessionArchiveTimeout == nil { sendNextSessionArchive() }
+    }
+
+    // 每次响应都携带完整归档集合，收到当前项的响应后再发送下一项。
+    private func sendNextSessionArchive() {
+        guard state.isConnected, let request = sessionArchiveRequests.first else { return }
+        sessionArchiveTimeout = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(15)) }
+            catch { return }
+            guard let self else { return }
+            clearSessionArchives()
+            invalidateSessionCatalog()
+            onFrame?(GatewayFrame(kind: "error", sessionId: request.targetSessionId,
+                code: "request-timeout", message: String(localized: "会话归档超时，请重试。"),
+                requestType: request.requestType))
+        }
+        sendRequestPayload(request.payload)
+    }
+
+    private func advanceSessionArchives(_ frame: GatewayFrame) {
+        guard let request = sessionArchiveRequests.first, request.targetSessionId == frame.sessionId,
+              frame.kind == request.responseKind || (frame.kind == "error" && frame.requestType == request.requestType)
+        else { return }
+        sessionArchiveTimeout?.cancel()
+        sessionArchiveTimeout = nil
+        sessionArchiveRequests.removeFirst()
+        sendNextSessionArchive()
+    }
+
+    private func clearSessionArchives() {
+        sessionArchiveTimeout?.cancel()
+        sessionArchiveTimeout = nil
+        sessionArchiveRequests.removeAll()
     }
 
     func setSessionPinned(sessionId: String, pinned: Bool) {
@@ -1215,6 +1259,7 @@ final class GatewayClient: ObservableObject {
             break
         }
         if !acceptSessionCreationFrame(frame) { onFrame?(frame) }
+        advanceSessionArchives(frame)
     }
 
     private func handleFailure(_ error: Error, socket: URLSessionWebSocketTask? = nil) async {
@@ -1318,6 +1363,7 @@ final class GatewayClient: ObservableObject {
         conversationClient?.disconnect()
         conversationClient = nil
         failSessionCreations()
+        clearSessionArchives()
         connectionTimeoutTask?.cancel()
         connectionTimeoutTask = nil
         state = .failed(detail)

@@ -25,7 +25,7 @@ final class BotModeModel: ObservableObject {
         let scenario = ProcessInfo.processInfo.environment["DSH_BOT_DESIGN_STATE"] ?? "normal"
         let fixture = ["loading", "error"].contains(scenario) ? "empty" : scenario
         var json = Self.designFixtures[fixture] ?? Self.designFixtures["normal"]!
-        if scenario == "hidden-member" || scenario.hasPrefix("conversation"),
+        if scenario == "hidden-member" || scenario == "camera" || scenario.hasPrefix("conversation"),
            var object = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
            var cached = object["snapshot"] as? [String: Any],
            let chats = cached["chats"] as? [[String: Any]] {
@@ -33,6 +33,7 @@ final class BotModeModel: ObservableObject {
                 var chat = chat
                 if chat["id"] as? String == "researcher" { chat["hidden"] = true }
                 if chat["id"] as? String == "room" { chat["memberIds"] = ["chief", "researcher"] }
+                if scenario == "camera", let id = chat["id"] { chat["sessionId"] = id }
                 return chat
             }
             if scenario == "conversation", let team = cached["chats"] as? [[String: Any]] {
@@ -85,10 +86,11 @@ final class BotModeModel: ObservableObject {
            ]) {
             snapshot = core.acceptJson(json: String(decoding: data, as: UTF8.self)).snapshot
         }
-        if scenario.hasPrefix("conversation"),
+        if scenario.hasPrefix("conversation") || scenario == "camera",
            let request = activation.requests.first(where: { $0.payload.contains("bot-subscribe") }),
            let id = request.correlationId {
-            snapshot = core.acceptJson(json: "{\"kind\":\"bot-subscribed\",\"requestId\":\"\(id)\",\"hello\":{\"capabilities\":[\"bot-conversations\",\"bot-creation\"]}}").snapshot
+            let capabilities = scenario == "camera" ? #""bot-attachments""# : #""bot-conversations","bot-creation""#
+            snapshot = core.acceptJson(json: "{\"kind\":\"bot-subscribed\",\"requestId\":\"\(id)\",\"hello\":{\"capabilities\":[\(capabilities)]}}").snapshot
         }
         if scenario == "error" {
             for request in activation.requests {
@@ -995,6 +997,8 @@ private struct BotPrivateChatView: View {
     @State private var importingPhotos = false
     @State private var pickedImages: [GatewayOutgoingImage] = []
     @State private var showPhotos = false
+    @State private var cameraCapture: ComposerCameraCapture?
+    @State private var requestingCamera = false
     @State private var showFiles = false
     @State private var fileTarget: String?
     @State private var inputError: String?
@@ -1004,6 +1008,12 @@ private struct BotPrivateChatView: View {
     private let maxImages = 4
     private let maxImageBytes = 12 * 1024 * 1024
     private var imageRoom: Int { min(maxImages - pickedImages.count, 20 - pickedImages.count - model.uploads.drafts.count) }
+    private var cameraSessionID: String? {
+        let state = model.snapshot
+        guard state.selectedChatId == chatID, state.connected, state.writable,
+              state.attachmentsSupported, !state.attachmentSending else { return nil }
+        return model.selectedSessionID
+    }
     private var draft: String { mentionDraft.text }
     private var mentionTrigger: BotMentionTrigger? {
         guard focused, selection.length == 0, let cursor = Int32(exactly: selection.location), !model.snapshot.attachmentSending else { return nil }
@@ -1060,6 +1070,13 @@ private struct BotPrivateChatView: View {
                 BotMemberSheet(model: model, memberIDs: chat?.memberIds ?? [])
             }
             .modifier(BotFilePreviewPresentation(store: filePreviewStore, chatID: chatID))
+            .fullScreenCover(item: $cameraCapture) { capture in
+                ComposerCameraPicker { result in
+                    cameraCapture = nil
+                    finishCameraCapture(result, target: capture.sessionID)
+                }
+                .ignoresSafeArea()
+            }
             .alert("添加附件", isPresented: attachmentErrorPresented) {
                 Button("好", role: .cancel) {}
             } message: {
@@ -1073,7 +1090,7 @@ private struct BotPrivateChatView: View {
             set: { presented in
                 if !presented {
                     inputError = nil
-                    model.clearAttachmentError()
+                    if model.attachmentError != nil { model.clearAttachmentError() }
                 }
             }
         )
@@ -1371,7 +1388,7 @@ private struct BotPrivateChatView: View {
 
     private var composerInput: some View {
         ComposerAttachmentStack(shown: focused || hasDraft,
-            hasContent: !pickedImages.isEmpty || !model.uploads.drafts.isEmpty || model.uploads.preparing) {
+            hasContent: !pickedImages.isEmpty || !model.uploads.drafts.isEmpty || model.uploads.preparing || importingPhotos) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(pickedImages) { source in
@@ -1397,6 +1414,10 @@ private struct BotPrivateChatView: View {
         } content: {
             ComposerMorphLayout(expansion: focused ? 1 : 0, keepActionWhenCollapsed: hasDraft || colorScheme == .dark) {
                 Menu {
+                    Button { requestCameraCapture() } label: {
+                        Label { Text("相机") } icon: { Image("ComposerCamera") }
+                    }
+                    .disabled(cameraSessionID == nil || requestingCamera || importingPhotos || imageRoom <= 0)
                     Button { showPhotos = true } label: { Label("图片", systemImage: "photo") }
                         .disabled(importingPhotos || imageRoom <= 0)
                     Button {
@@ -1456,16 +1477,61 @@ private struct BotPrivateChatView: View {
                         let prepared = try await Task.detached { try GatewayImagePreprocessor.prepare(data: data) }.value
                         preparedImages.append(GatewayOutgoingImage(mediaType: prepared.mediaType, data: prepared.data))
                     }
-                    guard target == model.selectedSessionID, !Task.isCancelled, preparedImages.count <= imageRoom else { return }
-                    guard (pickedImages + preparedImages).reduce(0, { $0 + $1.data.count }) <= maxImageBytes else {
-                        inputError = String(localized: "图片总大小超出限制")
-                        return
-                    }
-                    pickedImages += preparedImages
-                    if !preparedImages.isEmpty { focused = true }
+                    guard target == model.selectedSessionID, !Task.isCancelled else { return }
+                    appendPreparedImages(preparedImages)
                 } catch { inputError = error.localizedDescription }
             }
         }
+    }
+
+    private func requestCameraCapture() {
+        guard let target = cameraSessionID, !requestingCamera, !importingPhotos, imageRoom > 0 else { return }
+        requestingCamera = true
+        Task { @MainActor in
+            defer { requestingCamera = false }
+            do {
+                try await ComposerCameraPicker.authorize()
+                guard cameraSessionID == target, !importingPhotos, imageRoom > 0 else { return }
+                focused = false
+                cameraCapture = ComposerCameraCapture(sessionID: target)
+            } catch {
+                if cameraSessionID == target { inputError = error.localizedDescription }
+            }
+        }
+    }
+
+    private func finishCameraCapture(_ result: Result<UIImage?, Error>, target: String?) {
+        guard let target, cameraSessionID == target else { return }
+        switch result {
+        case .success(nil):
+            break
+        case .success(let image?):
+            guard !importingPhotos, imageRoom > 0 else { return }
+            importingPhotos = true
+            Task { @MainActor in
+                defer { importingPhotos = false }
+                do {
+                    let prepared = try await ComposerCameraPicker.prepare(image)
+                    guard cameraSessionID == target, !Task.isCancelled else { return }
+                    appendPreparedImages([prepared])
+                } catch {
+                    if cameraSessionID == target { inputError = error.localizedDescription }
+                }
+            }
+        case .failure(let error):
+            inputError = error.localizedDescription
+        }
+    }
+
+    private func appendPreparedImages(_ images: [GatewayOutgoingImage]) {
+        guard !images.isEmpty, images.count <= imageRoom else { return }
+        let combined = pickedImages + images
+        guard combined.reduce(0, { $0 + $1.data.count }) <= maxImageBytes else {
+            inputError = String(localized: "图片总大小超出限制")
+            return
+        }
+        pickedImages = combined
+        focused = true
     }
 
     private func quoteMessage(_ text: String) {

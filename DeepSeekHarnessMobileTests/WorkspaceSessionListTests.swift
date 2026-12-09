@@ -5,6 +5,25 @@ import Darwin
 @testable import DeepSeekHarnessMobile
 
 final class WorkspaceSessionListTests: XCTestCase {
+    func testAllSessionsActivityOrderIgnoresWorkspaceAndPinRanks() {
+        var running = session("running", time: 1)
+        running.isRunning = true
+        let rows = [session("pinned", time: 3), running, session("new", time: 10)]
+            + (0..<15).map { session("older-\($0)", time: 2) }
+        var input = WorkspaceSessionListInput(sessions: rows,
+            workspaces: [workspace("w1", ["pinned", "new"]), workspace("w2", ["running"])],
+            selection: WorkspaceSessionScope.all, pins: ["pinned"], sortsAllByActivity: true)
+        let flat = input.project()
+        XCTAssertEqual(flat.entries.count, rows.count)
+        XCTAssertEqual(Array(sessionIDs(flat).prefix(4)), ["running", "new", "pinned", "older-0"])
+        XCTAssertTrue(flat.entries.contains(.session(rows[0], snippet: nil, isPinned: true)))
+        input.query = "older"
+        XCTAssertEqual(sessionIDs(input.project()).count, 15)
+        input.query = ""
+        input.sortsAllByActivity = false
+        XCTAssertEqual(Array(sessionIDs(input.project()).prefix(3)), ["pinned", "new", "older-0"])
+    }
+
     func testHostPinOrderAppliesWithinEachWorkspace() {
         let rows = (0..<13).map { session("s\($0)", time: Double(13 - $0)) } + [session("other", time: 20)]
         var input = WorkspaceSessionListInput(sessions: rows,

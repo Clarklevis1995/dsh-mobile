@@ -283,6 +283,8 @@ internal fun SettingsScreen(
                             SettingsDivider()
                             FontSizeSettingsRow(onOpenFontSize)
                             SettingsDivider()
+                            ConversationProcessExpansionSettingsRow()
+                            SettingsDivider()
                             UiEffectsSettingsRow()
                         }
                         BackgroundConnectionSettings()
@@ -1006,6 +1008,27 @@ private fun BackgroundKeepAliveSettingsRow(checked: Boolean, onCheckedChange: (B
     ) {
         Text(appText("后台常驻"), modifier = Modifier.weight(1f), style = SettingsTypography.item)
         DshSwitch(checked = checked, onCheckedChange = null)
+    }
+}
+
+@Composable
+internal fun ConversationProcessExpansionSettingsRow() {
+    val appearance = LocalAppearanceSettings.current
+    Row(
+        Modifier.fillMaxWidth()
+            .testTag("conversation-process-expansion")
+            .toggleable(
+                value = appearance.expandsProcessByDefault,
+                role = Role.Switch,
+                onValueChange = appearance::selectProcessExpansion
+            )
+            .heightIn(min = 54.dp)
+            .padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(appText("默认展开思考和工具调用"), modifier = Modifier.weight(1f), style = SettingsTypography.item)
+        DshSwitch(checked = appearance.expandsProcessByDefault, onCheckedChange = null)
     }
 }
 

@@ -63,6 +63,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
@@ -81,15 +82,19 @@ import com.clarklevis.dsh.android.R
 import com.clarklevis.dsh.android.localization.appText
 import com.clarklevis.dsh.shared.facade.WorkspaceHtmlPreviewSupport
 import com.clarklevis.dsh.shared.facade.WorkspaceHtmlScrollChrome
+import com.clarklevis.dsh.shared.facade.WorkspaceXmindPreviewSupport
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import java.io.DataInputStream
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.util.UUID
 import kotlin.math.abs
 
 @Composable
-internal fun rememberWorkspaceHtmlPreview(file: File): WorkspaceHtmlPreviewSession {
-    val session = remember(file) { WorkspaceHtmlPreviewSession(file) }
+internal fun rememberWorkspaceHtmlPreview(file: File, rendersXmind: Boolean = false): WorkspaceHtmlPreviewSession {
+    val xmindDark = rendersXmind && MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val session = remember(file, rendersXmind, xmindDark) { WorkspaceHtmlPreviewSession(file, rendersXmind, xmindDark) }
     DisposableEffect(session) { onDispose { session.close() } }
     return session
 }
@@ -287,7 +292,11 @@ private class WorkspaceHtmlWebContainer(context: Context) : FrameLayout(context)
     }
 }
 
-internal class WorkspaceHtmlPreviewSession(private val file: File) {
+internal class WorkspaceHtmlPreviewSession(
+    private val file: File,
+    private val rendersXmind: Boolean = false,
+    private val xmindDark: Boolean = false
+) {
     // 每次预览使用独立站点，页面的 DOM 存储不会被其他附件读取。
     private val origin = "https://${UUID.randomUUID()}.workspace-preview.invalid"
     private val document = Uri.parse("$origin/document")
@@ -357,8 +366,8 @@ internal class WorkspaceHtmlPreviewSession(private val file: File) {
             settings.setSupportMultipleWindows(true)
             settings.useWideViewPort = true
             settings.loadWithOverviewMode = true
-            settings.setSupportZoom(true)
-            settings.builtInZoomControls = true
+            settings.setSupportZoom(!rendersXmind)
+            settings.builtInZoomControls = !rendersXmind
             settings.displayZoomControls = false
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
@@ -370,7 +379,7 @@ internal class WorkspaceHtmlPreviewSession(private val file: File) {
                             return WebResourceResponse("text/html", null, 200, "OK", mapOf(
                                 "Content-Security-Policy" to WorkspaceHtmlPreviewSupport.contentSecurityPolicy,
                                 "Cache-Control" to "no-store"
-                            ), file.inputStream())
+                            ), if (rendersXmind) xmindDocument(view.context) else file.inputStream())
                         } catch (_: IOException) {
                             return WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", emptyMap(), null)
                         }
@@ -396,6 +405,27 @@ internal class WorkspaceHtmlPreviewSession(private val file: File) {
             }
             loadUrl(document.toString())
         }
+
+    private fun xmindDocument(context: Context): InputStream {
+        val size = file.length()
+        if (size !in 1..WorkspaceXmindPreviewSupport.maximumArchiveBytes.toLong()) {
+            throw IOException("Invalid XMind archive size")
+        }
+        val archive = ByteArray(size.toInt())
+        DataInputStream(file.inputStream()).use { it.readFully(archive) }
+        fun resource(name: String): String = context.assets
+            .open("${WorkspaceXmindPreviewSupport.resourceDirectory}/$name")
+            .bufferedReader().use { it.readText() }
+        return WorkspaceXmindPreviewSupport.document(
+            template = resource("viewer.html"),
+            runtime = resource("runtime.js"),
+            viewer = resource("viewer.js"),
+            archiveBase64 = android.util.Base64.encodeToString(archive, android.util.Base64.NO_WRAP),
+            errorMessage = appText("无法在应用内预览"),
+            sheetLabel = appText("画布"),
+            isDark = xmindDark
+        ).byteInputStream()
+    }
 
     private fun isDocument(request: WebResourceRequest): Boolean =
         request.method == "GET" && request.url.buildUpon().fragment(null).build() == document

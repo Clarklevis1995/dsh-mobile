@@ -3121,11 +3121,10 @@ final class ConversationProcessProjectionTests: XCTestCase {
             items: [command, context, reasoning, call, result]
         )
 
-        let collapsed = ConversationProcessNode.make(from: group, expandedNodeIDs: [])
+        let collapsed = ConversationProcessNode.make(from: group, expansionOverrides: [:])
         XCTAssertEqual(collapsed.map(\.id), ["process-command"])
 
-        let groupExpanded: Set<String> = ["process-command"]
-        let firstLevel = ConversationProcessNode.make(from: group, expandedNodeIDs: groupExpanded)
+        let firstLevel = ConversationProcessNode.make(from: group, expansionOverrides: ["process-command": true])
         XCTAssertEqual(firstLevel.map(\.id), [
             "process-command",
             "process-command/command-detail",
@@ -3138,12 +3137,13 @@ final class ConversationProcessProjectionTests: XCTestCase {
 
         let fullyExpanded = ConversationProcessNode.make(
             from: group,
-            expandedNodeIDs: groupExpanded.union([
-                "process-command/context/context",
-                "process-command/reasoning",
-                "process-command/tools",
-                "process-command/tools/call"
-            ])
+            expansionOverrides: [
+                "process-command": true,
+                "process-command/context/context": true,
+                "process-command/reasoning": true,
+                "process-command/tools": true,
+                "process-command/tools/call": true
+            ]
         )
         XCTAssertEqual(fullyExpanded.map(\.id), [
             "process-command",
@@ -3156,6 +3156,14 @@ final class ConversationProcessProjectionTests: XCTestCase {
             "process-command/tools/call",
             "process-command/tools/call/detail"
         ])
+        let defaults = ConversationProcessNode.make(from: group, expansionOverrides: [:], expandsProcessByDefault: true)
+        XCTAssertEqual(defaults.map(\.id), fullyExpanded.map(\.id).filter { $0 != "process-command/context/context/detail" })
+        let toolClosed = ConversationProcessNode.make(from: group,
+            expansionOverrides: ["process-command/tools/call": false], expandsProcessByDefault: true)
+        XCTAssertFalse(toolClosed.map(\.id).contains("process-command/tools/call/detail"))
+        let groupClosed = ConversationProcessNode.make(from: group,
+            expansionOverrides: ["process-command": false], expandsProcessByDefault: true)
+        XCTAssertEqual(groupClosed.map(\.id), collapsed.map(\.id))
     }
 
     func testEmptyEventDetailsNeverCreateBlankDescendantRows() {
@@ -3196,14 +3204,14 @@ final class ConversationProcessProjectionTests: XCTestCase {
             id: "process-command",
             items: [command, context, call, result]
         )
-        let expanded: Set<String> = [
-            "process-command",
-            "process-command/context/empty-context",
-            "process-command/tools",
-            "process-command/tools/empty-call"
+        let expanded: [String: Bool] = [
+            "process-command": true,
+            "process-command/context/empty-context": true,
+            "process-command/tools": true,
+            "process-command/tools/empty-call": true
         ]
 
-        let nodes = ConversationProcessNode.make(from: group, expandedNodeIDs: expanded)
+        let nodes = ConversationProcessNode.make(from: group, expansionOverrides: expanded)
 
         XCTAssertEqual(nodes.map(\.id), [
             "process-command",
@@ -3215,6 +3223,31 @@ final class ConversationProcessProjectionTests: XCTestCase {
 }
 
 final class GatewayProtocolTests: XCTestCase {
+    @MainActor
+    func testArchiveQueueWaitsForEachResponseAndContinuesAfterRejection() throws {
+        let gateway = GatewayClient()
+        defer { gateway.disconnect() }
+        var requests: [String] = []
+        gateway.installConnectedTransportForTesting { payload in
+            guard let object = try? JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: String],
+                  object["type"] == "session-archive", let id = object["sessionId"] else { return }
+            requests.append(id)
+        }
+        func deliver(_ json: String) throws {
+            let data = Data(json.utf8)
+            gateway.deliverApplicationFrame(try GatewayWireDecoder.decode(data), data: data)
+        }
+        gateway.archiveSessions(sessionIds: ["a", "b", "b", "c"])
+        try deliver(#"{"kind":"session-archives","archivedSessionIds":["a"]}"#)
+        XCTAssertEqual(requests, ["a"])
+        try deliver(#"{"kind":"session-archived","sessionId":"a","archivedSessionIds":["a"]}"#)
+        XCTAssertEqual(requests, ["a", "b"])
+        try deliver(#"{"kind":"error","requestType":"session-archive","sessionId":"b","code":"session/not-found"}"#)
+        XCTAssertEqual(requests, ["a", "b", "c"])
+        try deliver(#"{"kind":"session-archived","sessionId":"c","archivedSessionIds":["a","c"]}"#)
+        XCTAssertEqual(requests, ["a", "b", "c"])
+    }
+
     @MainActor
     func testGlobalSessionStatusRefreshesHomeListWithoutOpeningConversation() async throws {
         let old = SessionSummary(id: "old", title: "Old", lastActivity: Date(), isRunning: true, hasUnread: false)

@@ -1084,7 +1084,7 @@ private fun BotLiveWorkElapsed(startedAt: Long, color: Color) {
                     holder.loadBotImage(ref?.sessionId ?: session, ref?.attachmentId, if (ref == null) path else null, message.botId, preview)
                 }
                 DshMarkdownImageContext(holder.botImageNamespace + ":" + session + ":" + message.botId,
-                    references = refs.mapValues { (_, ref) -> com.clarklevis.dsh.shared.protocol.GatewayImageAttachment(ref.attachmentId, ref.mediaType, 0, ref.width.coerceAtLeast(1), ref.height.coerceAtLeast(1), ref.name) },
+                    references = refs.mapValues { (_, ref) -> com.clarklevis.dsh.shared.protocol.GatewayImageAttachment(ref.attachmentId, ref.mediaType, 0, ref.width, ref.height, ref.name) },
                     cached = { null }, load = { load(it, true) }, loadOriginal = { load(it, false) }, onPreview = onPreviewImage)
             }
             CompositionLocalProvider(LocalDshMarkdownImages provides imageContext, LocalMessageQuote provides replyAction) {
@@ -1134,13 +1134,25 @@ private fun BotLiveWorkElapsed(startedAt: Long, color: Color) {
                     }
                 } else if (parts.isEmpty() || message.images.isNotEmpty()) {
                     BotBubbleSurface(Modifier.testTag("bot.bubble.${message.id}"), user, night, bubbleRGB, shape) {
-                        if (parts.isEmpty() && (message.text.isNotEmpty() || message.images.isEmpty())) {
-                            if (user) Text(body, color = MaterialTheme.colorScheme.onSurface, fontSize = 17.sp, lineHeight = 24.sp)
-                            else DshLazyMarkdownText(body, knownFiles = knownFiles, onOpenFile = onOpenFile,
-                                textSizeSp = 17f, wrapContent = true)
+                        val caption: @Composable () -> Unit = {
+                            if (parts.isEmpty() && (message.text.isNotEmpty() || message.images.isEmpty())) {
+                                if (user) Text(body, color = MaterialTheme.colorScheme.onSurface, fontSize = 17.sp, lineHeight = 24.sp)
+                                else DshLazyMarkdownText(body, knownFiles = knownFiles, onOpenFile = onOpenFile,
+                                    textSizeSp = 17f, wrapContent = true)
+                            }
                         }
-                        message.images.forEach { ref ->
-                            DshMarkdownImage(DshMarkdownImageMarker("/__bot_image__/" + ref.attachmentId, ref.name))
+                        val photos: @Composable () -> Unit = {
+                            val photoWidth = (width - botBubbleHorizontalPadding * 2).coerceAtLeast(0.dp).takeIf { user }
+                            message.images.forEach { ref ->
+                                DshMarkdownImage(DshMarkdownImageMarker("/__bot_image__/" + ref.attachmentId, ref.name),
+                                    sentPhotoMaxWidth = photoWidth)
+                            }
+                        }
+                        if (user && message.images.isNotEmpty()) {
+                            BotSentPhotoContent(caption, photos)
+                        } else {
+                            caption()
+                            photos()
                         }
                     }
                 }
@@ -1150,6 +1162,27 @@ private fun BotLiveWorkElapsed(startedAt: Long, color: Color) {
                     BotReplyFooterContent(footer, message.id, colors, onReply)
                 }
             }
+        }
+    }
+}
+
+private val botBubbleHorizontalPadding = 14.dp
+
+@Composable
+private fun BotSentPhotoContent(caption: @Composable () -> Unit, photos: @Composable () -> Unit) {
+    Layout(content = {
+        caption()
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { photos() }
+    }) { measurables, constraints ->
+        val images = measurables.last().measure(constraints)
+        // 以最宽的照片排版说明文字，极窄照片为有文字的气泡保留基本阅读宽度。
+        val captionWidth = maxOf(images.width, 120.dp.roundToPx()).coerceAtMost(constraints.maxWidth)
+        val text = measurables.dropLast(1).firstOrNull()
+            ?.measure(constraints.copy(minWidth = 0, maxWidth = captionWidth, minHeight = 0))
+        val imageTop = text?.let { it.height + 8.dp.roundToPx() } ?: 0
+        layout(maxOf(images.width, text?.width ?: 0), constraints.constrainHeight(imageTop + images.height)) {
+            text?.placeRelative(0, 0)
+            images.placeRelative(0, imageTop)
         }
     }
 }
@@ -1164,7 +1197,7 @@ private fun BotBubbleSurface(
         night -> Modifier.background(botNightUserBubble, shape)
         else -> Modifier.userMessageBubbleBackground(shape, isDark = false)
     }
-    Column(modifier.clip(shape).then(surface).padding(horizontal = 14.dp, vertical = 12.dp),
+    Column(modifier.clip(shape).then(surface).padding(horizontal = botBubbleHorizontalPadding, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
 }
 
@@ -1751,31 +1784,52 @@ private fun BotComposer(holder: AndroidSharedStateHolder, chatId: String, quoteR
         images.size < AndroidImagePreprocessor.MAXIMUM_IMAGE_COUNT && images.size + uploads.drafts.size < 20
     val filesEnabled = canAttach && uploads.supported && uploads.sessionId == session && !uploads.preparing &&
         !preparingImages && uploads.drafts.size + images.size < 20
-    val pickImages = rememberLauncherForActivityResult(
-        ActivityResultContracts.PickMultipleVisualMedia(AndroidImagePreprocessor.MAXIMUM_IMAGE_COUNT)
-    ) { uris ->
-        if (uris.isNotEmpty() && imagesEnabled) {
-            val remaining = minOf(AndroidImagePreprocessor.MAXIMUM_IMAGE_COUNT - images.size, 20 - images.size - uploads.drafts.size)
-            if (uris.size > remaining) holder.botAttachmentError = appText("一次最多添加 20 个附件，请等待已有附件准备完成")
-            else scope.launch {
-                preparingImages = true
+    fun imageTarget(): ComposerCameraTarget? {
+        val latest = holder.botSnapshot
+        if (latest.selectedChatId != chatId || !latest.connected || !latest.writable ||
+            !latest.attachmentsSupported || latest.attachmentSending || "images" !in holder.gatewayState.capabilities) return null
+        val sessionId = latest.chats.firstOrNull { it.id == chatId }?.sessionId ?: return null
+        return ComposerCameraTarget(holder.gatewayLocalId, sessionId, chatId)
+    }
+    fun importImages(uris: List<Uri>, target: ComposerCameraTarget?) = when {
+        uris.isEmpty() || target == null || target != imageTarget() || !imagesEnabled || preparingImages -> null
+        uris.size > minOf(AndroidImagePreprocessor.MAXIMUM_IMAGE_COUNT - images.size, 20 - images.size - uploads.drafts.size) -> {
+            holder.botAttachmentError = appText("一次最多添加 20 个附件，请等待已有附件准备完成")
+            null
+        }
+        else -> {
+            preparingImages = true
+            scope.launch {
                 try {
                     val processor = AndroidImagePreprocessor(context.contentResolver)
-                    val prepared = images + uris.map { processor.prepare(it) }
-                    if (prepared.sumOf { it.byteCount } <= AndroidImagePreprocessor.MAXIMUM_TOTAL_BYTES) {
-                        images = prepared
-                        holder.botAttachmentError = null
-                    } else holder.botAttachmentError = appText("图片总大小超出限制")
+                    val imported = uris.map { processor.prepare(it) }
+                    if (target != imageTarget()) return@launch
+                    val prepared = images + imported
+                    when {
+                        prepared.size + uploads.drafts.size > 20 ->
+                            holder.botAttachmentError = appText("一次最多添加 20 个附件，请等待已有附件准备完成")
+                        prepared.sumOf { it.byteCount } > AndroidImagePreprocessor.MAXIMUM_TOTAL_BYTES ->
+                            holder.botAttachmentError = appText("图片总大小超出限制")
+                        else -> {
+                            images = prepared
+                            holder.botAttachmentError = null
+                        }
+                    }
                 } catch (error: CancellationException) {
                     throw error
                 } catch (_: Exception) {
-                    holder.botAttachmentError = appText("无法处理图片")
+                    if (target == imageTarget()) holder.botAttachmentError = appText("无法处理图片")
                 } finally {
                     preparingImages = false
                 }
             }
         }
     }
+    val pickImages = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickMultipleVisualMedia(AndroidImagePreprocessor.MAXIMUM_IMAGE_COUNT)
+    ) { uris -> importImages(uris, imageTarget()) }
+    val takePhoto = rememberComposerCamera(currentTarget = { imageTarget() },
+        onPhoto = { uri, target -> importImages(listOf(uri), target) })
     val pickFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (filesEnabled && uris.isNotEmpty()) {
             if (uris.size + uploads.drafts.size + images.size > 20) {
@@ -1843,7 +1897,12 @@ private fun BotComposer(holder: AndroidSharedStateHolder, chatId: String, quoteR
                             leading = {
                                 ConversationAttachmentMenu(imagesEnabled, filesEnabled,
                                     { pickImages.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                                    { pickFiles.launch(arrayOf("*/*")) })
+                                    { pickFiles.launch(arrayOf("*/*")) },
+                                    onTakePhoto = {
+                                        focus.clearFocus()
+                                        keyboard?.hide()
+                                        takePhoto()
+                                    })
                             },
                             editor = {
                                 BasicTextField(

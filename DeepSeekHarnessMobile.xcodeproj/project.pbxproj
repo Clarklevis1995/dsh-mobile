@@ -47,6 +47,7 @@
 		991D4FD90B81F84A0B8B79AD /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 12863E736F832D8F502B94A0 /* Theme.swift */; };
 		A0D5A1000000000000000001 /* GenuiBlockView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0D5A1000000000000000002 /* GenuiBlockView.swift */; };
 		A0D5A1000000000000000003 /* genui in Resources */ = {isa = PBXBuildFile; fileRef = A0D5A1000000000000000004 /* genui */; };
+		A0D5A1000000000000000011 /* workspace-xmind in Resources */ = {isa = PBXBuildFile; fileRef = A0D5A1000000000000000012 /* workspace-xmind */; };
 		A0C0FFEE0000000000000001 /* ConversationViewport.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0C0FFEE0000000000000002 /* ConversationViewport.swift */; };
 		A0C0FFEE0000000000000003 /* ConversationTimeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0C0FFEE0000000000000004 /* ConversationTimeline.swift */; };
 		A0C1234567890ABCDE0000001 /* WorkspaceChangesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0C1234567890ABCDE0000002 /* WorkspaceChangesView.swift */; };
@@ -231,6 +232,7 @@
 		954FCEA4A6E71F3D1A22BB53 /* GatewayModels.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = GatewayModels.swift; sourceTree = "<group>"; };
 		A0D5A1000000000000000002 /* GenuiBlockView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = GenuiBlockView.swift; sourceTree = "<group>"; };
 		A0D5A1000000000000000004 /* genui */ = {isa = PBXFileReference; lastKnownFileType = folder; path = shared/src/commonMain/resources/genui; sourceTree = SOURCE_ROOT; };
+		A0D5A1000000000000000012 /* workspace-xmind */ = {isa = PBXFileReference; lastKnownFileType = folder; path = shared/src/commonMain/resources/workspace-xmind; sourceTree = SOURCE_ROOT; };
 		A0C0FFEE0000000000000002 /* ConversationViewport.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ConversationViewport.swift; sourceTree = "<group>"; };
 		A0C0FFEE0000000000000004 /* ConversationTimeline.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ConversationTimeline.swift; sourceTree = "<group>"; };
 		A0C1234567890ABCDE0000002 /* WorkspaceChangesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceChangesView.swift; sourceTree = "<group>"; };
@@ -487,6 +489,7 @@
 				C0FFC63B1CD5F1F40418350B /* Views */,
 				7CECE0900CF815A6EB3A938D /* Resources */,
 				A0D5A1000000000000000004 /* genui */,
+				A0D5A1000000000000000012 /* workspace-xmind */,
 				F1A000000000000000000020 /* LiveActivity */,
 			);
 			path = DeepSeekHarnessMobile;
@@ -835,6 +838,7 @@
 				AB0170000000000000000001 /* ../../AppRelease/release-info.json in Resources */,
 				AB0170000000000000000002 /* ../../AppRelease/release-notes.md in Resources */,
 				A0D5A1000000000000000003 /* genui in Resources */,
+				A0D5A1000000000000000011 /* workspace-xmind in Resources */,
 				A1A0C0000000000000000001 /* LaunchScreen.storyboard in Resources */,
 				6FED6D958ABD07A258CC53F0 /* Assets.xcassets in Resources */,
 				CA11E000000000000000000B /* Localizable.xcstrings in Resources */,

@@ -20,7 +20,9 @@ struct WorkspaceView: View {
     @StateObject private var sessionList = WorkspaceSessionListModel()
     @State private var renamingSession: SessionSummary?
     @State private var renamedTitle = ""
-    @State private var archivingSession: SessionSummary?
+    @AppStorage("workspaceSortsAllSessionsByActivity") private var sortsAllSessionsByActivity = false
+    @State private var selectedSessionIDs: Set<String>?
+    @State private var archiveConfirmationIDs: Set<String> = []
     @State private var connectionIsReady = false
     @State private var showsDirectoryBrowser = false
     @State private var showsQRScanner = false
@@ -167,6 +169,7 @@ struct WorkspaceView: View {
             }
         }
         .onAppear {
+            sessionList.sortAllByActivity(sortsAllSessionsByActivity)
             sessionList.bind(to: store)
             store.refreshRemoteState()
         }
@@ -177,6 +180,17 @@ struct WorkspaceView: View {
             drawerDragStart = nil
         }
         .onReceive(store.gateway.$state) { connectionIsReady = $0.isConnected }
+        .onChangeCompat(of: store.selectedWorkspaceId) { _, _ in
+            selectedSessionIDs = nil
+            archiveConfirmationIDs = []
+        }
+        .onChangeCompat(of: store.archivedSessionIds) { _, ids in
+            selectedSessionIDs?.subtract(ids)
+            archiveConfirmationIDs.subtract(ids)
+        }
+        .onChangeCompat(of: sortsAllSessionsByActivity) { _, value in
+            sessionList.sortAllByActivity(value)
+        }
         .alert("重命名会话", isPresented: Binding(
             get: { renamingSession != nil },
             set: { if !$0 { renamingSession = nil } }
@@ -189,14 +203,18 @@ struct WorkspaceView: View {
             }
             .disabled(renamedTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
-        .alert("删除会话？", isPresented: Binding(
-            get: { archivingSession != nil },
-            set: { if !$0 { archivingSession = nil } }
+        .alert(archiveConfirmationIDs.count > 1
+            ? String(localized: "删除这 \(archiveConfirmationIDs.count) 个会话？") : String(localized: "删除会话？"),
+            isPresented: Binding(
+            get: { !archiveConfirmationIDs.isEmpty },
+            set: { if !$0 { archiveConfirmationIDs = [] } }
         )) {
-            Button("取消", role: .cancel) { archivingSession = nil }
+            Button("取消", role: .cancel) { archiveConfirmationIDs = [] }
             Button("删除", role: .destructive) {
-                if let session = archivingSession { store.archiveSession(session.id) }
-                archivingSession = nil
+                if store.archiveSessions(archiveConfirmationIDs.sorted()) {
+                    selectedSessionIDs = nil
+                }
+                archiveConfirmationIDs = []
             }
         } message: {
             Text("会话将被归档并从列表隐藏，历史记录会保留。")
@@ -317,7 +335,7 @@ struct WorkspaceView: View {
     private var recentSessions: some View {
         VStack(alignment: .leading, spacing: 18) {
             sessionsHeader.id("workspace-sessions-header")
-            sessionSearch.id("workspace-session-search")
+            sessionListControls
             if sessionList.isLoading {
                 ProgressView().tint(.white).frame(maxWidth: .infinity)
             } else if sessionList.snapshot.entries.isEmpty {
@@ -651,10 +669,18 @@ struct WorkspaceView: View {
 
     private var sessionsHeader: some View {
         HStack {
-            Text(store.isAllWorkspacesSelected ? String(localized: "全部会话") : String(localized: "最近会话"))
-                .appFont(.headline)
-            Spacer()
-            GatewayConnectionStatusText(gateway: store.gateway)
+            if let selectedSessionIDs {
+                Text("已选 \(selectedSessionIDs.count) 个会话")
+                    .appFont(.headline)
+                Spacer()
+                Button("取消") { self.selectedSessionIDs = nil }
+                    .accessibilityIdentifier("workspace-cancel-session-selection")
+            } else {
+                Text(store.isAllWorkspacesSelected ? String(localized: "全部会话") : String(localized: "最近会话"))
+                    .appFont(.headline)
+                Spacer()
+                GatewayConnectionStatusText(gateway: store.gateway)
+            }
         }
     }
 
@@ -688,6 +714,42 @@ struct WorkspaceView: View {
         .padding(.horizontal, 12).frame(minHeight: 42)
         .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 13))
         .overlay(RoundedRectangle(cornerRadius: 13).stroke(.white.opacity(0.1)))
+    }
+
+    private var sessionListControls: some View {
+        HStack(spacing: 8) {
+            sessionSearch.id("workspace-session-search")
+            if let selectedSessionIDs {
+                sessionListIcon("trash", label: String(localized: "删除所选会话"),
+                    identifier: "workspace-archive-selection", tint: .red,
+                    enabled: connectionIsReady && !selectedSessionIDs.isEmpty) {
+                    archiveConfirmationIDs = selectedSessionIDs
+                }
+            } else if store.isAllWorkspacesSelected {
+                sessionListIcon(sortsAllSessionsByActivity ? "rectangle.grid.1x2" : "line.3.horizontal.decrease",
+                    label: sortsAllSessionsByActivity ? String(localized: "按工作区分组") : String(localized: "按最近活动排序"),
+                    identifier: "workspace-session-sort") {
+                    sessionSearchIsFocused = false
+                    sortsAllSessionsByActivity.toggle()
+                }
+            }
+        }
+    }
+
+    private func sessionListIcon(_ symbol: String, label: String, identifier: String,
+                                 tint: Color = .white, enabled: Bool = true, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 19, weight: .medium))
+                .frame(width: 44, height: 44)
+                .foregroundStyle(tint.opacity(enabled ? 1 : 0.35))
+                .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 13))
+                .overlay(RoundedRectangle(cornerRadius: 13).stroke(.white.opacity(0.1)))
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .accessibilityLabel(label)
+        .accessibilityIdentifier(identifier)
     }
 
     private var emptySessions: some View {
@@ -756,7 +818,27 @@ struct WorkspaceView: View {
         }
     }
 
+    @ViewBuilder
     private func sessionRow(_ session: SessionSummary, snippet: String?, isPinned: Bool) -> some View {
+        let identifier = "workspace-session-\(session.id)"
+        if let selectedSessionIDs {
+            let selected = selectedSessionIDs.contains(session.id)
+            Button {
+                if selected { self.selectedSessionIDs?.remove(session.id) }
+                else { self.selectedSessionIDs?.insert(session.id) }
+            } label: {
+                WorkspaceSessionRow(session: session, snippet: snippet, isPinned: isPinned, isSelected: selected)
+                    .equatable()
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .accessibilityIdentifier(identifier)
+        } else {
+            sessionContextRow(session, snippet: snippet, isPinned: isPinned, identifier: identifier)
+        }
+    }
+
+    private func sessionContextRow(_ session: SessionSummary, snippet: String?, isPinned: Bool, identifier: String) -> some View {
         let open = {
             sessionSearchIsFocused = false
             onOpenSession(session)
@@ -774,13 +856,16 @@ struct WorkspaceView: View {
                 renamedTitle = session.title
                 renamingSession = session
             },
+            WorkspaceSessionMenuAction(title: String(localized: "多选会话"), icon: "checkmark.circle") {
+                sessionSearchIsFocused = false
+                selectedSessionIDs = [session.id]
+            },
             WorkspaceSessionMenuAction(title: String(localized: "删除（归档）"), icon: "archivebox",
                                        enabled: connectionIsReady, destructive: true) {
-                archivingSession = session
+                archiveConfirmationIDs = [session.id]
             }
         ]
         let row = WorkspaceSessionRow(session: session, snippet: snippet, isPinned: isPinned).equatable()
-        let identifier = "workspace-session-\(session.id)"
         return Group {
             if UIDevice.current.userInterfaceIdiom == .pad {
                 let detail = snippet ?? String(session.id.prefix(16))
@@ -965,13 +1050,22 @@ private struct WorkspaceSessionRow: View, Equatable {
     let session: SessionSummary
     let snippet: String?
     let isPinned: Bool
+    var isSelected: Bool? = nil
 
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 11) {
-                Circle()
-                    .fill(session.isRunning ? DSHColor.success : (session.hasUnread ? DSHColor.ocean : .white.opacity(0.35)))
-                    .frame(width: 7, height: 7)
+                if let isSelected {
+                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 22))
+                        .foregroundStyle(isSelected ? .white : .white.opacity(0.62))
+                        .frame(width: 24, height: 24)
+                        .accessibilityHidden(true)
+                } else {
+                    Circle()
+                        .fill(session.isRunning ? DSHColor.success : (session.hasUnread ? DSHColor.ocean : .white.opacity(0.35)))
+                        .frame(width: 7, height: 7)
+                }
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 5) {
                         if isPinned {

@@ -33,10 +33,12 @@ internal fun SessionContextMenu(
     pressOffset: IntOffset?,
     isPinned: Boolean,
     canPin: Boolean,
+    canArchive: Boolean,
     onDismissRequest: () -> Unit,
     onCopyId: () -> Unit,
     onTogglePin: () -> Unit,
     onRename: () -> Unit,
+    onSelect: () -> Unit,
     onArchive: () -> Unit
 ) {
     val shadow = with(LocalDensity.current) { 16.dp.roundToPx() }
@@ -63,7 +65,9 @@ internal fun SessionContextMenu(
                 enabled = canPin
             )
             SessionMenuAction(appText("重命名"), R.drawable.ic_session_rename, ink, onRename)
-            SessionMenuAction(appText("删除（归档）"), R.drawable.ic_session_archive, Color(0xFFFF3B30), onArchive)
+            SessionMenuAction(appText("多选会话"), R.drawable.ic_check_circle, ink, onSelect)
+            SessionMenuAction(appText("删除（归档）"), R.drawable.ic_session_archive,
+                Color(0xFFFF3B30), onArchive, enabled = canArchive)
         }
     }
 }

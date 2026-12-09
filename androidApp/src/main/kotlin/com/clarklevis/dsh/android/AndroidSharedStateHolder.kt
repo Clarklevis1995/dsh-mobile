@@ -1989,12 +1989,19 @@ class AndroidSharedStateHolder(
         }
     }
 
-    fun archiveSession(sessionId: String) {
-        val appGraph = graph ?: return
-        if (gatewayState.connection != GatewayConnectionState.CONNECTED) return
-        appGraph.gatewayScope.launch {
-            appGraph.gatewayRuntime.sendRequest(GatewayRequests.archiveSession(sessionId))
+    fun archiveSessions(sessionIds: List<String>): Boolean {
+        val appGraph = graph
+        if (appGraph == null || gatewayState.connection != GatewayConnectionState.CONNECTED) {
+            showPlatformError(appText("请先连接 DeepSeek Harness"))
+            return false
         }
+        val requests = GatewayRequests.archiveSessions(sessionIds.filterNot(snapshot.archivedSessionIds::contains))
+        appGraph.gatewayScope.launch {
+            for (request in requests) {
+                if (!appGraph.gatewayRuntime.sendRequest(request)) break
+            }
+        }
+        return true
     }
 
     fun renameSession(sessionId: String, title: String) {

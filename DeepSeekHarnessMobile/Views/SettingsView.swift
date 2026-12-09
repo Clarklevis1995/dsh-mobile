@@ -70,6 +70,7 @@ struct SettingsView: View {
     @State private var showsReleaseNotes = false
     @AppStorage(AppFontScale.key) private var fontScale = 1.0
     @AppStorage(AppFontScale.followsSystemKey) private var fontFollowsSystem = false
+    @AppStorage(ConversationProcessExpansion.shared.preferenceKey) private var expandsProcessByDefault = false
     private let releaseInfo = BundledAppReleaseInfo.load()
 
     private var appVersion: String {
@@ -333,6 +334,9 @@ struct SettingsView: View {
                     }
                 }
                 .accessibilityIdentifier("font-size-settings-row")
+                Toggle("默认展开思考和工具调用", isOn: $expandsProcessByDefault)
+                    .tint(DSHColor.ocean)
+                    .accessibilityIdentifier("conversation-process-expansion")
             } header: {
                 Text("外观")
                     .appFont(SettingsTypography.description)

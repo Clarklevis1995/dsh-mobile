@@ -90,6 +90,7 @@ import com.clarklevis.dsh.android.R
 import com.clarklevis.dsh.android.localization.appText
 import com.clarklevis.dsh.shared.facade.FileIconCatalog
 import com.clarklevis.dsh.shared.facade.WorkspaceHtmlPreviewSupport
+import com.clarklevis.dsh.shared.facade.WorkspaceXmindPreviewSupport
 import kotlin.math.min
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -141,8 +142,10 @@ internal fun WorkspaceFilePreviewHost(stateHolder: AndroidSharedStateHolder, bot
     val file = stateHolder.completedWorkspaceFile?.takeIf {
         it.purpose == "preview" && it.sessionId == request.sessionId
     }
-    val html = file?.takeIf { WorkspaceHtmlPreviewSupport.isSupported(it.name, it.mediaType) }?.let {
-        rememberWorkspaceHtmlPreview(it.file)
+    val rendersXmind = file?.let { WorkspaceXmindPreviewSupport.isSupported(it.name) } == true
+    val rendersHtml = !rendersXmind && file?.let { WorkspaceHtmlPreviewSupport.isSupported(it.name, it.mediaType) } == true
+    val html = file?.takeIf { rendersHtml || rendersXmind }?.let {
+        rememberWorkspaceHtmlPreview(it.file, rendersXmind = rendersXmind)
     }
     var showsHtmlSource by remember(file?.file) { mutableStateOf(false) }
     var htmlFullScreen by remember(file?.file) { mutableStateOf(false) }
@@ -151,7 +154,7 @@ internal fun WorkspaceFilePreviewHost(stateHolder: AndroidSharedStateHolder, bot
         fileName = file?.name ?: request.name,
         onDismiss = stateHolder::cancelWorkspaceFileDownload,
         onExpandHtml = if (html != null && !showsHtmlSource) ({ htmlFullScreen = true }) else null,
-        onToggleHtmlSource = if (html != null) ({ showsHtmlSource = !showsHtmlSource }) else null,
+        onToggleHtmlSource = if (rendersHtml) ({ showsHtmlSource = !showsHtmlSource }) else null,
         showsHtmlSource = showsHtmlSource,
         enableEdgeDismiss = html != null && !htmlFullScreen,
         onSave = file?.let { ready ->
