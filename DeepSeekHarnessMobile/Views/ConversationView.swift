@@ -1654,7 +1654,11 @@ struct ConversationView: View {
     }
 
     private var composerExpanded: Bool {
-        composerIsFocused || voiceState.voiceMode || voiceState.inputBlocked || voiceState.pendingTranscript != nil
+        composerIsFocused || voiceState.inputBlocked || voiceState.pendingTranscript != nil
+    }
+
+    private var keepsComposerActionWhenCollapsed: Bool {
+        voiceState.voiceMode || showsSessionStopButton || composerHasContent
     }
 
     private var composerLayoutAnimation: Animation {
@@ -1712,7 +1716,7 @@ struct ConversationView: View {
             } content: {
                 VStack(alignment: .leading, spacing: 12) {
                     ComposerMorphLayout(expansion: composerExpanded ? 1 : 0,
-                                        keepActionWhenCollapsed: showsSessionStopButton || composerHasContent) {
+                                        keepActionWhenCollapsed: keepsComposerActionWhenCollapsed) {
                         attachmentMenu
                         VoiceComposerTextInput(
                             text: composerTextBinding,
@@ -1736,7 +1740,7 @@ struct ConversationView: View {
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         ZStack {
-                            if composerExpanded || showsSessionStopButton || composerHasContent { composerAction.transition(.opacity) }
+                            if composerExpanded || keepsComposerActionWhenCollapsed { composerAction.transition(.opacity) }
                         }
                         .frame(width: 42, height: 42)
                     }

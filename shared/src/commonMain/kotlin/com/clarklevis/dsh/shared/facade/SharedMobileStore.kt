@@ -335,7 +335,7 @@ class SharedMobileStore(
                         sessionListState,
                         SessionListAction.MessageSent(
                             sessionId = sessionId,
-                            agentPreset = agentPresetDefault,
+                            agentPreset = frame.agentPreset,
                             insertedAtEpochSeconds = frame.time
                                 ?.let(::normalizeEpochSeconds)
                                 ?: nowEpochSeconds()
