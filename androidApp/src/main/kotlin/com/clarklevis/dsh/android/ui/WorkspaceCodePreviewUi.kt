@@ -76,7 +76,8 @@ internal fun WorkspaceCodePreviewSheet(
 internal fun WorkspaceCodePreviewContent(
     file: AndroidWorkspaceLocalFile,
     onOpenExternal: () -> Unit,
-    contentPadding: PaddingValues
+    contentPadding: PaddingValues,
+    panelSource: Boolean? = null
 ) {
     var loadState by remember(file.file) {
         mutableStateOf<CodePreviewLoadState>(CodePreviewLoadState.Loading)
@@ -130,7 +131,7 @@ internal fun WorkspaceCodePreviewContent(
                 val images = LocalDshMarkdownImages.current
                 val relativeImages = remember(images, file.remotePath) { images?.relativeTo(file.remotePath) }
                 androidx.compose.runtime.CompositionLocalProvider(LocalDshMarkdownImages provides relativeImages) {
-                    CodePreviewDocument(state.document)
+                    CodePreviewDocument(state.document, panelSource)
                 }
             }
         }
@@ -138,12 +139,13 @@ internal fun WorkspaceCodePreviewContent(
 }
 
 @Composable
-private fun CodePreviewDocument(document: WorkspaceCodeDocument) {
+private fun CodePreviewDocument(document: WorkspaceCodeDocument, panelSource: Boolean?) {
     val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val verticalScroll = rememberScrollState()
     val horizontalScroll = rememberScrollState()
     val previewScroll = rememberScrollState()
-    var previewsMarkdown by remember(document) { mutableStateOf(document.isMarkdown) }
+    var localPreview by remember(document) { mutableStateOf(document.isMarkdown) }
+    val previewsMarkdown = document.isMarkdown && (panelSource?.not() ?: localPreview)
     val markdownPreloader = rememberDshMarkdownPreloader()
     var markdownReady by remember(document, markdownPreloader) { mutableStateOf(false) }
     LaunchedEffect(previewsMarkdown, document, markdownPreloader) {
@@ -152,16 +154,17 @@ private fun CodePreviewDocument(document: WorkspaceCodeDocument) {
             markdownReady = true
         }
     }
-    val highlighted = remember(document, dark) { highlightedCode(document, dark) }
+    val panel = panelSource != null
+    val highlighted = remember(document, dark, panel) { highlightedCode(document, dark, panel) }
     val lineNumbers = remember(document.lineCount) {
         (1..document.lineCount).joinToString("\n")
     }
-    val codeBackground = if (dark) Color(0xFF0D1117) else Color(0xFFFAFBFC)
-    val gutterBackground = if (dark) Color(0xFF161B22) else Color(0xFFF0F2F5)
+    val codeBackground = if (panel) MaterialTheme.colorScheme.surface else if (dark) Color(0xFF0D1117) else Color(0xFFFAFBFC)
+    val gutterBackground = if (panel) codeBackground else if (dark) Color(0xFF161B22) else Color(0xFFF0F2F5)
     val secondary = if (dark) Color(0xFF7D8590) else Color(0xFF8C959F)
 
     Column(Modifier.fillMaxSize().background(codeBackground).testTag("workspace-code-document")) {
-        Row(
+        if (panelSource == null) Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(38.dp)
@@ -178,17 +181,18 @@ private fun CodePreviewDocument(document: WorkspaceCodeDocument) {
             Spacer(Modifier.weight(1f))
             Text(appText("%1\$s 行 · UTF-8", document.lineCount), color = secondary, fontSize = 12.sp)
         }
-        if (document.isMarkdown) {
+        if (panelSource == null && document.isMarkdown) {
             Box(Modifier.fillMaxWidth().background(gutterBackground).padding(horizontal = 14.dp)
                 .padding(bottom = 10.dp), contentAlignment = Alignment.Center) {
-                MarkdownPreviewModePicker(previewsMarkdown, dark) { previewsMarkdown = it }
+                MarkdownPreviewModePicker(previewsMarkdown, dark) { localPreview = it }
             }
         }
         if (previewsMarkdown) {
             if (markdownReady) {
                 Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)
-                    .verticalScroll(previewScroll).testTag("workspace-markdown-preview").padding(18.dp)) {
-                    DshMarkdownText(document.text)
+                    .verticalScroll(previewScroll).testTag("workspace-markdown-preview")
+                    .padding(horizontal = if (panel) 20.dp else 18.dp, vertical = if (panel) 30.dp else 18.dp)) {
+                    DshMarkdownText(document.text, workspacePanel = panel)
                 }
             } else {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
@@ -204,13 +208,13 @@ private fun CodePreviewDocument(document: WorkspaceCodeDocument) {
                 Text(
                     text = lineNumbers,
                     modifier = Modifier
-                        .widthIn(min = 52.dp)
+                        .widthIn(min = if (panel) 36.dp else 52.dp)
                         .background(gutterBackground)
-                        .padding(start = 8.dp, end = 12.dp, top = 14.dp, bottom = 24.dp),
-                    color = secondary,
+                        .padding(start = 8.dp, end = if (panel) 0.dp else 12.dp, top = if (panel) 30.dp else 14.dp, bottom = 24.dp),
+                    color = if (panel && !dark) Color(0xFF939AA7) else secondary,
                     fontFamily = FontFamily.Monospace,
-                    fontSize = 13.sp,
-                    lineHeight = 20.sp,
+                    fontSize = if (panel) 12.sp else 13.sp,
+                    lineHeight = if (panel) 26.sp else 20.sp,
                     textAlign = TextAlign.End
                 )
                 Text(
@@ -219,10 +223,10 @@ private fun CodePreviewDocument(document: WorkspaceCodeDocument) {
                         .weight(1f)
                         .horizontalScroll(horizontalScroll)
                         .testTag("workspace-code-horizontal")
-                        .padding(start = 14.dp, end = 28.dp, top = 14.dp, bottom = 24.dp),
+                        .padding(start = if (panel) 16.dp else 14.dp, end = if (panel) 16.dp else 28.dp, top = if (panel) 30.dp else 14.dp, bottom = 24.dp),
                     fontFamily = FontFamily.Monospace,
-                    fontSize = 13.sp,
-                    lineHeight = 20.sp,
+                    fontSize = if (panel) 12.sp else 13.sp,
+                    lineHeight = if (panel) 26.sp else 20.sp,
                     softWrap = false
                 )
             }
@@ -259,19 +263,22 @@ private fun MarkdownPreviewModePicker(previewsMarkdown: Boolean, dark: Boolean, 
     }
 }
 
-private fun highlightedCode(document: WorkspaceCodeDocument, dark: Boolean): AnnotatedString =
+private fun highlightedCode(document: WorkspaceCodeDocument, dark: Boolean, panel: Boolean): AnnotatedString =
     buildAnnotatedString {
         append(document.text)
         if (document.text.isNotEmpty()) {
             addStyle(
-                SpanStyle(color = if (dark) Color(0xFFE6EDF3) else Color(0xFF1F2328)),
+                SpanStyle(color = if (dark) Color(0xFFE6EDF3) else if (panel) Color(0xFF273950) else Color(0xFF1F2328)),
                 0,
                 document.text.length
             )
         }
         document.tokens.forEach { token ->
             if (token.start >= 0 && token.endExclusive <= document.text.length) {
-                addStyle(SpanStyle(color = codeTokenColor(token.kind, dark)), token.start, token.endExclusive)
+                val color = if (panel && !dark && token.kind == WorkspaceCodeTokenKind.KEYWORD) {
+                    Color(0xFF9340A2)
+                } else codeTokenColor(token.kind, dark)
+                addStyle(SpanStyle(color = color), token.start, token.endExclusive)
             }
         }
     }

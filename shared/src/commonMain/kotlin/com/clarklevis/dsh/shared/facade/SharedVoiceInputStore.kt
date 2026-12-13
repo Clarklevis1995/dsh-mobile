@@ -81,6 +81,8 @@ data class SharedVoiceInputTransition(
     val requests: List<GatewayRequest> = emptyList(),
     val effects: List<VoiceHardwareEffect> = emptyList(),
     val draftUpdate: String? = null,
+    /** 仅正常松手后的最终转写携带目标会话。调用方通过原有输入栏提交流程发送。 */
+    val submitContext: String? = null,
 )
 
 /** 平台主线程串行发送 UI/硬件 Intent；一个状态源接收携带录音 ID 的 I/O effect 回调。 */
@@ -90,6 +92,7 @@ class SharedVoiceInputStore {
     private var contextId: String? = null
     private var draft = ""
     private var originalDraft = ""
+    private var submitOnTranscript = false
     private var originalRevision = 0L
     private var draftRevision = 0L
     private val nonce = Random.nextLong().toULong().toString(16)
@@ -99,6 +102,7 @@ class SharedVoiceInputStore {
     private var followId: String? = null
     private var preparationId: String? = null
     private var providerId: String? = null
+    private var catalogSignInRequired = false
     private var language: String? = null
     private var recordedProvider: String? = null
     private var recordedLanguage: String? = null
@@ -175,6 +179,7 @@ class SharedVoiceInputStore {
 
     /** 输入方式由共享层持有；退出语音态只取消持有中的录音，后台转写仍可回填草稿。 */
     fun setVoiceMode(enabled: Boolean): SharedVoiceInputTransition {
+        if (!enabled) submitOnTranscript = false
         if (state.voiceMode == enabled) return result()
         val cancelled = if (!enabled && (state.inputBlocked || state.touchPending)) cancel() else result()
         state = state.copy(voiceMode = enabled, keyboardVisible = if (enabled) false else state.keyboardVisible)
@@ -200,6 +205,7 @@ class SharedVoiceInputStore {
         if (!connected || !supported) {
             val cancelled = suspendCapture()
             catalogId = null
+            catalogSignInRequired = false
             followId = null
             state =
                 state.copy(
@@ -229,6 +235,7 @@ class SharedVoiceInputStore {
     ) {
         stopWhenCaptureStarts = false
         captureReady = false
+        submitOnTranscript = false
         recordingId = id()
         phaseStartedAt = nowMilliseconds
         originalDraft = draft
@@ -284,6 +291,7 @@ class SharedVoiceInputStore {
                 !state.connected -> UiMessage("voice.unavailable.notConnected")
                 !state.supported -> UiMessage("voice.unavailable.unsupported")
                 !state.ready && state.preparing -> UiMessage("voice.unavailable.preparing")
+                !state.ready && catalogSignInRequired -> UiMessage("voice.signInRequired")
                 !state.ready -> UiMessage("voice.unavailable.notReady")
                 else -> null
             }
@@ -391,6 +399,7 @@ class SharedVoiceInputStore {
     fun release(nowMilliseconds: Long): SharedVoiceInputTransition {
         if (state.phase !in setOf("authorizing", "starting", "recording")) return result()
         val finished = finishHold(nowMilliseconds)
+        submitOnTranscript = state.phase == "stopping" && state.voiceMode && originalDraft.isBlank()
         return finished.copy(effects = listOf(VoiceHardwareEffect("hapticRelease")) + finished.effects)
     }
 
@@ -504,6 +513,7 @@ class SharedVoiceInputStore {
         if (requestId == null || requestId !in listOf(catalogId, followId)) return result()
         catalogId = null
         val catalog = VoiceCatalogState.parse(frame)
+        catalogSignInRequired = catalog.error?.key == "voice.signInRequired"
         providerId = catalog.providerId
         language = catalog.language
         maxAudioBytes = catalog.maxAudioBytes ?: maxAudioBytes
@@ -540,6 +550,8 @@ class SharedVoiceInputStore {
         recordingId = null // 终态帧已结束远程任务，无需再向主机发送取消。
         if (text.isEmpty()) return noSpeech()
         val update = if (originalRevision == draftRevision) appendToDraft(originalDraft, text) else null
+        val target = contextId?.takeIf { submitOnTranscript && update != null && !state.keyboardVisible }
+        submitOnTranscript = false
         state =
             state.copy(
                 phase = "idle",
@@ -549,9 +561,14 @@ class SharedVoiceInputStore {
                 cancelArmed = false,
                 pendingTranscript = text.takeIf { update == null },
             )
-        if (update != null) draftChanged(update)
-        // 转写只更新草稿；焦点和键盘由用户点击原生输入框决定。
-        return result(effects = listOf(VoiceHardwareEffect("stopTicker"), VoiceHardwareEffect("releaseCapture")), draftUpdate = update)
+        // 自动发送时由输入栏同步实际草稿，避免已发送的文字被拼进下一次录音。
+        if (update != null && target == null) draftChanged(update)
+        return SharedVoiceInputTransition(
+            snapshot = state,
+            effects = listOf(VoiceHardwareEffect("stopTicker"), VoiceHardwareEffect("releaseCapture")),
+            draftUpdate = update,
+            submitContext = target,
+        )
     }
 
     private fun acceptError(
@@ -605,6 +622,7 @@ class SharedVoiceInputStore {
     ): SharedVoiceInputTransition = acceptError(requestId, message)
 
     fun cancel(): SharedVoiceInputTransition {
+        submitOnTranscript = false
         val token = recordingId
         val requests =
             if (token != null && state.phase == "transcribing" &&

@@ -17,6 +17,15 @@ import kotlin.test.assertTrue
 
 class SharedSessionListStoreTest {
     @Test
+    fun workspaceDirectorySurvivesOfflineRestore() {
+        val store = makeStore()
+        store.receiveRemoteSessions("""[{"sessionId":"review","updatedAt":3,"running":false,"blank":false,"cwd":"/repo/Whaleness"}]""")
+        val restored = makeStore()
+        restored.restore(assertNotNull(store.snapshot().snapshotJson))
+        assertEquals("/repo/Whaleness", decode(restored.snapshot().snapshotJson).sessions.single().cwd)
+    }
+
+    @Test
     fun subagentIdentitySurvivesBothFacadesEventsAndOfflineRestore() {
         val items = """[
             {"sessionId":"lead","updatedAt":3,"running":false,"blank":false},

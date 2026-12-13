@@ -1364,6 +1364,7 @@ struct SessionSummary: Codable, Hashable, Sendable, Identifiable {
     var hasConversation: Bool? = nil
     var parentSessionId: String? = nil
     var origin: String? = nil
+    var cwd: String? = nil
     var isSubagent: Bool { origin == "subagent" }
     var isVisibleInHistory: Bool { hasConversation != false && !isSubagent }
 }

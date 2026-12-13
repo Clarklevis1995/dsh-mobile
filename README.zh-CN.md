@@ -41,7 +41,7 @@ Whaleness 是独立开发的 DeepSeek Harness 第三方原生移动客户端。�
 
 - **iOS**：[加入 TestFlight 公测](https://testflight.apple.com/join/1Euwby6r)，支持 iPhone 与 iPad，要求 iOS / iPadOS 16.1 或更高版本。
 - **Android**：[从 GitHub Releases 下载 APK](https://github.com/Clarklevis1995/dsh-mobile/releases)，要求 Android 7.0（API 24）或更高版本。应用内检查更新优先使用加速下载源，并校验安装包。
-- **桌面端**：需要运行 DeepSeek Harness，并安装、启用 **`dsh-plugin-mobile-gateway` 0.11.2 或更高版本**。最低版本以 [`AppRelease/release-info.json`](AppRelease/release-info.json) 为准。
+- **桌面端**：需要运行 DeepSeek Harness，并安装、启用 **`dsh-plugin-mobile-gateway` 0.13.0 或更高版本**。最低版本以 [`AppRelease/release-info.json`](AppRelease/release-info.json) 为准。
 - **语音输入**：另需在桌面端的“插件”模块启用官方“语音输入”插件，完成模型下载和初始化，并授予移动端麦克风权限。
 
 ## 公测用户群
@@ -80,7 +80,7 @@ Whaleness 是独立开发的 DeepSeek Harness 第三方原生移动客户端。�
 ### 对话与 Agent 执行
 
 - **原生实时对话**：处理 WebSocket 增量事件，展示 Markdown、代码、思考过程、工具调用、工具结果与图片附件。
-- **语音与文字输入**：切换到独立的“按住说话”区域，松手转写为可编辑草稿，上滑取消；语音转写通过主机上的语音输入能力完成。
+- **语音与文字输入**：切换到独立的“按住说话”区域，松手后自动发送主机识别出的文字，上滑可取消。
 - **历史、队列与命令**：分页加载历史记录时合并实时尾部并去重；查看和编辑排队消息，通过斜杠命令调用主机提供的能力。iOS 加载更早记录时保留当前阅读位置。
 - **完整 Agent 轨迹**：查看 User、Assistant、Tool 等事件，以及调用参数、结果、Schema、Token 和耗时信息。
 - **交互式 Agent 流程**：支持 Human Question 与工具审批请求，可提交、取消、拒绝或单次允许。
@@ -184,7 +184,7 @@ Whaleness 是独立开发的 DeepSeek Harness 第三方原生移动客户端。�
     <td width="33.33%" align="center"><img src="Docs/images/screenshots/2026-10/font-size.png" alt="应用字体大小预览与滑块设置" width="100%"></td>
   </tr>
   <tr>
-    <td align="center"><strong>按住说话</strong><br>松手转写，上滑取消</td>
+    <td align="center"><strong>按住说话</strong><br>松手发送，上滑取消</td>
     <td align="center"><strong>PDF 预览</strong><br>从对话直接查看文件</td>
     <td align="center"><strong>字体大小</strong><br>跟随系统或手动调整</td>
   </tr>
@@ -356,7 +356,7 @@ Android 和 iOS 均在平台侧负责安全存储、图片处理、临时文件�
 ### 通用
 
 - Java 17
-- 已启用 `dsh-plugin-mobile-gateway` 0.11.2+ 的 DeepSeek Harness
+- 已启用 `dsh-plugin-mobile-gateway` 0.13.0+ 的 DeepSeek Harness
 - 能够访问 Mobile Gateway 的模拟器或真机
 
 ### Android
@@ -417,7 +417,7 @@ adb reverse tcp:3080 tcp:3080
 
 ## 连接与配对
 
-1. 在 DeepSeek Harness 中安装或升级 `dsh-plugin-mobile-gateway`（最低 0.11.2），完整退出并重新启动 `dsh web`：
+1. 在 DeepSeek Harness 中安装或升级 `dsh-plugin-mobile-gateway`（最低 0.13.0），完整退出并重新启动 `dsh web`：
 
    ```bash
    dsh plugin --profile web add dsh-plugin-mobile-gateway@latest

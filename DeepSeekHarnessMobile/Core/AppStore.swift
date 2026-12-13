@@ -535,7 +535,11 @@ final class AppStore: ObservableObject {
     @Published private(set) var pluginPendingName: String?
     @Published private(set) var pluginNotice: String?
     private var pluginCatalogRequestID: String?
-    private var pluginToggleRequestID: String?
+    private var pluginToggle: SharedPluginToggle?
+    private var pluginToggleRequestID: String? { pluginToggle?.requestId }
+    private var gatewayDisabledNotice: String {
+        String(localized: "移动网关已在电脑端停用，本次开关未执行。请在电脑端检查 DS Bot 插件授权并重新启用移动网关。")
+    }
     private var pluginPageVisited = false
     private var scheduledTaskMutationRequestID: String?
     private var scheduledTaskMutationKind: String?
@@ -2081,7 +2085,15 @@ final class AppStore: ObservableObject {
         guard gateway.state.isConnected, pluginCatalog?.managementAvailable == true,
               pluginToggleRequestID == nil, pluginUpdateRequestID == nil else { return }
         let requestID = UUID().uuidString
-        pluginToggleRequestID = requestID
+        // Older gateways can still be connected after the host deselects them.
+        if pluginCatalog?.bundles.contains(where: {
+            $0.name == "dsh-plugin-mobile-gateway" && $0.raw["enabled"]?.boolValue == false
+        }) == true {
+            pluginNotice = gatewayDisabledNotice
+            refreshPlugins()
+            return
+        }
+        pluginToggle = SharedPluginToggle(requestId: requestID, name: name, entryId: entryID, enabled: enabled)
         pluginPendingName = name
         pluginNotice = nil
         let payload: [String: Any] = entryID.map {
@@ -2092,7 +2104,7 @@ final class AppStore: ObservableObject {
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(15))
             guard let self, self.pluginToggleRequestID == requestID else { return }
-            self.pluginToggleRequestID = nil
+            self.pluginToggle?.interrupt()
             self.pluginPendingName = nil
             self.pluginNotice = String(localized: "操作结果待确认，请刷新插件目录")
             self.refreshPlugins()
@@ -2135,6 +2147,7 @@ final class AppStore: ObservableObject {
     func updatePlugin(_ name: String, version: String) {
         guard supportsPluginUpdates, gateway.state.isConnected, pluginPendingName == nil else { return }
         let id = UUID().uuidString
+        pluginToggle = nil
         pluginUpdateRequestID = id
         pluginPendingName = name
         pluginUpdateStep = "checking"
@@ -2155,6 +2168,22 @@ final class AppStore: ObservableObject {
     }
 
     func clearPluginNotice() { pluginNotice = nil }
+
+    private func confirmInterruptedToggle(in catalog: MobilePluginCatalog) {
+        guard catalog.managementAvailable, let toggle = pluginToggle, toggle.requestId == nil else { return }
+        let actual: Bool?
+        if toggle.isEntry {
+            actual = catalog.plugins.first { toggle.matchesRow(id: $0.id, entry: true) }?.raw["enabled"]?.boolValue
+        } else {
+            actual = catalog.bundles.first { toggle.matchesRow(id: $0.name, entry: false) }?.raw["enabled"]?.boolValue
+        }
+        guard let actual else {
+            pluginNotice = String(localized: "操作结果待确认，请刷新插件目录")
+            return
+        }
+        pluginNotice = toggle.confirmed(actual: actual) ? nil : String(localized: "插件操作未生效")
+        pluginToggle = nil
+    }
 
     private func acceptPluginFrame(_ frame: GatewayFrame) {
         switch frame.kind {
@@ -2186,14 +2215,20 @@ final class AppStore: ObservableObject {
                 refreshPlugins()
             }
             if frame.kind == "error" { pluginNotice = frame.message }
-        case "plugin-catalog" where frame.requestId == pluginCatalogRequestID:
-            pluginCatalog = MobilePluginCatalog(
+        case "plugin-catalog" where frame.requestId != nil && frame.requestId == pluginCatalogRequestID:
+            let catalog = MobilePluginCatalog(
                 managementAvailable: frame.managementAvailable == true,
                 settingsWritable: frame.settingsWritable == true,
                 bundles: (frame.bundles ?? []).map(MobilePluginBundle.init),
                 plugins: (frame.plugins ?? []).map(MobilePluginEntry.init),
                 officialItems: (frame.officialItems ?? []).map(MobileOfficialPlugin.init)
             )
+            pluginCatalog = catalog
+            if pluginNotice == gatewayDisabledNotice,
+               catalog.bundles.contains(where: { $0.name == "dsh-plugin-mobile-gateway" && $0.enabled }) {
+                pluginNotice = nil
+            }
+            confirmInterruptedToggle(in: catalog)
             pluginsLoading = false
             pluginsError = frame.managementAvailable == true ? nil : String(localized: "当前 Host 不支持插件管理")
         case "plugins-changed":
@@ -2201,7 +2236,7 @@ final class AppStore: ObservableObject {
             // for the same Host change while that response is still pending.
             if pluginPageVisited && pluginToggleRequestID == nil { refreshPlugins() }
         case "plugin-bundle-set-enabled", "plugin-entry-set-enabled":
-            guard frame.requestId == pluginToggleRequestID else { return }
+            guard pluginToggle?.accepts(responseId: frame.requestId) == true else { return }
             let application = frame.result?["application"]?.stringValue
             switch application {
             case "applied": pluginNotice = nil
@@ -2209,16 +2244,17 @@ final class AppStore: ObservableObject {
             case "overridden": pluginNotice = String(localized: "插件状态被其他配置覆盖，请检查 Host 配置")
             default: pluginNotice = frame.result?["error"]?.stringValue ?? String(localized: "插件操作未生效")
             }
-            pluginToggleRequestID = nil
+            pluginToggle = nil
             pluginPendingName = nil
             refreshPlugins()
         case "error" where frame.requestType == "plugin-catalog" && frame.requestId == pluginCatalogRequestID:
             pluginsLoading = false
             pluginsError = frame.message ?? String(localized: "插件目录加载失败")
-        case "error" where ["plugin-bundle-set-enabled", "plugin-entry-set-enabled"].contains(frame.requestType ?? "") && frame.requestId == pluginToggleRequestID:
-            pluginToggleRequestID = nil
+        case "error" where ["plugin-bundle-set-enabled", "plugin-entry-set-enabled"].contains(frame.requestType ?? "") && pluginToggle?.accepts(responseId: frame.requestId) == true:
+            pluginToggle = nil
             pluginPendingName = nil
-            pluginNotice = frame.message ?? String(localized: "插件操作失败")
+            pluginNotice = frame.code == "plugin-management/gateway-disabled"
+                ? gatewayDisabledNotice : (frame.message ?? String(localized: "插件操作失败"))
             refreshPlugins()
         default: break
         }
@@ -2603,6 +2639,9 @@ final class AppStore: ObservableObject {
         }
     }
     func resumeWorkspace() {
+        if let request = workspaceFilePreviewRequest, request.botChatID == nil {
+            cancelWorkspaceFileDownload()
+        }
         gateway.cancelSubscriptionRecovery()
         if let id = selectedSessionId { historyPresentationAdmission.cancel(sessionID: id, outcome: .detached) }
         preparedConversationActivationKey = nil
@@ -2844,7 +2883,16 @@ final class AppStore: ObservableObject {
         beginWorkspaceFileTransition(transition)
     }
 
+    // 会话仍可交互时，切换引用只结束当前会话的预览，不影响独立下载和 Dot。
+    private func replaceConversationPreview(gatewayID: String, sessionID: String) {
+        guard gatewayID == gatewayLocalID, sessionID == selectedSessionId,
+              let request = workspaceFilePreviewRequest, request.sessionID == sessionID,
+              request.botChatID == nil else { return }
+        cancelWorkspaceFileDownload()
+    }
+
     func openUploadedFile(gatewayID: String, sessionID: String, file: PresentedFile) {
+        replaceConversationPreview(gatewayID: gatewayID, sessionID: sessionID)
         guard gatewayID == gatewayLocalID, sessionID == selectedSessionId,
               workspaceFilePreviewRequest == nil, !conversationFileIsOpening,
               let attachmentID = file.attachmentId, !attachmentID.isEmpty else { return }
@@ -2876,6 +2924,7 @@ final class AppStore: ObservableObject {
     }
 
     func openConversationFile(gatewayID: String, sessionID: String, path: String) {
+        replaceConversationPreview(gatewayID: gatewayID, sessionID: sessionID)
         guard gatewayID == gatewayLocalID, sessionID == selectedSessionId else { return }
         guard workspaceFilePreviewRequest == nil, !conversationFileIsOpening else { return }
         kmpWorkspaceFileStore.setWorkspaceSession(
@@ -3213,8 +3262,8 @@ final class AppStore: ObservableObject {
         arguments
     }
     @discardableResult
-    func send(_ text: String, images: [GatewayOutgoingImage] = [], mode: String = "queue") -> Bool {
-        submitMessage(text: text, images: images, mode: mode, includeComposerAttachments: true, fromComposer: true)
+    func send(_ text: String, images: [GatewayOutgoingImage] = [], mode: String = "queue", allowCommands: Bool = true) -> Bool {
+        submitMessage(text: text, images: images, mode: mode, includeComposerAttachments: true, allowCommands: allowCommands, fromComposer: true)
     }
 
     @Published var genuiDetail: GenuiDetail?
@@ -5494,7 +5543,8 @@ final class AppStore: ObservableObject {
             pluginNotice = pluginPendingName == "dsh-plugin-mobile-gateway"
                 ? String(localized: "网关连接已断开，停用结果待重连确认。若已停用，请从 DSH Web 或 CLI 重新开启。")
                 : String(localized: "连接已断开，操作结果待重连确认")
-            pluginToggleRequestID = nil
+            pluginToggle?.interrupt()
+            pluginCatalogRequestID = nil
             pluginPendingName = nil
         }
         messageSubmissionTimeout?.cancel()

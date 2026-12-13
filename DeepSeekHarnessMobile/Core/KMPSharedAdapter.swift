@@ -2006,6 +2006,7 @@ struct KMPSessionSummarySnapshot: Codable, Equatable {
     var hasConversation: Bool?
     var parentSessionId: String?
     var origin: String?
+    var cwd: String?
 
     init(_ session: SessionSummary) {
         id = session.id
@@ -2017,6 +2018,7 @@ struct KMPSessionSummarySnapshot: Codable, Equatable {
         hasConversation = session.hasConversation
         parentSessionId = session.parentSessionId
         origin = session.origin
+        cwd = session.cwd
     }
 
     var persistedSession: SessionSummary {
@@ -2029,7 +2031,8 @@ struct KMPSessionSummarySnapshot: Codable, Equatable {
             agentPreset: agentPreset,
             hasConversation: hasConversation,
             parentSessionId: parentSessionId,
-            origin: origin
+            origin: origin,
+            cwd: cwd
         )
     }
 }

@@ -249,6 +249,7 @@ final class GatewayClient: ObservableObject {
     /// 仅命令菜单需要原始 JSON；对话流不能触发它的解析和 UI 发布。
     var onCommandFrame: ((String) -> Void)?
     var onDeviceToolFrame: ((String) -> Void)?
+    var onSpeechOutputFrame: ((String) -> Void)?
     var onSpeechFrame: ((String) -> Void)?
     var onBotFrame: ((String) -> Void)?
     var supportsFileUploads: Bool { diagnosticsCapabilities.contains("file-upload-v1") }
@@ -1070,7 +1071,10 @@ final class GatewayClient: ObservableObject {
         let header = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any]
         if (header?["kind"] as? String)?.hasPrefix("device-tool") == true || (header?["kind"] as? String == "error" && (header?["requestType"] as? String)?.hasPrefix("device-tool") == true) { onDeviceToolFrame?(json) }
         else if (header?["kind"] as? String)?.hasPrefix("bot-") == true || (header?["requestType"] as? String)?.hasPrefix("bot-") == true { onBotFrame?(json) }
-        else { onSpeechFrame?(json) }
+        else if ["speech-audio", "speech-stopped"].contains(header?["kind"] as? String ?? "") ||
+                    ["speech-synthesize", "speech-stop"].contains(header?["requestType"] as? String ?? "") {
+            onSpeechOutputFrame?(json)
+        } else { onSpeechFrame?(json) }
     }
 
     private func receiveLoop(_ socket: URLSessionWebSocketTask) async {

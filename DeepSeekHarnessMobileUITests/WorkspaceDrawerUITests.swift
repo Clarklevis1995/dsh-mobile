@@ -466,7 +466,8 @@ final class CompactComposerUITests: XCTestCase {
         XCTAssertTrue(hold.waitForExistence(timeout: 5))
         XCTAssertTrue(NSPredicate { _, _ in !app.keyboards.firstMatch.exists }.evaluateAfterWaiting(timeout: 5))
         attach(app, name: "语音待机-紧凑输入区")
-        XCTAssertEqual(hold.frame.midY, attachment.frame.midY, accuracy: 12,
+        XCTAssertEqual(hold.frame.midY, action.frame.midY, accuracy: 1)
+        XCTAssertEqual(hold.frame.midY, attachment.frame.midY, accuracy: 1,
                        "语音待机时，按住说话与附件按钮应保持在同一行")
         XCTAssertEqual(attachment.frame.minY, compactAttachment.minY, accuracy: 2)
         XCTAssertTrue(hold.isHittable)

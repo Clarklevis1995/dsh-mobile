@@ -23,7 +23,9 @@ struct FileReferenceCard: View {
     let path: String
     var description: String? = nil
     var mediaType: String? = nil
+    var preview: Published<WorkspaceFilePreviewRequest?>.Publisher?
     let action: () -> Void
+    @State private var selected = false
 
     private var kind: FileIconKind {
         FileIconCatalog.shared.resolve(name: path, mediaType: mediaType)
@@ -37,7 +39,7 @@ struct FileReferenceCard: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(path.replacingOccurrences(of: "\\", with: "/").split(separator: "/").last.map(String.init) ?? path)
                             .appFont(.system(size: 15, weight: .medium))
-                            .foregroundStyle(.primary)
+                            .foregroundStyle(selected ? DSHColor.ocean : Color.primary)
                             .fixedSize(horizontal: false, vertical: true)
                         if let summary = FileCardDescription.shared.summary(description: description) {
                             Text(summary)
@@ -48,10 +50,23 @@ struct FileReferenceCard: View {
                     }
                 }
                 .padding(12)
-                .background(kind.cardBackground, in: RoundedRectangle(cornerRadius: 12))
+                .background(selected ? DSHColor.ocean.opacity(0.08) : kind.cardBackground, in: RoundedRectangle(cornerRadius: 12))
+                .overlay {
+                    if selected {
+                        RoundedRectangle(cornerRadius: 12).strokeBorder(DSHColor.ocean.opacity(0.48))
+                    }
+                }
                 .contentShape(RoundedRectangle(cornerRadius: 12))
             }
             .buttonStyle(.plain)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .background {
+                if let preview {
+                    Color.clear.onReceive(preview) { request in
+                        selected = request?.botChatID == nil && request?.path == path
+                    }
+                }
+            }
         }
     }
 }

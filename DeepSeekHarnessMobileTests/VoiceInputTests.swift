@@ -488,7 +488,7 @@ final class VoiceInputTests: XCTestCase {
         window.rootViewController = controller
         window.makeKeyAndVisible()
         defer { window.isHidden = true }
-        for size in [CGSize(width: 390, height: 844), CGSize(width: 844, height: 390), CGSize(width: 834, height: 1210)] {
+        for size in [CGSize(width: 390, height: 844), CGSize(width: 844, height: 390), CGSize(width: 834, height: 1210), CGSize(width: 1210, height: 834)] {
             voice.setVoiceMode(false)
             window.frame = CGRect(origin: .zero, size: size)
             controller.view.frame = window.bounds
@@ -502,11 +502,10 @@ final class VoiceInputTests: XCTestCase {
             let hold = try XCTUnwrap(voiceHoldLabel(in: controller.view))
             let voiceRect = hold.convert(hold.bounds, to: window)
             let expectedHeight = max(38, ceil(hold.font.lineHeight))
-            // 两种输入区沿用相同的顶部留白；扣除语音文字的 4pt 居中偏移后，
-            // 顶边必须重合，防止底部卡片因分割线增高而向上移动。
-            XCTAssertEqual(voiceRect.minY + 4, textRect.minY, accuracy: 1,
-                "增加分割线和切换语音态不能改变输入框默认高度：\(size)")
-            print("VoiceComposerTop size=\(size) text=\(textRect.minY) voice=\(voiceRect.minY + 4)")
+            // 文本框按首行顶部定位；语音标签按整行中心定位。
+            let lineHeight = ceil(UIFont.appPreferredFont(forTextStyle: .body).lineHeight)
+            XCTAssertEqual(voiceRect.midY, textRect.minY + lineHeight / 2, accuracy: 1,
+                "按住说话应对齐两侧按钮中心：\(size)")
             XCTAssertEqual(voiceRect.height, expectedHeight, accuracy: 1,
                 "语音区必须按内容测量高度，不能占满会话页面：\(size)")
             XCTAssertGreaterThan(voiceRect.width, size.width * 0.5, "整行应可按住说话")
@@ -800,4 +799,73 @@ private final class VoiceModeRecorderSpy: VoiceAudioCapturing, @unchecked Sendab
         lock.lock(); starts += 1; lock.unlock()
     }
     func stop(id: String, discard: Bool) throws -> Data? { nil }
+}
+
+/// 仅使用模拟器私有缓存中的一次性配对码和固定语音样本。凭据保存在测试内存中。
+final class SpeechGatewayTests: XCTestCase {
+    @MainActor
+    func testPairedCloudTranscriptionAndPlayback() async throws {
+        let cache = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        let code = cache.appendingPathComponent("speech-qa-pair")
+        let pcm = cache.appendingPathComponent("speech-qa.pcm")
+        try XCTSkipUnless(FileManager.default.fileExists(atPath: code.path) && FileManager.default.fileExists(atPath: pcm.path))
+        let payload = try PairingPayloadParser.parse(String(contentsOf: code, encoding: .utf8))
+        let recorder = SpeechSampleRecorder(data: try Data(contentsOf: pcm))
+        try FileManager.default.removeItem(at: code)
+        try FileManager.default.removeItem(at: pcm)
+        let gateway = GatewayClient(credentials: SpeechTestCredentials(), prepareTunnel: { _ in true }, tunnelForwarder: { _ in nil })
+        let voice = VoiceInputAdapter(recorder: recorder, permissionGranted: { true }, requestPermission: { $0(true) })
+        voice.bind(gateway)
+        var draft = ""
+        voice.onDraftUpdate = { draft = $0 }
+        gateway.onFrame = { frame in
+            if frame.kind == "hello" { voice.hello(frame.capabilities ?? []) }
+        }
+        defer {
+            voice.output.stop()
+            voice.leave()
+            gateway.disconnect()
+        }
+        voice.open(context: "speech-test", draft: draft)
+        gateway.connectForPairing(payload)
+        try await waitFor { voice.state.ready }
+        voice.setVoiceMode(true)
+        voice.press()
+        try await waitFor { voice.state.phase == "recording" }
+        voice.release()
+        try await waitFor { !draft.isEmpty || voice.state.alertMessage != nil }
+        XCTAssertTrue(draft.contains("这是一段语音测试"))
+        guard !draft.isEmpty else { return }
+        voice.output.toggle("qa", [draft])
+        XCTAssertEqual(voice.output.activeID, "qa")
+        try await waitFor { voice.output.activeID == nil }
+        XCTAssertNil(voice.output.error)
+    }
+
+    @MainActor
+    private func waitFor(_ predicate: () -> Bool) async throws {
+        for _ in 0..<300 {
+            if predicate() { return }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        throw XCTWaiterError.timeout
+    }
+    private enum XCTWaiterError: Error { case timeout }
+}
+
+private final class SpeechSampleRecorder: VoiceAudioCapturing {
+    init(data: Data) { self.data = data }
+    let data: Data
+    func start(id: String, ready: @escaping @Sendable () -> Void, level: @escaping @Sendable (Float) -> Void,
+               failure: @escaping @Sendable () -> Void) throws { ready() }
+    func stop(id: String, discard: Bool) throws -> Data? { discard ? nil : data }
+}
+
+private actor SpeechTestCredentials: GatewayCredentialStoring {
+    private var tokens: [URL: String] = [:]
+    private let deviceID = UUID().uuidString
+    func loadToken(for endpoint: URL) -> String? { tokens[endpoint] }
+    func saveToken(_ token: String, for endpoint: URL) { tokens[endpoint] = token }
+    func deleteToken(for endpoint: URL) { tokens.removeValue(forKey: endpoint) }
+    func loadOrCreateDeviceID() -> String { deviceID }
 }

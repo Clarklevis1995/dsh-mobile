@@ -1014,7 +1014,21 @@ private struct BotPrivateChatView: View {
               state.attachmentsSupported, !state.attachmentSending else { return nil }
         return model.selectedSessionID
     }
+    @State private var voiceState: SharedVoiceInputSnapshot?
+    @State private var voiceToast: String?
+    private var voice: VoiceInputAdapter? { filePreviewStore?.voiceInput }
     private var draft: String { mentionDraft.text }
+
+    private func submitVoiceTranscript(context: String, text: String) {
+        guard context == "bot-" + chatID, model.snapshot.selectedChatId == chatID, draft.isEmpty else { return }
+        if !hasDraft, !importingPhotos, model.snapshot.connected, model.snapshot.writable,
+           !model.snapshot.attachmentSending, model.send(text) != nil {
+            focused = false
+        } else {
+            mentionDraft = mentionDraft.replacingText(value: text)
+        }
+    }
+
     private var mentionTrigger: BotMentionTrigger? {
         guard focused, selection.length == 0, let cursor = Int32(exactly: selection.location), !model.snapshot.attachmentSending else { return nil }
         return mentionDraft.trigger(cursor: cursor)
@@ -1038,12 +1052,19 @@ private struct BotPrivateChatView: View {
     var body: some View {
         conversationNavigation
             .onAppear { if model.snapshot.selectedChatId != chatID { model.select(chatID) } }
+            .background {
+                if let voice {
+                    BotVoiceBinding(voice: voice, chatID: chatID, focused: focused, draft: draft,
+                        snapshot: $voiceState, toast: $voiceToast, submit: submitVoiceTranscript) { mentionDraft = mentionDraft.replacingText(value: $0) }
+                }
+            }
             .onChangeCompat(of: chatID) { _, id in
                 hasPresentedHistory = false
                 isPinnedToBottom = true
                 genuiDetail = nil
                 model.select(id)
             }
+            .onChangeCompat(of: hasDraft) { _, filled in if filled { voice?.setVoiceMode(false) } }
             .onChangeCompat(of: model.snapshot.lastAttachmentAck) { _, ack in
                 if let ack, ack == submittedAttachment {
                     mentionDraft = BotMentions.shared.emptyDraft()
@@ -1111,6 +1132,19 @@ private struct BotPrivateChatView: View {
                     } content: {
                         composer
                     }.zIndex(2)
+                if let voiceToast {
+                    Text(voiceToast)
+                        .appFont(.system(size: 14, weight: .medium)).foregroundStyle(.white)
+                        .padding(.horizontal, 18).padding(.vertical, 11)
+                        .background(Color.black.opacity(0.78), in: Capsule())
+                        .padding(.bottom, inputHeight + 16)
+                        .allowsHitTesting(false).zIndex(3)
+                }
+                if let voiceState, voiceState.overlayVisible {
+                    VoiceRipplePanel(state: voiceState)
+                        .frame(height: geometry.size.height * VoiceInputInteraction.shared.OVERLAY_HEIGHT_FRACTION)
+                        .allowsHitTesting(false).zIndex(3)
+                }
             }
             .padding(.bottom, extraInset)
         }
@@ -1264,7 +1298,7 @@ private struct BotPrivateChatView: View {
             revision.combine(decoration?.hash)
             return ConversationViewportEntry(id: "bot-message-" + message.id, revision: revision.finalize(),
                 content: AnyView(BotMessageRow(message: message, author: author, room: room, main: main, bubbleRGB: bubbleRGB,
-                    chatID: chatID, model: model, knownFiles: knownFiles, decoration: decoration, onReply: quoteMessage, onShowProfile: { id in
+                    chatID: chatID, model: model, output: filePreviewStore?.voiceInput.output, knownFiles: knownFiles, decoration: decoration, onReply: quoteMessage, onShowProfile: { id in
                         viewportProxy.prepareForOverlayPresentation()
                         role = BotRoleSelection(id: id)
                     }, onOpenFile: { path in
@@ -1373,6 +1407,13 @@ private struct BotPrivateChatView: View {
                     drill: { path in updateMention(mentionDraft.drill(trigger: trigger, path: path)) })
             }
             if let error = model.snapshot.error { Text(botErrorText(error)).appFont(.caption).foregroundStyle(.secondary) }
+            if let voice, let pending = voiceState?.pendingTranscript {
+                HStack {
+                    Text(pending).lineLimit(2)
+                    Button("插入") { voice.insertPending() }
+                    Button("丢弃") { voice.dismissFeedback() }
+                }.appFont(.caption)
+            }
             ComposerQuoteStack(parts: mentionDraft.quoteParts().map { GatewayTextPart(type: $0.type, text: $0.text) },
                 visible: focused || hasDraft, onRemove: { index in
                     guard !model.snapshot.attachmentSending else { return }
@@ -1412,7 +1453,8 @@ private struct BotPrivateChatView: View {
                 }
             }
         } content: {
-            ComposerMorphLayout(expansion: focused ? 1 : 0, keepActionWhenCollapsed: hasDraft || colorScheme == .dark) {
+            ComposerMorphLayout(expansion: focused ? 1 : 0, keepActionWhenCollapsed: hasDraft || voiceState?.supported == true || colorScheme == .dark,
+                                centerEditor: voiceState?.voiceMode == true) {
                 Menu {
                     Button { requestCameraCapture() } label: {
                         Label { Text("相机") } icon: { Image("ComposerCamera") }
@@ -1437,16 +1479,35 @@ private struct BotPrivateChatView: View {
                             inputError = String(localized: "一次最多添加 20 个附件，请等待已有附件准备完成")
                         } else { model.importFiles($0, target: fileTarget) }
                     }
-                SlashCommandTextView(text: Binding(get: { mentionDraft.text }, set: { mentionDraft = mentionDraft.replacingText(value: $0) }),
-                    presentation: nil, placeholder: composerPlaceholder, isFocused: $focused,
-                    isCompact: !focused, onSelectionChange: { selection = $0 },
-                    referenceRanges: mentionDraft.spans.map { NSRange(location: Int($0.start), length: Int($0.end - $0.start)) },
-                    selectionRequest: selectionRequest)
-                    .padding(.horizontal, 3).frame(minHeight: 38, alignment: .top)
-                    .disabled(model.snapshot.attachmentSending).accessibilityIdentifier("bot.composer")
+                Group {
+                    if let voice, let voiceState, voiceState.voiceMode {
+                        VoiceHoldInput(state: voiceState, voice: voice).frame(maxWidth: .infinity, minHeight: 38)
+                    } else {
+                        SlashCommandTextView(text: Binding(get: { mentionDraft.text }, set: { mentionDraft = mentionDraft.replacingText(value: $0) }),
+                            presentation: nil, placeholder: composerPlaceholder, isFocused: $focused,
+                            isCompact: !focused, onSelectionChange: { selection = $0 },
+                            referenceRanges: mentionDraft.spans.map { NSRange(location: Int($0.start), length: Int($0.end - $0.start)) },
+                            selectionRequest: selectionRequest)
+                            .padding(.horizontal, 3).frame(minHeight: 38, alignment: .top)
+                            .disabled(model.snapshot.attachmentSending).accessibilityIdentifier("bot.composer")
+                    }
+                }
                 Spacer(minLength: 0)
                 ZStack {
-                    if hasDraft || colorScheme == .dark {
+                    if let voice, let voiceState, voiceState.supported, !hasDraft {
+                        Button {
+                            focused = voiceState.voiceMode
+                            voice.setVoiceMode(!voiceState.voiceMode)
+                        } label: {
+                            Image(systemName: voiceState.voiceMode ? "keyboard" : "waveform")
+                                .appFont(.system(size: 17, weight: .bold)).foregroundStyle(.white)
+                                .frame(width: 42, height: 42)
+                                .background(colorScheme == .dark ? Color("BotSend") : DSHColor.ocean, in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!model.snapshot.connected || !model.snapshot.writable || model.snapshot.attachmentSending)
+                        .accessibilityLabel(voiceState.voiceMode ? String(localized: "切换到文字输入") : String(localized: "切换到语音输入"))
+                    } else if hasDraft || colorScheme == .dark {
                         Button {
                             let includesAttachments = !pickedImages.isEmpty || !model.uploads.drafts.isEmpty
                             guard let requestID = model.send(mentionDraft.wireText(), displayText: mentionDraft.displayText(),
@@ -1537,6 +1598,7 @@ private struct BotPrivateChatView: View {
     private func quoteMessage(_ text: String) {
         guard !model.snapshot.attachmentSending,
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        voice?.setVoiceMode(false)
         let count = (draft as NSString).length
         let start = min(selection.location, count)
         let end = start + min(selection.length, count - start)
@@ -1550,12 +1612,50 @@ private struct BotPrivateChatView: View {
     }
 }
 
+private struct BotVoiceBinding: View {
+    @ObservedObject var voice: VoiceInputAdapter
+    let chatID: String
+    let focused: Bool
+    let draft: String
+    @Binding var snapshot: SharedVoiceInputSnapshot?
+    @Binding var toast: String?
+    let submit: (String, String) -> Void
+    let update: (String) -> Void
+
+    var body: some View {
+        Color.clear
+            .onAppear { open() }
+            .onChangeCompat(of: chatID) { _, _ in open() }
+            .onChangeCompat(of: draft) { _, value in
+                voice.draftChanged(value)
+            }
+            .onChangeCompat(of: focused) { _, value in voice.keyboardChanged(value) }
+            .onReceive(voice.$state) { snapshot = $0 }
+            .onReceive(voice.$toastMessage) { toast = $0 }
+            .onDisappear { voice.output.stop(); voice.leave() }
+            .alert("语音输入暂不可用", isPresented: Binding(
+                get: { voice.state.alertMessage != nil },
+                set: { if !$0 { voice.dismissAlert() } }
+            )) {
+                Button("知道了", role: .cancel) { voice.dismissAlert() }
+            } message: { Text(voice.state.alertMessage?.localized ?? "") }
+    }
+
+    private func open() {
+        voice.output.stop()
+        voice.onDraftUpdate = update
+        voice.onSubmitTranscript = submit
+        voice.open(context: "bot-" + chatID, draft: draft)
+        voice.keyboardChanged(focused)
+    }
+}
+
 private struct BotFilePreviewPresentation: ViewModifier {
     let store: AppStore?
     let chatID: String
 
     func body(content: Content) -> some View {
-        if let store { content.modifier(BotFilePreviewSheetHost(store: store, chatID: chatID)) }
+        if let store { content.modifier(BotFilePreviewSheetHost(store: store, chatID: chatID)).modifier(SpeechOutputFeedback(output: store.voiceInput.output)) }
         else { content }
     }
 }
@@ -1596,6 +1696,7 @@ private struct BotMessageRow: View {
     let bubbleRGB: Int32
     let chatID: String
     let model: BotModeModel
+    let output: SpeechOutputAdapter?
     let knownFiles: [PresentedFile]
     let decoration: BotReplyDecoration?
     let onReply: (String) -> Void
@@ -1639,7 +1740,7 @@ private struct BotMessageRow: View {
         VStack(alignment: .leading, spacing: 4) {
             if let time = footer.timeMs { timeLabel(formattedTime(time.int64Value)) }
             if !footer.actionText.isEmpty {
-                AssistantMessageActions(text: footer.actionText, onReply: onReply)
+                AssistantMessageActions(text: footer.actionText, onReply: onReply, output: output, speechID: message.id, speech: [footer.actionText])
             }
         }
         .accessibilityElement(children: .contain)
@@ -2109,6 +2210,11 @@ struct BotDesignPreviewHarness: View {
             .task {
                 await hosts.waitUntilReady()
                 hosts.activeStore.botMode.loadDesignFixture()
+                if ProcessInfo.processInfo.environment["DSH_BOT_DESIGN_STATE"] == "bubble-widths" {
+                    // 在无网络的气泡样例中验证朗读和暂停状态，不发送真实语音请求。
+                    hosts.activeStore.gateway.installConnectedTransportForTesting()
+                    hosts.activeStore.voiceInput.output.connection(true)
+                }
                 ready = true
             }
     }

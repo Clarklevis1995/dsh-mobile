@@ -65,6 +65,7 @@
       }
     },
     "·" : {
+      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -390,6 +391,9 @@
           }
         }
       }
+    },
+    "%@ 项" : {
+
     },
     "%@，%@" : {
       "localizations" : {
@@ -748,6 +752,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%lld 件進行中"
+          }
+        }
+      }
+    },
+    "%lld 项" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld items"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 項目"
           }
         }
       }
@@ -5047,6 +5068,7 @@
       }
     },
     "OUT" : {
+      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -8170,6 +8192,7 @@
       }
     },
     "Think" : {
+      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -9342,6 +9365,29 @@
         }
       }
     },
+    "voice.noReadableText" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "There is no readable text in this message."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "読み上げられるテキストがありません。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这条消息没有可朗读的文字"
+          }
+        }
+      }
+    },
     "voice.noSpeech" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -9361,6 +9407,75 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "未识别到人声"
+          }
+        }
+      }
+    },
+    "voice.outputDisabled" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Update Mobile Gateway and enable Read aloud in DSH."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "モバイルゲートウェイを更新し、DSH で読み上げを有効にしてください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请更新移动网关并在 DSH 上启用语音朗读插件"
+          }
+        }
+      }
+    },
+    "voice.outputFailed" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Could not read aloud. Check your connection and try again."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "読み上げに失敗しました。接続を確認してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "朗读失败，请检查连接后重试"
+          }
+        }
+      }
+    },
+    "voice.outputLimited" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Speech limit reached. Try again later."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "音声サービスの上限に達しました。後でもう一度お試しください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "语音服务已达用量或频率限制，请稍后重试"
           }
         }
       }
@@ -9526,6 +9641,29 @@
         }
       }
     },
+    "voice.signInRequired" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sign in to DeepSeek on your host and try again."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ホストで DeepSeek にログインしてください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请在主机上登录 DeepSeek 后重试"
+          }
+        }
+      }
+    },
     "voice.status.authorizing" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -9555,19 +9693,19 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Recording limit approaching · Release to transcribe"
+            "value" : "Recording limit approaching · Release to send"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "録音上限が近づいています · 離すと文字起こし"
+            "value" : "録音上限が近づいています · 離すと送信"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "即将达到录音上限 · 松手转文字"
+            "value" : "即将达到录音上限 · 松手发送"
           }
         }
       }
@@ -9601,19 +9739,19 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Release to transcribe · Swipe up to cancel"
+            "value" : "Release to send · Swipe up to cancel"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "離すと文字起こし · 上にスワイプでキャンセル"
+            "value" : "離すと送信 · 上にスワイプでキャンセル"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "松手转文字 · 上滑取消"
+            "value" : "松手发送 · 上滑取消"
           }
         }
       }
@@ -11834,22 +11972,6 @@
         }
       }
     },
-    "会话归档超时，请重试。" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Session archiving timed out. Try again."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "セッションのアーカイブがタイムアウトしました。もう一度お試しください。"
-          }
-        }
-      }
-    },
     "会话名称" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -11879,6 +12001,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "セッションはアーカイブされ、一覧から非表示になります。履歴は保持されます。"
+          }
+        }
+      }
+    },
+    "会话归档超时，请重试。" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Session archiving timed out. Try again."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "セッションのアーカイブがタイムアウトしました。もう一度お試しください。"
           }
         }
       }
@@ -14183,38 +14322,6 @@
         }
       }
     },
-    "删除所选会话" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Delete selected sessions"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "選択したセッションを削除"
-          }
-        }
-      }
-    },
-    "删除这 %lld 个会话？" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Delete these %lld sessions?"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "この %lld 件のセッションを削除しますか？"
-          }
-        }
-      }
-    },
     "删除（归档）" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -14410,6 +14517,23 @@
         }
       }
     },
+    "删除所选会话" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Delete selected sessions"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "選択したセッションを削除"
+          }
+        }
+      }
+    },
     "删除排队消息" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -14503,6 +14627,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "删除账号？"
+          }
+        }
+      }
+    },
+    "删除这 %lld 个会话？" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Delete these %lld sessions?"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この %lld 件のセッションを削除しますか？"
           }
         }
       }
@@ -16523,22 +16664,6 @@
         }
       }
     },
-    "多选会话" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Select sessions"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "セッションを複数選択"
-          }
-        }
-      }
-    },
     "复制对话 ID" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -16675,6 +16800,23 @@
         }
       }
     },
+    "多选会话" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Select sessions"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "セッションを複数選択"
+          }
+        }
+      }
+    },
     "大小" : {
       "localizations" : {
         "en" : {
@@ -16715,6 +16857,7 @@
       }
     },
     "失败" : {
+      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -16984,7 +17127,6 @@
       }
     },
     "完成" : {
-      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -19016,18 +19158,12 @@
         }
       }
     },
-    "已选 %lld 个会话" : {
+    "已选 %@ 个会话" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%lld selected"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%lld 件を選択中"
+            "value" : "%@ selected"
           }
         }
       }
@@ -19039,6 +19175,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%lld selected"
+          }
+        }
+      }
+    },
+    "已选 %lld 个会话" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld selected"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 件を選択中"
           }
         }
       }
@@ -21366,6 +21519,23 @@
         }
       }
     },
+    "按最近活动排序" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sort by recent activity"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "最近のアクティビティ順"
+          }
+        }
+      }
+    },
     "按小时保存，日志和导出副本合计不超过 200 MB，自动清理最旧日志。" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -21385,6 +21555,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "按小时保存，日志和导出副本合计不超过 200 MB，自动清理最旧日志。"
+          }
+        }
+      }
+    },
+    "按工作区分组" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Group by workspace"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ワークスペースでグループ化"
           }
         }
       }
@@ -22121,38 +22308,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "搜索 Apple Music 歌曲"
-          }
-        }
-      }
-    },
-    "按工作区分组" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Group by workspace"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ワークスペースでグループ化"
-          }
-        }
-      }
-    },
-    "按最近活动排序" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Sort by recent activity"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "最近のアクティビティ順"
           }
         }
       }
@@ -24667,6 +24822,29 @@
         }
       }
     },
+    "暂停朗读" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pause reading"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "読み上げを一時停止"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暂停朗读"
+          }
+        }
+      }
+    },
     "暂停目标" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -25209,6 +25387,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "サーバーがデフォルト設定の更新を確認しませんでした。"
+          }
+        }
+      }
+    },
+    "朗读" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Read aloud"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "読み上げ"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "朗读"
           }
         }
       }
@@ -29281,23 +29482,6 @@
         }
       }
     },
-    "画布" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Sheet"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "シート"
-          }
-        }
-      }
-    },
     "用代码组合多步工具操作" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -29362,6 +29546,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "电脑操控"
+          }
+        }
+      }
+    },
+    "画布" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sheet"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "シート"
           }
         }
       }
@@ -29867,6 +30068,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "秒"
+          }
+        }
+      }
+    },
+    "移动网关已在电脑端停用，本次开关未执行。请在电脑端检查 DS Bot 插件授权并重新启用移动网关。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The mobile gateway is disabled on your computer. No change was made. Check DS Bot plugin approval and re-enable the gateway on your computer."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "パソコンでモバイルゲートウェイが無効になっているため、変更できませんでした。DS Bot のプラグイン承認を確認して、ゲートウェイを再度有効にしてください。"
           }
         }
       }
@@ -30399,6 +30617,7 @@
       }
     },
     "等待结果" : {
+      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -36447,6 +36666,23 @@
         }
       }
     },
+    "默认展开思考和工具调用" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Expand thinking and tool calls by default"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "思考とツール呼び出しをデフォルトで展開"
+          }
+        }
+      }
+    },
     "默认工作区" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -36476,22 +36712,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "デフォルトの権限"
-          }
-        }
-      }
-    },
-    "默认展开思考和工具调用" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Expand thinking and tool calls by default"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "思考とツール呼び出しをデフォルトで展開"
           }
         }
       }

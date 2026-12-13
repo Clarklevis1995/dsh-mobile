@@ -1,37 +1,35 @@
 ## 功能更新
 
-- iOS 和 Android 可直接运行工作区 HTML 文件，从文件菜单进入全屏或查看源码。全屏文件名随滚动收起和展开，动画中保持居中。展开后可横向滑动查看长文件名，也可通过边缘左滑退出。
-- Android 修复文件预览时正文滚动带动面板抖动、HTML 全屏画面闪烁的问题。Markdown 默认打开渲染预览，最近会话列表的副标题仅显示会话 ID。
-- 双端 Bot 对话新增可操作的审批卡片，以及审批结果和错误提示。优化回复气泡、时间和整轮回复的复制操作，并及时刷新列表中的消息摘要和时间。
-- 双端优化 Bot 对话中的交互卡片与图片缓存，减少反复打开同一图片时的下载。iOS 修复操作 GenUI 滑块或图表时误切换会话页面的问题，并改进 iOS 26 以下系统的会话导航。
-- Android 更新包支持后台下载、通知栏进度和暂停。继续下载时可复用已缓存的部分，也可将 APK 保存到文件。
-- Android 调试版使用正式包名，并支持在本机配置测试版本号。更新了双端相关的回归测试和开发说明。
+- **按住说话，松手发送**。在工作会话和 Bot 聊天中，松手后自动发送最终识别文字，上滑可取消。等待识别时切回键盘可先编辑文字，已有草稿不会被覆盖。识别沿用主机上的语音设置，支持 DeepSeek 云端识别和已配置的本地 SenseVoice。
+- **朗读 Agent 回复**。点击回复下方的喇叭即可朗读本轮回答，再点可暂停或继续。朗读会跳过思考过程、工具记录和界面配置。自己发送的消息只保留复制按钮。云端识别和朗读使用主机上的 DeepSeek 登录账号或 API Key，无需在手机上重复登录。录音或朗读文字会提交给 DeepSeek，费用按主机账号或 API Key 结算。
+- **宽屏文件分栏**。iPad、Android 平板及展开的折叠屏在窗口足够宽时，可从会话右上角打开工作区。点击会话中的工作区文件也会自动打开右栏。拖动分隔线可调整两栏宽度，窄窗口继续使用单栏预览。精简了文件列表和预览工具栏，为代码、Markdown 和其他文件腾出更多空间。
+- **会话排版**。修复了 iOS 调整栏宽时长文本和操作图标被截断的问题。统一了两端回复按钮的大小、间距和对齐方式，让上下文标题与正文左侧对齐，并调整了语音输入文字的垂直位置。
+- **插件与网关**。配合 Mobile Gateway 0.13.0 适配 DeepSeek Harness 0.3.0-rc.1 的模型目录和桌面文件接口。插件开关操作遇到短暂断连或超时时，重连后根据最新插件列表确认结果，避免重复提交。网关被禁用时会提示如何处理。
+- **跨端一致性与测试**。iOS 和 Android 共用语音收发、分栏尺寸、目录定位和插件状态核对逻辑。补充了多语言提示、协议兼容说明以及语音、分栏布局和重连测试。
 
 ## 必需插件
 
-- 必须安装 [dsh-plugin-mobile-gateway](https://github.com/Clarklevis1995/dsh-plugin-mobile-gateway) `v0.12.5` 或更高版本。
-- 安装或升级后，请完整退出并重新启动 `dsh web`。
+请安装或升级 [dsh-plugin-mobile-gateway](https://github.com/Clarklevis1995/dsh-plugin-mobile-gateway) 至 **0.13.0 或更高版本**，然后完整退出并重新启动 `dsh web`。使用语音功能前，请在主机上启用相应的语音输入和朗读插件。
 
 ```bash
-dsh plugin --profile web add dsh-plugin-mobile-gateway@0.12.5
+dsh plugin --profile web add dsh-plugin-mobile-gateway@0.13.0
 ```
 
 ---
 
 ## What's New
 
-- Open and run HTML workspace files on iOS and Android. Use the file menu to enter full screen or view the source. The filename stays centered as its badge shrinks and expands while scrolling. Swipe across long names once expanded, or swipe left from the edge to exit.
-- On Android, scrolling file contents keeps the preview sheet in place, and full-screen HTML no longer flickers. Markdown opens in rendered preview by default, and recent session subtitles show only the session ID.
-- Bot conversations on both platforms have interactive approval cards, approval results, and error notices. Reply bubbles, timestamps, and copying whole replies have been improved. Recent Bot chats update their snippets and timestamps as messages arrive.
-- Interactive cards and image caching in Bot chats have been improved on both platforms, reducing repeat downloads. On iOS, interacting with GenUI sliders or charts no longer switches conversation pages, and conversation navigation has been improved on versions earlier than iOS 26.
-- Android app updates can download in the background, with progress and pause controls in notifications. Resuming can reuse partial downloads, and APKs can be saved to Files.
-- Android debug builds use the release package name and support a locally configurable test version. Regression tests and developer documentation have also been updated.
+- **Hold to talk, release to send.** In work sessions and Bot chats, release to send the final transcript or swipe up to cancel. Switch back to the keyboard while waiting to edit the text first. Existing drafts are preserved. Voice input follows the host settings and supports DeepSeek cloud recognition and locally configured SenseVoice.
+- **Listen to Agent replies.** Tap the speaker below a reply to hear the answer for that turn. Tap again to pause or resume. Playback skips reasoning, tool logs and UI configuration. Your own messages keep only the copy action. Cloud transcription and read-aloud use the DeepSeek account or API key on your host without a second sign-in on your phone. Audio or text is sent to DeepSeek and billed to the host account or API key.
+- **Side-by-side workspace files.** On iPads, Android tablets and unfolded foldables with enough window space, open the workspace from the top right or tap a workspace file in the conversation. Drag the divider to resize the panes. Narrow windows keep the single-pane preview. A simpler file list and compact toolbar leave more room for code, Markdown and other files.
+- **Conversation layout.** Fixed clipped text and action icons when resizing panes on iOS. Both platforms now use consistent reply action sizes, spacing and alignment. Context headings align with the reply text, and the hold-to-talk label is vertically centered.
+- **Plugins and gateway.** Mobile Gateway 0.13.0 supports the model catalog and desktop file API changes in DeepSeek Harness 0.3.0-rc.1. After a disconnect or timeout during a plugin toggle, the app checks the latest plugin list on reconnection to confirm the result without repeating the request. The app also explains how to recover when the gateway is disabled.
+- **Cross-platform behavior and tests.** iOS and Android share voice handling, pane sizing, folder navigation and plugin state checks. Added localized prompts, protocol compatibility notes and tests for voice, split layouts and reconnection.
 
 ## Required Plugin
 
-- Install [dsh-plugin-mobile-gateway](https://github.com/Clarklevis1995/dsh-plugin-mobile-gateway) `v0.12.5` or later.
-- After installing or upgrading, fully quit and restart `dsh web`.
+Install or update [dsh-plugin-mobile-gateway](https://github.com/Clarklevis1995/dsh-plugin-mobile-gateway) to **0.13.0 or later**, then fully quit and restart `dsh web`. Enable the corresponding voice input and read-aloud plugins on the host before using voice features.
 
 ```bash
-dsh plugin --profile web add dsh-plugin-mobile-gateway@0.12.5
+dsh plugin --profile web add dsh-plugin-mobile-gateway@0.13.0
 ```

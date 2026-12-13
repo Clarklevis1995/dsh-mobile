@@ -22,8 +22,10 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
@@ -111,6 +113,47 @@ class AdaptiveLayoutDeviceTest {
     }
 
     @Test
+    fun splitAndMoreKeepTheirSizeWhenWorkspaceOpens() {
+        val holder = AndroidSharedStateHolder().apply { selectSession("split") }
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val toggle = "workspace-split-toggle"
+        val more = "conversation-more-menu-toggle"
+        compose.setContent { DshTheme { ConversationScreen(holder, onPickImage = {}, onBack = {}) } }
+        try {
+            compose.onNodeWithTag(more).assertIsDisplayed()
+            fun capture(state: String) {
+                val image = compose.onRoot().captureToImage().asAndroidBitmap()
+                context.getExternalFilesDir(null)?.resolve("split-$state.png")?.outputStream()?.use {
+                    image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+                }
+            }
+            capture("closed")
+            val config = context.resources.configuration
+            if (config.smallestScreenWidthDp < 600 || config.screenWidthDp < 768) {
+                compose.onNodeWithTag(toggle).assertDoesNotExist()
+                return
+            }
+            fun checkControls() {
+                for (tag in listOf(toggle, more)) {
+                    compose.onNodeWithTag(tag).assertIsDisplayed()
+                    assertEquals(px(44f), bounds(tag).width, 1f)
+                    assertEquals(px(44f), bounds(tag).height, 1f)
+                }
+                assertEquals(px(8f), bounds(more).left - bounds(toggle).right, 1f)
+                assertEquals(bounds(more).center.y, bounds(toggle).center.y, 1f)
+            }
+            checkControls()
+            compose.onNodeWithTag(toggle).performClick().assertIsSelected()
+            compose.onNodeWithTag("workspace-split-divider").assertIsDisplayed()
+            checkControls()
+            capture("open")
+            compose.onNodeWithTag(toggle).performClick()
+            compose.onNodeWithTag("workspace-split-divider").assertDoesNotExist()
+            checkControls()
+        } finally { compose.runOnIdle { holder.close() } }
+    }
+
+    @Test
     fun conversationKeepsMatchingReadingAndComposerWidthsAcrossWindowChanges() {
         val holder = AndroidSharedStateHolder().apply {
             loadFixture()
@@ -141,6 +184,37 @@ class AdaptiveLayoutDeviceTest {
             check()
             compose.runOnIdle { narrow = true }
             check()
+        } finally { compose.runOnIdle { holder.close() } }
+    }
+
+    @Test
+    fun contextTitleStartsAtReplyEdgeBeforeAndAfterExpansion() {
+        val holder = AndroidSharedStateHolder().apply {
+            selectSession("context")
+            wirePayload = """{"kind":"history","sessionId":"context","historyFormatVersion":3,"events":[
+                {"type":"user/message","seq":1,"time":1,"data":{"source":{"kind":"tool"},"content":[{"type":"text","text":"工作区文件"}]}},
+                {"type":"assistant/message","seq":2,"time":2,"data":{"turn":1,"step":1,"message":{"content":[
+                    {"type":"text","text":"程序员去相亲。这段回复包含较长的文字，用来核对换行后正文与标题、分隔线是否对齐。"}
+                ]}}}
+            ],"hasMore":false}"""
+            submitWirePayload()
+        }
+        try {
+            val reply = holder.snapshot.conversation.last()
+            compose.setContent { DshTheme { ConversationScreen(holder, onPickImage = {}, onBack = {}) } }
+            val title = compose.onNodeWithText("上下文", useUnmergedTree = true)
+            val detail = compose.onNodeWithText("工作区文件", substring = true)
+            fun checkAlignment(expanded: Boolean) {
+                compose.onNodeWithTag("conversation-message-list").performScrollToIndex(0)
+                if (expanded) detail.assertIsDisplayed() else detail.assertDoesNotExist()
+                val edge = bounds("conversation-entry:assistant:${reply.id}:markdown:0").left
+                assertEquals(edge, title.assertIsDisplayed().fetchSemanticsNode().boundsInRoot.left, 1f)
+            }
+            checkAlignment(expanded = false)
+            compose.onNodeWithText("上下文").performClick()
+            checkAlignment(expanded = true)
+            compose.onNodeWithText("上下文").performClick()
+            checkAlignment(expanded = false)
         } finally { compose.runOnIdle { holder.close() } }
     }
 

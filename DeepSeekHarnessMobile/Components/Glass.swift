@@ -81,12 +81,12 @@ private struct LegacyConversationBackGesture: UIViewControllerRepresentable {
 extension View {
     @ViewBuilder
     func legacyConversationNavigation<Title: View, Actions: View>(
-        enabled: Bool = true, @ViewBuilder title: @escaping () -> Title, @ViewBuilder actions: @escaping () -> Actions
+        enabled: Bool = true, showsBar: Bool = true, @ViewBuilder title: @escaping () -> Title, @ViewBuilder actions: @escaping () -> Actions
     ) -> some View {
         if #unavailable(iOS 26.0), enabled {
             self.toolbar(.hidden, for: .navigationBar)
                 .safeAreaInset(edge: .top, spacing: 0) {
-                    LegacyConversationBar(title: title, actions: actions)
+                    if showsBar { LegacyConversationBar(title: title, actions: actions) }
                 }
                 .background {
                     LegacyConversationBackGesture()

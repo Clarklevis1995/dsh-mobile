@@ -321,7 +321,9 @@ struct ComposerMorphLayout: Layout {
     var keepActionWhenCollapsed: Bool
     private let targetExpanded: Bool
     private let textLineHeight: CGFloat
-    init(expansion: CGFloat, keepActionWhenCollapsed: Bool = false) {
+    private let centerEditor: Bool
+    init(expansion: CGFloat, keepActionWhenCollapsed: Bool = false, centerEditor: Bool = false) {
+        self.centerEditor = centerEditor
         self.expansion = expansion
         self.keepActionWhenCollapsed = keepActionWhenCollapsed
         targetExpanded = expansion > 0
@@ -366,10 +368,13 @@ struct ComposerMorphLayout: Layout {
         let rowY = bounds.minY + height - 4 * progress - 42
         subviews[0].place(at: CGPoint(x: bounds.minX, y: rowY + 5), anchor: .topLeading,
                           proposal: ProposedViewSize(width: 32, height: 32))
-        // 内部始终顶部对齐，单行居中的偏移也随同一进度插值，不能随焦点瞬间切换。
-        let compactTextTop = max(0, (42 - textLineHeight) / 2)
-        subviews[1].place(at: CGPoint(x: bounds.minX + 44 * (1 - progress), y: bounds.minY + 6 * progress + compactTextTop * (1 - progress)),
-                          anchor: .topLeading, proposal: ProposedViewSize(width: editorWidth, height: editorHeight))
+        // 语音标签内部已经居中，直接对齐按钮中心。文字编辑器仍按首行顶部定位。
+        let compactY = centerEditor ? 21 : max(0, (42 - textLineHeight) / 2)
+        let expandedY = 6 + (centerEditor ? editorHeight / 2 : 0)
+        let editorY = bounds.minY + expandedY * progress + compactY * (1 - progress)
+        subviews[1].place(at: CGPoint(x: bounds.minX + 44 * (1 - progress), y: editorY),
+                          anchor: centerEditor ? .leading : .topLeading,
+                          proposal: ProposedViewSize(width: editorWidth, height: editorHeight))
         subviews[2].place(at: CGPoint(x: bounds.minX + 39, y: rowY), anchor: .topLeading,
                           proposal: ProposedViewSize(width: max(1, bounds.width - 88), height: 42))
         subviews[3].place(at: CGPoint(x: bounds.maxX - 42, y: rowY), anchor: .topLeading,
@@ -830,27 +835,12 @@ struct ConversationView: View {
                     store.setTeamModeEnabled(false, sessionID: target.id, confirmed: true)
                 }, secondaryButton: .cancel(Text("取消")))
         }
-        .sheet(item: conversationPreviewBinding) { request in
-            WorkspaceFilePreviewLoadingSheet(store: store, request: request)
-        }
         .sheet(item: $store.genuiDetail) { detail in
             GenuiDetailSheet(detail: detail)
         }
         .fullScreenCover(item: $imageGalleryRequest) { request in
             SessionConversationImageGallery(store: store, request: request)
         }
-    }
-
-    private var conversationPreviewBinding: Binding<WorkspaceFilePreviewRequest?> {
-        Binding(
-            get: {
-                guard store.conversationFilePreviewRequested,
-                      store.workspaceFilePreviewRequest?.botChatID == nil,
-                      store.workspaceFilePreviewRequest?.sessionID == store.selectedSessionId else { return nil }
-                return store.workspaceFilePreviewRequest
-            },
-            set: { if $0 == nil { store.cancelWorkspaceFileDownload() } }
-        )
     }
 
     private var conversationBackground: Color {
@@ -1201,6 +1191,7 @@ struct ConversationView: View {
         } message: {
             Text(voiceState.alertMessage?.localized ?? "")
         }
+        .modifier(SpeechOutputFeedback(output: store.voiceInput.output))
         .onReceive(store.voiceInput.$state) { voiceSnapshot = $0 }
         .onReceive(store.voiceInput.$toastMessage) { voiceToast = $0 }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
@@ -1216,11 +1207,13 @@ struct ConversationView: View {
         .onAppear {
             store.seedComposerDraft(initialDraft, for: store.selectedSessionId)
             store.voiceInput.onDraftUpdate = { composerTextBinding.wrappedValue = $0 }
+            store.voiceInput.onSubmitTranscript = submitVoiceTranscript
             store.voiceInput.open(context: store.selectedSessionId ?? "new-session", draft: composerEditableText)
             store.voiceInput.keyboardChanged(composerIsFocused)
         }
         .onDisappear {
             voiceTouchActive = false
+            store.voiceInput.output.stop()
             store.voiceInput.leave()
             store.leaveSessionAgentPreset()
         }
@@ -1229,6 +1222,7 @@ struct ConversationView: View {
                 store.copyComposerDraft(from: previous, to: current)
             }
             selectedPhotoItems = []
+            store.voiceInput.output.stop()
             store.voiceInput.open(context: current ?? "new-session", draft: composerEditableText)
             if previous != nil && current == nil { dismissConversation() }
         }
@@ -1658,7 +1652,7 @@ struct ConversationView: View {
     }
 
     private var keepsComposerActionWhenCollapsed: Bool {
-        voiceState.voiceMode || showsSessionStopButton || composerHasContent
+        voiceState.supported || voiceState.voiceMode || showsSessionStopButton || composerHasContent
     }
 
     private var composerLayoutAnimation: Animation {
@@ -1716,7 +1710,7 @@ struct ConversationView: View {
             } content: {
                 VStack(alignment: .leading, spacing: 12) {
                     ComposerMorphLayout(expansion: composerExpanded ? 1 : 0,
-                                        keepActionWhenCollapsed: keepsComposerActionWhenCollapsed) {
+                                        keepActionWhenCollapsed: keepsComposerActionWhenCollapsed, centerEditor: voiceState.voiceMode) {
                         attachmentMenu
                         VoiceComposerTextInput(
                             text: composerTextBinding,
@@ -1732,7 +1726,6 @@ struct ConversationView: View {
                                 Task { await importPastedAttachments(providers, targetSessionID: target) }
                             }
                         )
-                        .offset(y: voiceState.voiceMode ? -4 : 0)
                         // 原生文字位置直接跟随本帧布局，避免 UIKit 再补一段位移动画。
                         .transaction { $0.animation = nil }
                         ZStack {
@@ -1805,6 +1798,42 @@ struct ConversationView: View {
         }
     }
 
+    private func submitVoiceTranscript(context: String, text: String) {
+        guard context == (store.selectedSessionId ?? "new-session"), composerEditableText.isEmpty else { return }
+        let canSubmit = !composerHasContent && !isImportingImages && !store.fileUploads.preparing &&
+            !store.waitingForNewSession && !store.messageSubmissionPending && !store.commandSubmissionPending
+        composerTextBinding.wrappedValue = text
+        guard canSubmit, store.gateway.state.isConnected else { return }
+        // 语音始终按消息文本发送，不能把识别出的斜杠指令当作命令执行。
+        submitComposer(text, allowCommands: false)
+    }
+
+    private func submitComposer(_ content: String, allowCommands: Bool = true) {
+        let images = pendingImages
+        guard store.send(content, images: images, allowCommands: allowCommands) else { return }
+        if store.messageSubmissionPending {
+            submittedQueueDraft = draft
+            submittedQueueImages = images
+            submittedQueueSessionID = store.selectedSessionId
+            submittedQueueRequestID = store.messageSubmissionRequestID
+            return
+        }
+        if store.commandSubmissionPending {
+            composerIsFocused = false
+            return
+        }
+        draft = ""
+        store.clearActiveSlashCommand()
+        pendingImages = []
+        selectedPhotoItems = []
+        composerIsFocused = false
+        // Sending establishes a new tail-following intent before
+        // the gateway echoes the user event. The subsequent user
+        // bubble and first reasoning block can therefore grow
+        // above the composer without ever being hidden behind it.
+        viewportScrollToBottomToken &+= 1
+    }
+
     private var composerAction: some View {
         Button {
             if showsSessionStopButton {
@@ -1818,30 +1847,7 @@ struct ConversationView: View {
                 store.voiceInput.setVoiceMode(enteringVoice)
                 return
             }
-            let content = store.composedSlashMessage(arguments: draft)
-            let images = pendingImages
-            guard store.send(content, images: images) else { return }
-            if store.messageSubmissionPending {
-                submittedQueueDraft = draft
-                submittedQueueImages = images
-                submittedQueueSessionID = store.selectedSessionId
-                submittedQueueRequestID = store.messageSubmissionRequestID
-                return
-            }
-            if store.commandSubmissionPending {
-                composerIsFocused = false
-                return
-            }
-            draft = ""
-            store.clearActiveSlashCommand()
-            pendingImages = []
-            selectedPhotoItems = []
-            composerIsFocused = false
-            // Sending establishes a new tail-following intent before
-            // the gateway echoes the user event. The subsequent user
-            // bubble and first reasoning block can therefore grow
-            // above the composer without ever being hidden behind it.
-            viewportScrollToBottomToken &+= 1
+            submitComposer(store.composedSlashMessage(arguments: draft))
         } label: {
             Group {
                 if showsSessionStopButton {
@@ -2678,10 +2684,13 @@ struct ConversationView: View {
         }?.id ?? target
     }
 
-    private func messageRow(_ item: ConversationItem, showsCopyButton: Bool, sessionID: String, isSearchContext: Bool = false) -> some View {
+    private func messageRow(_ item: ConversationItem, speech: [String]?, showsCopyButton: Bool, sessionID: String, isSearchContext: Bool = false) -> some View {
         ConversationRow(
             item: item,
             showsCopyButton: showsCopyButton,
+            speech: speech,
+            output: store.voiceInput.output,
+            filePreview: store.$workspaceFilePreviewRequest,
             imageData: { store.imageData(for: $0, sessionID: sessionID) },
             imageError: { store.imageLoadError(for: $0, sessionID: sessionID) },
             onRetryImage: { store.retryImageAttachment($0, sessionID: sessionID) },
@@ -2730,7 +2739,7 @@ struct ConversationView: View {
                     revision: revision,
                     userMessage: .init(item: item, imageData: { store.imageData(for: $0, sessionID: sessionID) },
                         showsCopyButton: entry.showsCopyButton, onOpenFile: uploadedFileOpener()),
-                    markdownContent: AnyView(messageRow(item, showsCopyButton: entry.showsCopyButton, sessionID: sessionID, isSearchContext: isSearchContext)),
+                    markdownContent: AnyView(messageRow(item, speech: entry.speech, showsCopyButton: entry.showsCopyButton, sessionID: sessionID, isSearchContext: isSearchContext)),
                     layoutRevision: viewportEntryRevision(entry, includesImageState: false)
                 )]
             }
@@ -2739,7 +2748,7 @@ struct ConversationView: View {
                 return [ConversationViewportEntry(
                     id: entry.id,
                     revision: revision,
-                    content: AnyView(messageRow(item, showsCopyButton: entry.showsCopyButton, sessionID: sessionID, isSearchContext: isSearchContext)),
+                    content: AnyView(messageRow(item, speech: entry.speech, showsCopyButton: entry.showsCopyButton, sessionID: sessionID, isSearchContext: isSearchContext)),
                     // 生成中与完成态共用 MarkdownUI；高度按正文版本更新，根视图身份保持稳定。
                     clipsContentToBounds: !markdownContainsAppLinkCards(item.text),
                     layoutRevision: viewportEntryRevision(entry, includesImageState: false),
@@ -2898,6 +2907,7 @@ struct ConversationView: View {
         hasher.combine(isSearchContext)
         hasher.combine(entry.id)
         hasher.combine(entry.showsCopyButton)
+        hasher.combine(entry.speech)
         switch entry.content {
         case .timeSeparator(let date):
             hasher.combine(date)
@@ -4357,6 +4367,7 @@ struct ConversationDisplayEntry: Identifiable {
     let id: String
     let content: Content
     var showsCopyButton: Bool
+    var speech: [String]?
 
     static func make(from items: [ConversationItem],
                      imageReference: (URL) -> GatewayImageAttachment? = { _ in nil }) -> [ConversationDisplayEntry] {
@@ -4424,6 +4435,12 @@ struct ConversationDisplayEntry: Identifiable {
         }
         flushProcess()
 
+        let groups = SpeechReplyGroups()
+        for entry in result {
+            guard case .message(let item) = entry.content else { continue }
+            if item.kind == .user { groups.user() }
+            if item.kind == .assistant { groups.assistant(id: item.id, text: item.text) }
+        }
         // User messages are always copyable.  Agent messages are copyable only
         // when they are the last formal response before the next user message;
         // intermediate narration followed by another assistant response stays
@@ -4441,6 +4458,7 @@ struct ConversationDisplayEntry: Identifiable {
                 return following.kind
             }.first
             result[index].showsCopyButton = nextConversationalMessage != .assistant
+            result[index].speech = groups.reply(id: item.id)
         }
         return result
     }
@@ -4829,15 +4847,12 @@ private struct ConversationProcessRowHeader: View {
 
     private var label: some View {
         HStack(spacing: ConversationProcessAppearance.columnSpacing) {
-            Group {
-                if let glyph {
-                    ConversationGlyphImage(glyph: glyph).foregroundStyle(tone.color)
-                } else {
-                    Color.clear.frame(height: ConversationProcessAppearance.iconSize)
-                }
+            if let glyph {
+                ConversationGlyphImage(glyph: glyph)
+                    .foregroundStyle(tone.color)
+                    .frame(width: ConversationProcessAppearance.iconColumnWidth)
+                    .accessibilityHidden(true)
             }
-            .frame(width: ConversationProcessAppearance.iconColumnWidth)
-            .accessibilityHidden(true)
 
             Text(headerText)
                 .appFont(.subheadline)
@@ -5581,6 +5596,9 @@ struct AttachmentGallery: View {
 struct ConversationRow: View {
     let item: ConversationItem
     let showsCopyButton: Bool
+    var speech: [String]? = nil
+    var output: SpeechOutputAdapter? = nil
+    var filePreview: Published<WorkspaceFilePreviewRequest?>.Publisher?
     let imageData: (String) -> Data?
     var imageError: (String) -> String? = { _ in nil }
     var onRetryImage: (GatewayImageAttachment) -> Void = { _ in }
@@ -5610,7 +5628,10 @@ struct ConversationRow: View {
                             RoundedRectangle(cornerRadius: 15, style: .continuous).stroke(userBubbleEdge, lineWidth: 0.7)
                         }
                 }
-                if showsCopyButton && !item.text.isEmpty { CopyMessageButton(text: item.text) }
+                if showsCopyButton && !item.text.isEmpty {
+                    CopyMessageButton(text: item.text)
+                        .padding(.trailing, MessageActionLayout.bubbleTrailingInset)
+                }
             }
             .padding(.leading, 34)
             .frame(maxWidth: .infinity, alignment: .trailing)
@@ -5638,13 +5659,13 @@ struct ConversationRow: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 ForEach(item.files, id: \.path) { file in
-                    FileReferenceCard(path: file.path, description: file.description) {
+                    FileReferenceCard(path: file.path, description: file.description, preview: filePreview) {
                         onOpenFile?(file.path)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 if showsCopyButton && !item.text.isEmpty {
-                    AssistantMessageActions(text: item.text, onReply: onQuote)
+                    AssistantMessageActions(text: item.text, onReply: onQuote, output: output, speechID: item.id, speech: speech)
                         .padding(.bottom, 8)
                 }
             }
@@ -5729,23 +5750,78 @@ struct ConversationSystemNotice: View {
     }
 }
 
+enum MessageActionLayout {
+    static let step: CGFloat = 32
+    static let height: CGFloat = 44
+    static let symbolSize: CGFloat = 16
+    static let copySize: CGFloat = 16
+    // 喇叭的原生字形偏宽，按相邻复制、回复图标的可见轮廓校准。
+    static let speakerSize = CGSize(width: 17, height: 15)
+    static let copyInset = (step - copySize) / 2
+    static let bubbleTrailingInset = (height - step) / 2
+}
+
+private struct SpeechButton: View {
+    @ObservedObject var output: SpeechOutputAdapter
+    let id: String
+    let texts: [String]
+
+    var body: some View {
+        let active = output.activeID == id
+        Button { output.toggle(id, texts) } label: {
+            Group {
+                if active {
+                    Image(systemName: "pause.fill")
+                        .font(.system(size: MessageActionLayout.symbolSize))
+                        .imageScale(.medium)
+                } else {
+                    Image(systemName: "speaker.wave.2")
+                        .resizable()
+                        .fontWeight(.medium)
+                        .frame(width: MessageActionLayout.speakerSize.width, height: MessageActionLayout.speakerSize.height)
+                }
+            }
+                .foregroundStyle(active ? DSHColor.ocean : Color.secondary)
+                .frame(width: MessageActionLayout.step, height: MessageActionLayout.height)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(active ? String(localized: "暂停朗读") : String(localized: "朗读")))
+        .accessibilityIdentifier("message-speech-" + id)
+    }
+}
+
+struct SpeechOutputFeedback: ViewModifier {
+    @ObservedObject var output: SpeechOutputAdapter
+    func body(content: Content) -> some View {
+        content.alert("朗读", isPresented: Binding(get: { output.error != nil }, set: { if !$0 { output.error = nil } })) {
+            Button("知道了", role: .cancel) { output.error = nil }
+        } message: { Text(output.error ?? "") }
+    }
+}
+
 struct AssistantMessageActions: View {
     let text: String
     var onReply: ((String) -> Void)?
+    var output: SpeechOutputAdapter? = nil
+    var speechID: String = ""
+    var speech: [String]? = nil
 
     private var plainText: String {
         ParsedMarkdownCache.document(for: MarkdownMath.prepare(text, forSelection: true)).renderPlainText()
     }
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 0) {
             CopyMessageButton(text: plainText)
+            if let output, let speech { SpeechButton(output: output, id: speechID, texts: speech) }
             if let onReply {
                 Button { onReply(plainText) } label: {
                     Image(systemName: "arrowshape.turn.up.left")
-                        .appFont(.system(size: 16))
+                        .font(.system(size: MessageActionLayout.symbolSize))
+                        .imageScale(.medium)
                         .foregroundStyle(Color.secondary)
-                        .frame(width: 44, height: 44)
+                        .frame(width: MessageActionLayout.step, height: MessageActionLayout.height)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -5753,6 +5829,8 @@ struct AssistantMessageActions: View {
                 .accessibilityIdentifier("message-reply")
             }
         }
+        // 让复制图形的左边缘与正文齐平，按钮仍在各自独立的区域内响应。
+        .padding(.leading, -MessageActionLayout.copyInset)
         .accessibilityIdentifier("assistant-message-actions")
     }
 }
@@ -5780,11 +5858,11 @@ struct CopyMessageButton: View {
                         .renderingMode(.template)
                         .resizable()
                         .scaledToFit()
-                        .frame(width: 16, height: 16)
+                        .frame(width: MessageActionLayout.copySize, height: MessageActionLayout.copySize)
                 }
             }
                 .foregroundStyle(copied ? DSHColor.ocean : Color.secondary)
-                .frame(width: isCode ? 44 : 16, height: isCode ? 44 : 26)
+                .frame(width: isCode ? 44 : MessageActionLayout.step, height: MessageActionLayout.height)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -5886,6 +5964,7 @@ struct MarkdownContent: View {
     @AppStorage(AppFontScale.followsSystemKey) private var fontFollowsSystem = false
     let text: String
     var compact = false
+    var workspacePanel = false
     var knownFiles: [PresentedFile] = []
     var onOpenFile: ((String) -> Void)?
     var textColor: Color = .primary
@@ -5893,9 +5972,10 @@ struct MarkdownContent: View {
     var onGenuiAction: (_ blockID: String, _ contentVersion: String, _ actionJSON: String) -> Void = { _, _, _ in }
     @State private var selectionDocument: MarkdownSelectionDocument?
 
-    init(_ text: String, compact: Bool = false, knownFiles: [PresentedFile] = [], onOpenFile: ((String) -> Void)? = nil, textColor: Color = .primary, segments: [ConversationSegment]? = nil, onGenuiAction: @escaping (_ blockID: String, _ contentVersion: String, _ actionJSON: String) -> Void = { _, _, _ in }) {
+    init(_ text: String, compact: Bool = false, workspacePanel: Bool = false, knownFiles: [PresentedFile] = [], onOpenFile: ((String) -> Void)? = nil, textColor: Color = .primary, segments: [ConversationSegment]? = nil, onGenuiAction: @escaping (_ blockID: String, _ contentVersion: String, _ actionJSON: String) -> Void = { _, _, _ in }) {
         self.text = text
         self.compact = compact
+        self.workspacePanel = workspacePanel
         self.knownFiles = knownFiles
         self.onOpenFile = onOpenFile
         self.textColor = textColor
@@ -5979,7 +6059,7 @@ struct MarkdownContent: View {
                 return .systemAction
             })
             .markdownTheme(.deepSeek(compact: compact, scale: CGFloat(AppFontScale.effective(fontScale, followsSystem: fontFollowsSystem)),
-                textColor: textColor))
+                textColor: textColor, workspacePanel: workspacePanel))
             .markdownCodeSyntaxHighlighter(DSHCodeSyntaxHighlighter(dark: colorScheme == .dark))
             // MarkdownUI 会自行应用 Dynamic Type。主题已合并系统与应用倍率，避免重复缩放。
             .dynamicTypeSize(.large)
@@ -6911,17 +6991,26 @@ private enum ParsedMarkdownCache {
 }
 
 private extension Theme {
-    static func deepSeek(compact: Bool, scale: CGFloat, textColor: Color = .primary) -> Theme {
+    static func deepSeek(compact: Bool, scale: CGFloat, textColor: Color = .primary, workspacePanel: Bool = false) -> Theme {
         let inlineCodeFallback: Color? = if #available(iOS 18.0, *) {
             nil
         } else {
             DSHInlineCodeStyle.fallbackBackground
         }
-        return Theme.gitHub
+        let theme = workspacePanel ? Theme.gitHub
+            .heading1 { configuration in
+                configuration.label.markdownMargin(top: 0, bottom: 14)
+                    .markdownTextStyle { FontWeight(.bold); FontSize(.em(1.5625)) }
+            }
+            .heading2 { configuration in
+                configuration.label.markdownMargin(top: 16, bottom: 10)
+                    .markdownTextStyle { FontWeight(.bold); FontSize(.em(1.25)) }
+            } : Theme.gitHub
+        return theme
             .text {
                 ForegroundColor(textColor)
                 BackgroundColor(nil)
-                FontSize(UIFontMetrics.default.scaledValue(for: compact ? 13 : 17) * scale)
+                FontSize(UIFontMetrics.default.scaledValue(for: workspacePanel ? 16 : compact ? 13 : 17) * scale)
             }
             .code {
                 FontFamilyVariant(.monospaced)

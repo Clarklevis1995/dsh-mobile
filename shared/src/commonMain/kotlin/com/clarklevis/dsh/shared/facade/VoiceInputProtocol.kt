@@ -153,6 +153,7 @@ internal data class VoiceCatalogState(
             val recognitionLanguage = if ("auto" in languages) "auto" else selection?.voiceString("language")
             val preparation = provider?.get("preparation") as? JsonObject
             val phase = preparation?.voiceString("phase")
+            val signInRequired = preparation?.voiceString("reason") == "sign-in-required"
             val total = preparation?.number("totalBytes") ?: 0.0
             val completed = preparation?.number("completedBytes") ?: 0.0
             return VoiceCatalogState(
@@ -160,10 +161,14 @@ internal data class VoiceCatalogState(
                 providerId = providerId,
                 language = recognitionLanguage,
                 ready = available && phase in setOf("ready", "standby"),
-                canPrepare = available && provider != null,
+                canPrepare = available && provider != null && !signInRequired,
                 preparing = phase in setOf("checking", "downloading", "loading", "waking", "cancelling"),
                 progress = if (total > 0) (completed / total).coerceIn(0.0, 1.0) else 0.0,
-                error = if (available) preparation?.voiceString("message")?.let { UiMessage.raw(it) } else UiMessage("voice.pluginDisabled"),
+                error = when {
+                    !available -> UiMessage("voice.pluginDisabled")
+                    signInRequired -> UiMessage("voice.signInRequired")
+                    else -> preparation?.voiceString("message")?.let { UiMessage.raw(it) }
+                },
                 maxAudioBytes =
                     frame
                         .number("maxAudioBytes")

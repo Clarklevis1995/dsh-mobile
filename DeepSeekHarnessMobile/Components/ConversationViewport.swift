@@ -148,11 +148,12 @@ private struct ConversationImagePreviewItem {
     let name: String?
 }
 
-private struct ConversationContentHeightPreferenceKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
+private struct ConversationContentSizePreferenceKey: PreferenceKey {
+    static let defaultValue = CGSize.zero
 
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
+    static func reduce(value: inout CGSize, nextValue: () -> CGSize) {
+        let next = nextValue()
+        if next.height > value.height { value = next }
     }
 }
 
@@ -164,7 +165,7 @@ private struct TopPinnedConversationContent: View {
     let id: String
     let revision: Int
     let content: AnyView
-    var onHeightChange: ((CGFloat) -> Void)?
+    var onHeightChange: ((CGSize) -> Void)?
 
     var body: some View {
         content
@@ -179,14 +180,14 @@ private struct TopPinnedConversationContent: View {
             .background {
                 GeometryReader { proxy in
                     Color.clear.preference(
-                        key: ConversationContentHeightPreferenceKey.self,
-                        value: proxy.size.height
+                        key: ConversationContentSizePreferenceKey.self,
+                        value: proxy.size
                     )
                 }
             }
-            .onPreferenceChange(ConversationContentHeightPreferenceKey.self) { height in
-                guard height.isFinite, height > 0 else { return }
-                onHeightChange?(height)
+            .onPreferenceChange(ConversationContentSizePreferenceKey.self) { size in
+                guard size.width > 0, size.height.isFinite, size.height > 0 else { return }
+                onHeightChange?(size)
             }
             // A collection cell that crosses the window's bottom safe area
             // inherits the Home Indicator inset. That inset changes as the
@@ -316,6 +317,20 @@ final class ConversationViewportProxy {
 }
 
 /// UIKit 完成本次行高、bounds 与 inset 协调后，在该帧绘制前保位。
+/// ChatLayout 默认在 bounds 变化时沿用原行高。宽度变化时要求它在本次
+/// prepare 中重新自适应可见行，纯滚动和键盘高度变化仍走原来的快速路径。
+private final class ConversationChatLayout: CollectionViewChatLayout {
+    override func invalidationContext(forBoundsChange newBounds: CGRect) -> UICollectionViewLayoutInvalidationContext {
+        let context = super.invalidationContext(forBoundsChange: newBounds)
+        if let collectionView, collectionView.bounds.width != newBounds.width,
+           let metrics = context as? ChatLayoutInvalidationContext {
+            metrics.invalidateLayoutMetrics = true
+            metrics.invalidateItems(at: collectionView.indexPathsForVisibleItems)
+        }
+        return context
+    }
+}
+
 private final class ConversationCollectionView: UICollectionView {
     var didLayout: (() -> Void)?
 
@@ -344,7 +359,7 @@ final class ConversationViewportController: UIViewController, UICollectionViewDe
     var onHistoryPresented: (String, UUID, HistoryPresentationStamp) -> Void = { _, _, _ in }
 
     private lazy var chatLayout: CollectionViewChatLayout = {
-        let layout = CollectionViewChatLayout()
+        let layout = ConversationChatLayout()
         layout.delegate = self
         layout.settings.estimatedItemSize = CGSize(width: 390, height: 80)
         layout.settings.interItemSpacing = 0
@@ -1080,6 +1095,9 @@ final class ConversationViewportController: UIViewController, UICollectionViewDe
                         self?.cellHeightCache[
                             CellMeasurementKey(id: entry.id, revision: entry.revision, width: width)
                         ] = height
+                    },
+                    measureHeight: { width in
+                        UserMessageCell.estimatedHeight(for: userMessage, width: width)
                     }
                 )
                 cell.onOpenImagePreview = { [weak self] items, initialIndex in
@@ -2192,7 +2210,8 @@ final class ConversationViewportController: UIViewController, UICollectionViewDe
 
         var indexPaths: [IndexPath] = []
         for correction in corrections {
-            guard entriesByID[correction.id]?.revision == correction.revision else { continue }
+            guard entriesByID[correction.id]?.revision == correction.revision,
+                  abs(correction.width - chatLayout.layoutFrame.width) < 0.5 else { continue }
             let key = CellMeasurementKey(
                 id: correction.id,
                 revision: correction.revision,
@@ -3068,14 +3087,13 @@ final class HostedConversationCell: StableSelfSizingCollectionViewCell {
                 id: entry.id,
                 revision: entry.contentIdentityRevision,
                 content: entry.content,
-                onHeightChange: { [weak self] height in
+                onHeightChange: { [weak self] size in
                     guard let self, self.representedIdentity == identity else { return }
 #if DEBUG
                     if let expectedWarmGeneration, self.warmRootGeneration != expectedWarmGeneration { return }
 #endif
-                    let width = self.contentView.bounds.width
-                    guard width > 0 else { return }
-                    onHeightChange(width, height)
+                    // 回调可能比下一帧的 bounds 晚到，宽高必须来自同一轮布局。
+                    onHeightChange(size.width, size.height)
                 }
             )
         )
@@ -3351,6 +3369,7 @@ private final class UserMessageCell: StableSelfSizingCollectionViewCell {
     private let bubbleView = UIView()
     private let messageLabel = UILabel()
     private let copyButton = UIButton(type: .system)
+    private let actions = UIStackView()
     private var copyResetWorkItem: DispatchWorkItem?
     private var renderedImageLayout: [ImageLayout] = []
     private var renderedContainerWidthInPixels = 0
@@ -3361,16 +3380,23 @@ private final class UserMessageCell: StableSelfSizingCollectionViewCell {
     var onOpenImagePreview: (([ConversationImagePreviewItem], Int) -> Void)?
     private var onOpenFile: ((PresentedFile) -> Void)?
 
+    // UILabel 的中文禁则换行和 NSString.boundingRect 在临界宽度时可能相差一行。
+    // 使用与实际气泡相同的字体和排版器，保留一个物理像素给布局取整。
+    private static let sizingLabel: UILabel = {
+        let label = UILabel()
+        label.numberOfLines = 0
+        return label
+    }()
+
     static func estimatedHeight(for payload: ConversationViewportEntry.UserMessage, width: CGFloat) -> CGFloat {
         let horizontalBubbleInset: CGFloat = 34
         let horizontalTextPadding: CGFloat = 28
-        let maximumTextWidth = max(1, width - horizontalBubbleInset - horizontalTextPadding)
-        let textBounds = (payload.text as NSString).boundingRect(
-            with: CGSize(width: maximumTextWidth, height: .greatestFiniteMagnitude),
-            options: [.usesLineFragmentOrigin, .usesFontLeading],
-            attributes: [.font: UIFont.appPreferredFont(forTextStyle: .body)],
-            context: nil
-        )
+        let scale = UIScreen.main.scale
+        let maximumTextWidth = max(1, (floor(width * scale) - 1) / scale - horizontalBubbleInset - horizontalTextPadding)
+        sizingLabel.font = .appPreferredFont(forTextStyle: .body)
+        sizingLabel.text = payload.text
+        let textSize = sizingLabel.sizeThatFits(CGSize(width: maximumTextWidth, height: .greatestFiniteMagnitude))
+        sizingLabel.text = nil
         let imageHeight = previewSize(
             for: payload.images,
             availableWidth: width - horizontalBubbleInset
@@ -3384,8 +3410,8 @@ private final class UserMessageCell: StableSelfSizingCollectionViewCell {
         }
         if !payload.text.isEmpty {
             if contentHeight > 0 { contentHeight += 8 }
-            contentHeight += ceil(textBounds.height) + 20
-            if payload.showsCopyButton { contentHeight += 5 + 26 }
+            contentHeight += ceil(textSize.height) + 20
+            if payload.showsCopyButton { contentHeight += 5 + MessageActionLayout.height }
         }
         return ceil(24 + contentHeight)
     }
@@ -3431,7 +3457,16 @@ private final class UserMessageCell: StableSelfSizingCollectionViewCell {
         stack.addArrangedSubview(fileCards)
         stack.addArrangedSubview(bubbleView)
         bubbleView.addSubview(messageLabel)
-        stack.addArrangedSubview(copyButton)
+        actions.spacing = 0
+        actions.alignment = .center
+        // 列表已处理安全区，操作行只需要气泡右侧的固定缩进。
+        actions.insetsLayoutMarginsFromSafeArea = false
+        actions.isLayoutMarginsRelativeArrangement = true
+        actions.directionalLayoutMargins = NSDirectionalEdgeInsets(
+            top: 0, leading: 0, bottom: 0, trailing: MessageActionLayout.bubbleTrailingInset
+        )
+        actions.addArrangedSubview(copyButton)
+        stack.addArrangedSubview(actions)
         stack.setCustomSpacing(5, after: bubbleView)
 
         let provisionalBottom = stack.bottomAnchor.constraint(
@@ -3457,8 +3492,8 @@ private final class UserMessageCell: StableSelfSizingCollectionViewCell {
             messageLabel.leadingAnchor.constraint(equalTo: bubbleView.leadingAnchor, constant: 14),
             messageLabel.trailingAnchor.constraint(equalTo: bubbleView.trailingAnchor, constant: -14),
 
-            copyButton.widthAnchor.constraint(equalToConstant: 16),
-            copyButton.heightAnchor.constraint(equalToConstant: 26)
+            copyButton.widthAnchor.constraint(equalToConstant: MessageActionLayout.step),
+            copyButton.heightAnchor.constraint(equalToConstant: MessageActionLayout.height)
         ])
         updateBubbleColors()
     }
@@ -3492,7 +3527,7 @@ private final class UserMessageCell: StableSelfSizingCollectionViewCell {
             messageLabel.text = payload.text
         }
         bubbleView.isHidden = payload.text.isEmpty
-        copyButton.isHidden = payload.text.isEmpty || !payload.showsCopyButton
+        actions.isHidden = payload.text.isEmpty || !payload.showsCopyButton
         applyImages(payload.images, containerWidth: containerWidth)
         applyFiles(payload.files, containerWidth: containerWidth)
     }
@@ -3639,7 +3674,7 @@ private final class UserMessageCell: StableSelfSizingCollectionViewCell {
 
     private func showCopied(_ copied: Bool) {
         let image = copied
-            ? UIImage(systemName: "checkmark", withConfiguration: UIImage.SymbolConfiguration(weight: .semibold))
+            ? UIImage(systemName: "checkmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold, scale: .medium))
             : UIImage(named: "CopyMessage")?.withRenderingMode(.alwaysTemplate)
         copyButton.setImage(image, for: .normal)
         copyButton.tintColor = copied
@@ -4083,7 +4118,7 @@ final class DebugPreparedConversationHost {
         carrier.isUserInteractionEnabled = false
         host = UIHostingController(rootView: AnyView(TopPinnedConversationContent(id: entry.id,
             revision: entry.contentIdentityRevision, content: entry.content,
-            onHeightChange: { [weak relay] in relay?.report($0) })))
+            onHeightChange: { [weak relay] in relay?.report($0.height) })))
         if #available(iOS 16.4, *) { host.safeAreaRegions = [] }
         host.view.backgroundColor = .clear
         host.view.clipsToBounds = entry.clipsContentToBounds

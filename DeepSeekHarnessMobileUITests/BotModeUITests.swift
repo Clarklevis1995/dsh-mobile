@@ -1079,6 +1079,19 @@ final class BotDesignUITests: XCTestCase {
         XCTAssertTrue(short.waitForExistence(timeout: 5))
         XCTAssertTrue(shortReply.exists)
         XCTAssertTrue(long.exists)
+        // 样例包含三条发送消息和两条 Agent 回复。
+        let speech = app.buttons.matching(NSPredicate(format: "label == %@", "朗读"))
+        XCTAssertEqual(speech.count, 2)
+        let button = speech.firstMatch
+        let original = button.frame
+        button.tap()
+        let pause = app.buttons.matching(NSPredicate(format: "label == %@", "暂停朗读")).firstMatch
+        XCTAssertTrue(pause.waitForExistence(timeout: 3))
+        XCTAssertEqual(pause.frame, original)
+        pause.tap()
+        XCTAssertTrue(pause.waitForNonExistence(timeout: 3))
+        XCTAssertEqual(speech.count, 2)
+        XCTAssertEqual(button.frame, original)
         XCTAssertLessThan(short.frame.width, 80, "短消息应按内容收缩")
         if UIDevice.current.userInterfaceIdiom == .pad {
             for landscape in [true, false] {

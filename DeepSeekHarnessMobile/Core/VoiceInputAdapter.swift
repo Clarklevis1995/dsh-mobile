@@ -8,11 +8,13 @@ import OSLog
 /// 平台层只执行共享 Store 的 effect；不自行判定 ASR 状态或拼接草稿。
 @MainActor
 final class VoiceInputAdapter: ObservableObject {
+    let output = SpeechOutputAdapter()
     private let shared: SharedVoiceInputStore
     @Published private(set) var toastMessage: String?
     private var toastDismissal: Task<Void, Never>?
     @Published private(set) var state: SharedVoiceInputSnapshot
     var onDraftUpdate: ((String) -> Void)?
+    var onSubmitTranscript: ((_ context: String, _ text: String) -> Void)?
     private weak var gateway: GatewayClient?
     private var connectionObservation: AnyCancellable?
     private var ticker: Task<Void, Never>?
@@ -52,7 +54,7 @@ final class VoiceInputAdapter: ObservableObject {
         self.shared = shared
         state = shared.snapshot()
         NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification).sink { [weak self] _ in
-            Task { @MainActor in guard let self else { return }; self.apply(self.shared.suspendCapture()) }
+            Task { @MainActor in guard let self else { return }; self.output.stop(); self.apply(self.shared.suspendCapture()) }
         }.store(in: &activityObservations)
         NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification).sink { [weak self] _ in
             Task { @MainActor in guard let self else { return }; self.apply(self.shared.resumeCapture()) }
@@ -61,13 +63,22 @@ final class VoiceInputAdapter: ObservableObject {
     private var now: Int64 { Int64(ProcessInfo.processInfo.systemUptime * 1000) }
     func bind(_ gateway: GatewayClient) {
         self.gateway = gateway
+        output.bind(gateway)
+        output.beforePlayback = { [weak self] in
+            guard let self, !self.state.active else { return false }
+            self.setVoiceMode(false)
+            return true
+        }
+        gateway.onSpeechOutputFrame = { [weak self] json in self?.output.accept(json) }
         gateway.onSpeechFrame = { [weak self] json in self?.accept(json) }
         connectionObservation = gateway.$state.sink { [weak self] connection in
             guard let self, !connection.isConnected else { return }
+            self.output.connection(false)
             self.apply(self.shared.connectionChanged(connected: false, supported: false))
         }
     }
     func hello(_ capabilities: [String]) {
+        output.connection(capabilities.contains("speech-output-v1"))
         apply(shared.connectionChanged(connected: true, supported: capabilities.contains("speech-input-v1")))
     }
     func open(context: String, draft: String) {
@@ -76,7 +87,10 @@ final class VoiceInputAdapter: ObservableObject {
     }
     func draftChanged(_ text: String) { apply(shared.draftChanged(value: text)) }
     func keyboardChanged(_ visible: Bool) { apply(shared.keyboardChanged(visible: visible)) }
-    func setVoiceMode(_ enabled: Bool) { apply(shared.setVoiceMode(enabled: enabled)) }
+    func setVoiceMode(_ enabled: Bool) {
+        if enabled { output.stop() }
+        apply(shared.setVoiceMode(enabled: enabled))
+    }
     func touchDown() {
         startFeedback.prepare()
         apply(shared.touchDown(nowMilliseconds: now, microphoneGranted: permissionGranted()))
@@ -86,12 +100,14 @@ final class VoiceInputAdapter: ObservableObject {
     func move(_ distance: CGFloat) { apply(shared.pointerMoved(verticalDistance: Float(distance))) }
     func release() { apply(shared.release(nowMilliseconds: now)) }
     func cancel() { apply(shared.cancel()) }
-    func leave() { apply(shared.leave()); toastDismissal?.cancel(); toastMessage = nil; onDraftUpdate = nil }
+    func leave() { apply(shared.leave()); toastDismissal?.cancel(); toastMessage = nil; onDraftUpdate = nil; onSubmitTranscript = nil }
     func prepare() { apply(shared.prepare()) }
     func insertPending() { apply(shared.insertPending()) }
     func dismissAlert() { apply(shared.dismissAlert()) }
     func dismissFeedback() { apply(shared.dismissFeedback()) }
-    func accept(_ json: String) { apply(shared.acceptJson(json: json)) }
+    func accept(_ json: String) {
+        apply(shared.acceptJson(json: json))
+    }
 
     private func apply(_ transition: SharedVoiceInputTransition) {
         // 等值 snapshot 不重新发布，避免转写等待期的时钟重绘整个对话页面。
@@ -99,7 +115,13 @@ final class VoiceInputAdapter: ObservableObject {
         captureRequests.setVoiceMode(transition.snapshot.voiceMode && !transition.snapshot.keyboardVisible)
         if state != transition.snapshot { state = transition.snapshot }
         if previousPhase != state.phase { traceVoiceInputLatency("state-\(state.phase)") }
-        if let text = transition.draftUpdate { onDraftUpdate?(text) }
+        if let text = transition.draftUpdate {
+            if let context = transition.submitContext, let onSubmitTranscript {
+                onSubmitTranscript(context, text)
+            } else {
+                onDraftUpdate?(text)
+            }
+        }
         for request in transition.requests { gateway?.sendRequestPayload(request.payload) }
         for effect in transition.effects {
             switch effect.action {
@@ -495,4 +517,99 @@ private func traceVoiceHaptic(_ cue: String) {
     let allowed = AVAudioSession.sharedInstance().allowHapticsAndSystemSoundsDuringRecording
     voiceInputLatencyLogger.notice("VoiceInputHaptic cue=\(cue) recordingAllowed=\(allowed)")
 #endif
+}
+
+/// 仅处理原生音频会话和播放。分段、预取、取消和请求关联由共享层维护。
+@MainActor
+final class SpeechOutputAdapter: ObservableObject {
+    private let shared = SharedSpeechOutputStore()
+    private weak var gateway: GatewayClient?
+    private var engine: AVAudioEngine?
+    private var player: AVAudioPlayerNode?
+    private var timeout: Task<Void, Never>?
+    private var interruptions: AnyCancellable?
+    @Published private(set) var activeID: String?
+    @Published var error: String?
+    var beforePlayback: (() -> Bool)?
+
+    func bind(_ gateway: GatewayClient) {
+        self.gateway = gateway
+        interruptions = NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)
+            .sink { [weak self] _ in Task { @MainActor in self?.stop() } }
+    }
+
+    func connection(_ available: Bool) { apply(shared.connectionChanged(available: available)) }
+    func stop() { apply(shared.stop()) }
+    func toggle(_ id: String, _ texts: [String]) {
+        guard activeID == id || beforePlayback?() != false else { return }
+        apply(shared.toggle(id: id, texts: texts))
+    }
+
+    func accept(_ json: String) {
+        apply(shared.acceptJson(json: json))
+    }
+
+    private func apply(_ change: SpeechOutputTransition) {
+        if change.stopPlayer {
+            timeout?.cancel()
+            player?.stop()
+            engine?.stop()
+            if engine != nil { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
+            player = nil
+            engine = nil
+        }
+        if change.pausePlayer { player?.pause() }
+        if change.resumePlayer { player?.play() }
+        let playingID = change.paused ? nil : change.activeId
+        if activeID != playingID { activeID = playingID }
+        if let message = change.error { error = message.localized }
+        for request in change.requests {
+            gateway?.sendRequestPayload(request.payload)
+            if request.requestType == "speech-synthesize" {
+                timeout?.cancel()
+                let id = request.correlationId
+                timeout = Task { [weak self] in
+                    do { try await Task.sleep(for: .seconds(65)) } catch { return }
+                    guard let self else { return }
+                    self.apply(self.shared.failed(requestId: id, code: nil))
+                }
+            }
+        }
+        if let pcm = change.pcmBase64 {
+            do { try play(pcm) } catch { apply(shared.finished(success: false)) }
+        }
+    }
+
+    private func play(_ pcm: String) throws {
+        guard let data = Data(base64Encoded: pcm), !data.isEmpty, data.count.isMultiple(of: 2),
+              let format = AVAudioFormat(standardFormatWithSampleRate: 24_000, channels: 1),
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(data.count / 2)),
+              let samples = buffer.floatChannelData?[0] else { throw CocoaError(.fileReadCorruptFile) }
+        buffer.frameLength = buffer.frameCapacity
+        data.withUnsafeBytes { bytes in
+            for (i, sample) in bytes.bindMemory(to: Int16.self).enumerated() {
+                samples[i] = Float(Int16(littleEndian: sample)) / 32768
+            }
+        }
+        if engine == nil {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback, mode: .spokenAudio)
+            try session.setActive(true)
+            let engine = AVAudioEngine()
+            let node = AVAudioPlayerNode()
+            self.engine = engine
+            self.player = node
+            engine.attach(node)
+            engine.connect(node, to: engine.mainMixerNode, format: format)
+            try engine.start()
+        }
+        guard let player else { throw CocoaError(.fileReadUnknown) }
+        player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self, weak player] _ in
+            Task { @MainActor in
+                guard let self, let player, self.player === player else { return }
+                self.apply(self.shared.finished(success: true))
+            }
+        }
+        player.play()
+    }
 }

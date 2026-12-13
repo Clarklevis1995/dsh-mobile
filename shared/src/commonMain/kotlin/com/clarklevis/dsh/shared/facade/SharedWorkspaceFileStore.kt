@@ -562,7 +562,7 @@ private fun requireIdentifier(value: String, name: String) {
     require(value.isNotBlank() && value.none { it.isWhitespace() || it.isISOControl() }) { "$name-invalid" }
 }
 
-private fun normalizeRelativePath(value: String?, allowRoot: Boolean): String {
+internal fun normalizeRelativePath(value: String?, allowRoot: Boolean): String {
     val normalized = value?.trim().orEmpty().ifEmpty { "." }
     if (normalized == ".") {
         require(allowRoot) { "path-empty" }

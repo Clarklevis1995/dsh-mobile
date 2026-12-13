@@ -29,6 +29,7 @@ internal fun ComposerMorphLayout(
     expanded: Boolean,
     modifier: Modifier = Modifier,
     keepActionWhenCollapsed: Boolean = false,
+    centerEditor: Boolean = false,
     leading: @Composable () -> Unit,
     editor: @Composable () -> Unit,
     tools: @Composable () -> Unit,
@@ -75,8 +76,9 @@ internal fun ComposerMorphLayout(
         layout(width, height) {
             val rowY = height - bottom - rowHeight
             leadingItem.placeRelative(0, rowY + (rowHeight - leadingSize) / 2)
-            // 与 iOS 一致：hint 和正文始终顶部对齐，居中偏移只由动画进度控制。
-            val compactTextTop = ((rowHeight - textLineHeight) / 2f).coerceAtLeast(0f)
+            // 语音标签内部已经居中，按实测高度对齐按钮。文字编辑器按首行定位。
+            val contentHeight = if (centerEditor) editorItem.height.toFloat() else textLineHeight
+            val compactTextTop = ((rowHeight - contentHeight) / 2f).coerceAtLeast(0f)
             editorItem.placeRelative((leadingSpace * (1f - progress)).roundToInt(),
                 top + (compactTextTop * (1f - progress)).roundToInt())
             // 工具随展开收起；停止操作可独立保留在收起状态。

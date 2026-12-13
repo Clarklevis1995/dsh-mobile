@@ -98,7 +98,8 @@ internal sealed interface ConversationTimelineEntry {
     data class AssistantFooter(
         val messageId: String,
         val text: String,
-        val files: List<com.clarklevis.dsh.shared.protocol.PresentedFile> = emptyList()
+        val files: List<com.clarklevis.dsh.shared.protocol.PresentedFile> = emptyList(),
+        val speech: List<String>? = null
     ) : ConversationTimelineEntry {
         override val id: String = "assistant:$messageId:footer"
         override val contentType = ConversationDisplayContentType.ASSISTANT_FOOTER
@@ -112,6 +113,14 @@ internal fun makeConversationTimelineEntries(
     sourceSessionId: String? = null,
     isSearchContext: Boolean = false
 ): List<ConversationTimelineEntry> = buildList {
+    val speech = com.clarklevis.dsh.shared.facade.SpeechReplyGroups()
+    entries.filterIsInstance<ConversationDisplayEntry.Message>().forEach { (item) ->
+        when (item.kind) {
+            ConversationItemKind.USER -> speech.user()
+            ConversationItemKind.ASSISTANT -> speech.assistant(item.id, item.text)
+            else -> Unit
+        }
+    }
     entries.forEach { entry ->
         val item = (entry as? ConversationDisplayEntry.Message)?.item
         if (
@@ -168,7 +177,7 @@ internal fun makeConversationTimelineEntries(
             }
         }
         if (item.id != activeStreamingAssistantMessageId || item.files.isNotEmpty()) {
-            add(ConversationTimelineEntry.AssistantFooter(item.id, item.text, item.files))
+            add(ConversationTimelineEntry.AssistantFooter(item.id, item.text, item.files, speech.reply(item.id)))
         }
     }
 }

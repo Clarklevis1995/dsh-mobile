@@ -1,5 +1,18 @@
 package com.clarklevis.dsh.android.ui
 
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import com.clarklevis.dsh.shared.facade.WorkspaceSplit
 import androidx.annotation.DrawableRes
 import android.os.Build
 import android.content.pm.PackageManager
@@ -198,6 +211,8 @@ import com.clarklevis.dsh.android.platform.AndroidAttachmentThumbnailer
 import com.clarklevis.dsh.android.platform.AndroidImagePreprocessor
 import com.clarklevis.dsh.android.platform.AndroidPreparedImage
 import com.clarklevis.dsh.shared.facade.BotErrorCallout
+import com.clarklevis.dsh.android.platform.AndroidVoiceInputAdapter
+import com.clarklevis.dsh.android.platform.AndroidSpeechOutput
 import com.clarklevis.dsh.shared.facade.VoiceInputInteraction
 import com.clarklevis.dsh.shared.gateway.GatewayConnectionState
 import com.clarklevis.dsh.shared.projection.ConversationItem
@@ -241,8 +256,10 @@ internal fun ConversationScreen(
             }
         }
     } else null
-    androidx.compose.runtime.CompositionLocalProvider(LocalMessageQuote provides quote) {
-        ConversationScreenContent(stateHolder, onPickImage, onBack, onPickFile, onPlugins, onScheduledTasks, onSettings, onConnectors, onTakePhoto)
+    SpeechOutputHost(stateHolder.voiceInput.output, stateHolder.snapshot.selectedSessionId) {
+        androidx.compose.runtime.CompositionLocalProvider(LocalMessageQuote provides quote) {
+            ConversationScreenContent(stateHolder, onPickImage, onBack, onPickFile, onPlugins, onScheduledTasks, onSettings, onConnectors, onTakePhoto)
+        }
     }
 }
 
@@ -277,15 +294,61 @@ private fun ConversationScreenContent(
         }
     }
     var showStats by remember { mutableStateOf(false) }
-    var showWorkspaceFiles by remember { mutableStateOf(false) }
-    var workspaceInitialPath by remember { mutableStateOf<String?>(null) }
+    val sessionId = stateHolder.snapshot.selectedSessionId
+    var showWorkspaceFiles by rememberSaveable(sessionId) { mutableStateOf(false) }
+    var workspaceDirectoryPath by rememberSaveable(sessionId) { mutableStateOf<String?>(null) }
+    var share by rememberSaveable(sessionId) { mutableStateOf(WorkspaceSplit.DEFAULT_SHARE) }
+    val preview = stateHolder.workspaceFilePreviewRequest?.takeIf { it.botChatId == null && it.sessionId == sessionId }
+    val hinge = LocalWorkspaceHinge.current
+    val density = LocalDensity.current
+    val insets = WindowInsets.safeDrawing.asPaddingValues()
+    val leftInset = insets.calculateLeftPadding(androidx.compose.ui.unit.LayoutDirection.Ltr)
+    val rightInset = insets.calculateRightPadding(androidx.compose.ui.unit.LayoutDirection.Ltr)
+    val width = ((hinge?.let { it.left + it.right } ?: adaptiveWindowSize().width) - leftInset - rightInset).value.toDouble()
+    val eligible = sessionId != null && if (hinge != null) {
+        WorkspaceSplit.fitsHinge((hinge.left - leftInset).value.toDouble(), (hinge.right - rightInset).value.toDouble())
+    } else {
+        LocalConfiguration.current.smallestScreenWidthDp >= 600
+    }
+    val panelWidth = hinge?.let { it.right - rightInset } ?: WorkspaceSplit.filesWidth(width, eligible, share).dp
+    val canSplit = eligible && panelWidth > 0.dp
+    var fullPreview by rememberSaveable(preview?.id) { mutableStateOf(!canSplit) }
+    val split = canSplit && (if (preview != null) !fullPreview else showWorkspaceFiles)
+    val expansion by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (split) 1f else 0f, animationSpec = tween(if (hinge == null) 240 else 0),
+        label = "workspace split"
+    )
+    val reserved = (panelWidth + (hinge?.gap ?: 0.dp)) * expansion
+    DisposableEffect(hinge, split) {
+        hinge?.span?.invoke(split)
+        onDispose { hinge?.span?.invoke(false) }
+    }
+    LaunchedEffect(canSplit) {
+        if (!canSplit) {
+            if (preview != null) fullPreview = true
+            showWorkspaceFiles = false
+        }
+    }
+    val inSheet = !canSplit && showWorkspaceFiles
+    val closePanel: () -> Unit = {
+        if (preview != null || stateHolder.workspaceFileDownloadProgress != null) stateHolder.cancelWorkspaceFileDownload()
+        showWorkspaceFiles = false
+    }
+    val openDirectory: (String?) -> Unit = { path ->
+        if (preview != null) stateHolder.cancelWorkspaceFileDownload()
+        workspaceDirectoryPath = path
+        showWorkspaceFiles = true
+    }
+    val backToDirectory: (() -> Unit)? = if (split && preview != null) ({
+        openDirectory(stateHolder.previewDirectory(preview.sessionId, preview.path))
+    }) else null
     LaunchedEffect(stateHolder.conversationDirectoryPath) {
         val path = stateHolder.conversationDirectoryPath ?: return@LaunchedEffect
         if (stateHolder.conversationDirectorySessionId != stateHolder.snapshot.selectedSessionId) {
             stateHolder.consumeConversationDirectoryPath()
             return@LaunchedEffect
         }
-        workspaceInitialPath = path
+        workspaceDirectoryPath = path
         stateHolder.consumeConversationDirectoryPath()
         showWorkspaceFiles = true
     }
@@ -318,7 +381,7 @@ private fun ConversationScreenContent(
         }
     }
 
-    val compactHeader = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() } < 600.dp
+    val compactHeader = width.dp - (if (split) panelWidth else 0.dp) < 600.dp
     val headerMode: @Composable () -> Unit = {
         ConversationHeaderMode(
             title = agentPresetDisplayName(agentPresetId, agentPresetName),
@@ -342,103 +405,150 @@ private fun ConversationScreenContent(
         )
     }
 
-    DshMenuBackdropHost { backdropModifier ->
-        ConversationPagerChrome(
-            pagerState = pagerState,
-            sessionId = stateHolder.snapshot.selectedSessionId,
-            onSelectPage = selectPage,
-            modifier = backdropModifier.testTag("conversation-screen"),
-            topBar = {
-                ConversationTopBar(
-                    title = {
-                        ConversationPageTitle(title, pagerState.currentPage, status = if (compactHeader) headerMode else null)
-                    },
-                    navigationIcon = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            TopBarCircleButton(
-                                iconRes = R.drawable.ic_back_chevron,
-                                description = appText("返回"),
-                                onClick = {
-                                    dismissInput()
-                                    onBack()
-                                },
-                                modifier = Modifier.padding(start = 8.dp, end = 8.dp)
-                            )
-                            if (!compactHeader) {
-                                sidebarEntry()
-                                Spacer(Modifier.width(14.dp))
-                            }
-                        }
-                    },
-                    actions = {
-                        if (!compactHeader) {
-                            Box(Modifier.padding(start = 4.dp, end = 8.dp)) { headerMode() }
-                        }
-                        if (stateHolder.teamSnapshot.visible) {
-                            TeamEntryButton(stateHolder)
-                            Spacer(Modifier.width(8.dp))
-                        }
-                        if (compactHeader) {
-                            sidebarEntry()
-                            Spacer(Modifier.width(8.dp))
-                        }
-                        ConversationMoreMenu(
-                            teamMode = stateHolder.teamMode,
-                            onSetTeamEnabled = { stateHolder.setTeamModeEnabled(it) },
-                            canBrowseFiles = stateHolder.snapshot.selectedSessionId != null &&
-                                stateHolder.gatewayState.connection == GatewayConnectionState.CONNECTED &&
-                                "file-downloads" in stateHolder.gatewayState.capabilities,
-                            onBrowseFiles = {
-                                workspaceInitialPath = null
-                                showWorkspaceFiles = true
+    Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
+        Box(Modifier.fillMaxSize().padding(end = reserved)) {
+            DshMenuBackdropHost { backdropModifier ->
+                ConversationPagerChrome(
+                    pagerState = pagerState,
+                    sessionId = stateHolder.snapshot.selectedSessionId,
+                    onSelectPage = selectPage,
+                    modifier = backdropModifier.testTag("conversation-screen"),
+                    topBar = {
+                        ConversationTopBar(
+                            title = {
+                                ConversationPageTitle(title, pagerState.currentPage, status = if (compactHeader) headerMode else null)
                             },
-                            canShowStats = stateHolder.snapshot.selectedSessionId != null,
-                            onShowStats = {
-                                dismissInput()
-                                showStats = true
+                            navigationIcon = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    TopBarCircleButton(
+                                        iconRes = R.drawable.ic_back_chevron,
+                                        description = appText("返回"),
+                                        onClick = {
+                                            dismissInput()
+                                            onBack()
+                                        },
+                                        modifier = Modifier.padding(start = 8.dp, end = 8.dp)
+                                    )
+                                    if (!compactHeader || split) {
+                                        sidebarEntry()
+                                        Spacer(Modifier.width(14.dp))
+                                    }
+                                }
+                            },
+                            actions = {
+                                if (!compactHeader) {
+                                    Box(Modifier.padding(start = 4.dp, end = 8.dp)) { headerMode() }
+                                }
+                                if (stateHolder.teamSnapshot.visible) {
+                                    TeamEntryButton(stateHolder)
+                                    Spacer(Modifier.width(8.dp))
+                                }
+                                if (compactHeader && !split) {
+                                    sidebarEntry()
+                                    Spacer(Modifier.width(8.dp))
+                                }
+                                if (canSplit) {
+                                    TopBarCircleButton(
+                                        description = appText("工作区文件"),
+                                        onClick = { if (split) closePanel() else openDirectory(null) },
+                                        modifier = Modifier.testTag("workspace-split-toggle").semantics { selected = split }
+                                    ) {
+                                        Icon(painterResource(R.drawable.ic_workspace_split), null, Modifier.size(24.dp),
+                                            tint = if (split) Color(0xFF007AFF) else dshGlassForeground())
+                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                }
+                                ConversationMoreMenu(
+                                    teamMode = stateHolder.teamMode,
+                                    onSetTeamEnabled = { stateHolder.setTeamModeEnabled(it) },
+                                    canBrowseFiles = stateHolder.snapshot.selectedSessionId != null &&
+                                        stateHolder.gatewayState.connection == GatewayConnectionState.CONNECTED &&
+                                        "file-downloads" in stateHolder.gatewayState.capabilities,
+                                    onBrowseFiles = { openDirectory(null) },
+                                    canShowStats = stateHolder.snapshot.selectedSessionId != null,
+                                    onShowStats = {
+                                        dismissInput()
+                                        showStats = true
+                                    }
+                                )
+                                Spacer(Modifier.width(8.dp))
                             }
                         )
-                        Spacer(Modifier.width(8.dp))
                     }
-                )
-            }
-        ) { page, topContentInset ->
-            if (page == 0) {
-                ConversationPage(
-                    stateHolder = stateHolder,
-                    onPickImage = onPickImage,
-                    onPickFile = onPickFile,
-                    onTakePhoto = onTakePhoto,
-                    onDismissInput = dismissInput,
-                    topContentInset = topContentInset
-                )
-            } else {
-                Box(Modifier.fillMaxSize().padding(top = topContentInset).navigationBarsPadding()) {
-                    TrajectoryPage(
-                        nodes = stateHolder.trajectoryNodes,
-                        isActive = pagerState.currentPage == 1
-                    )
+                ) { page, topContentInset ->
+                    if (page == 0) {
+                        ConversationPage(
+                            stateHolder = stateHolder,
+                            onPickImage = onPickImage,
+                            onPickFile = onPickFile,
+                            onTakePhoto = onTakePhoto,
+                            onDismissInput = dismissInput,
+                            topContentInset = topContentInset
+                        )
+                    } else {
+                        Box(Modifier.fillMaxSize().padding(top = topContentInset).navigationBarsPadding()) {
+                            TrajectoryPage(
+                                nodes = stateHolder.trajectoryNodes,
+                                isActive = pagerState.currentPage == 1
+                            )
+                        }
+                    }
                 }
             }
         }
-    }
-    stateHolder.voiceInput.state.alertMessage?.let { message ->
-        DshAlertDialog(
-            title = appText("语音输入暂不可用"),
-            message = appText(message),
-            confirmLabel = appText("知道了"),
-            onConfirm = stateHolder.voiceInput::dismissAlert,
-            onDismissRequest = stateHolder.voiceInput::dismissAlert
-        )
+        Box(Modifier.align(Alignment.CenterEnd).fillMaxHeight()
+            .then(if (split) Modifier.width(panelWidth) else Modifier.fillMaxWidth())
+            .offset(x = if (split) panelWidth * (1f - expansion) else 0.dp)
+            .then(if (split || preview != null && !inSheet) Modifier.background(MaterialTheme.colorScheme.surface)
+                .statusBarsPadding().navigationBarsPadding() else Modifier)) {
+            if (split && preview == null) {
+                WorkspaceFileBrowser(
+                    stateHolder, workspaceDirectoryPath, onPanelNavigate = openDirectory, onDismiss = closePanel
+                )
+            }
+            WorkspaceFilePreviewHost(
+                stateHolder, inlinePanel = !inSheet, onPanelBack = backToDirectory,
+                onClose = if (inSheet) null else closePanel
+            )
+        }
+        if (split && hinge == null) {
+            val current = panelWidth.value.toDouble()
+            fun resize(target: Double) {
+                share = WorkspaceSplit.filesWidth(width, true, target / width) / width
+            }
+            Box(Modifier.align(Alignment.CenterEnd).offset(x = 22.dp - reserved)
+                .width(44.dp).fillMaxHeight().statusBarsPadding().navigationBarsPadding(),
+                contentAlignment = Alignment.Center) {
+                Box(Modifier.width(0.5.dp).fillMaxHeight().background(MaterialTheme.colorScheme.onSurface.copy(alpha = .14f)))
+                Box(Modifier.size(44.dp, 120.dp).testTag("workspace-split-divider")
+                    .semantics {
+                        contentDescription = appText("工作区文件")
+                        progressBarRangeInfo = ProgressBarRangeInfo(current.toFloat(),
+                            WorkspaceSplit.filesWidth(width, true, 0.0).toFloat()..WorkspaceSplit.filesWidth(width, true, 1.0).toFloat())
+                        setProgress { resize(it.toDouble()); true }
+                    }
+                    .draggable(rememberDraggableState { delta ->
+                        resize(WorkspaceSplit.filesWidth(width, true, share) - delta / density.density)
+                    }, Orientation.Horizontal), contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(4.dp, 44.dp).background(Color(0xFFBFC4CD), CircleShape))
+                }
+            }
+        }
+        BackHandler(enabled = split || preview != null && !inSheet) {
+            when {
+                backToDirectory != null -> backToDirectory()
+                split && preview == null && stateHolder.workspaceFilePath != "." ->
+                    openDirectory(WorkspaceSplit.parent(stateHolder.workspaceFilePath, null))
+                else -> closePanel()
+            }
+        }
     }
     TeamModeDisableConfirmation(stateHolder)
     if (showStats) {
         SessionStatsSheet(stateHolder.snapshot.statsSnapshot) { showStats = false }
     }
-    WorkspaceFilePreviewHost(stateHolder)
-
-    if (showWorkspaceFiles) {
-        WorkspaceFilesBottomSheet(stateHolder, initialPath = workspaceInitialPath) { showWorkspaceFiles = false }
+    if (inSheet) {
+        WorkspaceFileBrowser(stateHolder, initialPath = workspaceDirectoryPath) { showWorkspaceFiles = false }
     }
     stateHolder.genuiDetails?.let { details ->
         GenuiDetailsSheet(details, stateHolder::dismissGenuiDetails)
@@ -780,22 +890,7 @@ private fun ConversationPage(
                     }
                 }
             }
-            AnimatedVisibility(
-                visible = stateHolder.voiceInput.state.overlayVisible,
-                modifier = Modifier.align(Alignment.BottomCenter)
-                    .fillMaxWidth().height(adaptiveWindowSize().height * VoiceInputInteraction.OVERLAY_HEIGHT_FRACTION.toFloat()).zIndex(3f),
-                enter = fadeIn(tween(VoiceInputInteraction.OVERLAY_FADE_IN_MILLISECONDS, easing = LinearOutSlowInEasing)) +
-                    slideInVertically(
-                        animationSpec = tween(VoiceInputInteraction.OVERLAY_FADE_IN_MILLISECONDS, easing = LinearOutSlowInEasing),
-                        initialOffsetY = { with(density) { VoiceInputInteraction.OVERLAY_ENTER_OFFSET.dp.roundToPx() } }
-                    ),
-                exit = fadeOut(tween(VoiceInputInteraction.OVERLAY_FADE_OUT_MILLISECONDS))
-            ) {
-                VoiceInputPanel(
-                    voice = stateHolder.voiceInput,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
+            VoiceOverlay(stateHolder.voiceInput)
         }
     }
     imagePreview?.let { request ->
@@ -1423,6 +1518,7 @@ private fun ConversationTimeline(
                                     FileReferenceCard(
                                         path = file.path,
                                         description = file.description,
+                                        selected = stateHolder.workspaceFilePreviewRequest?.path == file.path,
                                         onClick = {
                                             selectedSessionId?.let { session ->
                                                 stateHolder.openConversationFile(stateHolder.gatewayLocalId, session, file.path)
@@ -1430,7 +1526,7 @@ private fun ConversationTimeline(
                                         }
                                     )
                                 }
-                                AssistantMessageActions(entry.text)
+                                AssistantMessageActions(entry.text, entry.messageId, entry.speech)
                             }
                         }
                     }
@@ -1709,33 +1805,7 @@ private fun Composer(
         }
     }
     val focusManager = LocalFocusManager.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-    val microphonePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { voice.permissionResult(it) }
-    DisposableEffect(voice, lifecycleOwner, hapticView) {
-        voice.onPermissionNeeded = { microphonePermission.launch(Manifest.permission.RECORD_AUDIO) }
-        voice.onHapticFeedback = { cue ->
-            val feedbackType = when (cue) {
-                "hapticStart" -> HapticFeedbackConstants.LONG_PRESS
-                "hapticCancel" -> HapticFeedbackConstants.CLOCK_TICK
-                "hapticRelease" -> HapticFeedbackConstants.KEYBOARD_TAP
-                else -> null
-            }
-            feedbackType?.let { hapticView.performHapticFeedback(it) }
-        }
-        voice.onDraftUpdate = { stateHolder.composerText = it }
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_PAUSE) voice.suspendCapture()
-            if (event == Lifecycle.Event.ON_RESUME) voice.resumeCapture()
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-            voice.leave()
-            voice.onPermissionNeeded = null
-            voice.onDraftUpdate = null
-            voice.onHapticFeedback = null
-        }
-    }
+    VoiceInputBinding(voice, stateHolder::submitVoiceTranscript) { stateHolder.composerText = it }
     LaunchedEffect(voice.state.inputBlocked, voice.state.voiceMode) {
         if (voice.state.inputBlocked || voice.state.voiceMode) {
             focusManager.clearFocus(force = true)
@@ -1764,7 +1834,7 @@ private fun Composer(
         }
     }
     var inputIsFocused by remember { mutableStateOf(false) }
-    val composerExpanded = inputIsFocused || voice.state.voiceMode || voice.state.inputBlocked || voice.state.pendingTranscript != null
+    val composerExpanded = inputIsFocused || voice.state.inputBlocked || voice.state.pendingTranscript != null
     val hasComposerAttachments = stateHolder.preparedImages.isNotEmpty() || stateHolder.fileUploads.preparing ||
         stateHolder.fileUploads.drafts.isNotEmpty()
     val quoteCount = draftQuotes.orEmpty().count { it.type == "quote" }
@@ -1886,7 +1956,8 @@ private fun Composer(
                 ) {
                     ComposerMorphLayout(
                         expanded = composerExpanded,
-                        keepActionWhenCollapsed = stateHolder.showsSessionStopButton || composerHasContent,
+                        keepActionWhenCollapsed = voice.state.supported || voice.state.voiceMode || stateHolder.showsSessionStopButton || composerHasContent,
+                        centerEditor = voice.state.voiceMode,
                         modifier = Modifier.testTag("composer-morph-layout"),
                         leading = {
                             ConversationAttachmentMenu(
@@ -1911,7 +1982,7 @@ private fun Composer(
                             val commandToken = stateHolder.slashCommands.commandToken
                             val commandHint = stateHolder.slashCommands.argumentHint
                             if (voice.state.voiceMode) {
-                                VoiceHoldInput(voice, Modifier.offset(y = (-4.5).dp))
+                                VoiceHoldInput(voice)
                             } else {
                                 ComposerPasteTextField(
                                     enabled = !voice.state.inputBlocked,
@@ -3018,8 +3089,10 @@ private fun ConversationProcessRowHeader(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(processColumnSpacing)
     ) {
-        Box(Modifier.size(processIconColumn), contentAlignment = Alignment.Center) {
-            iconRes?.let { Icon(painterResource(it), null, Modifier.size(processIconSize), tint = accent) }
+        if (iconRes != null) {
+            Box(Modifier.size(processIconColumn), contentAlignment = Alignment.Center) {
+                Icon(painterResource(iconRes), null, Modifier.size(processIconSize), tint = accent)
+            }
         }
         Text(
             text = label,
@@ -3288,7 +3361,9 @@ internal fun UserMessage(
                         .testTag("user-text-bubble"),
                     wrapContent = true
                 )
-                CopyButton(item.text)
+                Box(Modifier.padding(end = (MessageActionHeight - MessageActionWidth) / 2)) {
+                    CopyButton(item.text)
+                }
             }
         }
     }
@@ -3797,7 +3872,7 @@ private fun AssistantMessage(
                 modifier = Modifier.fillMaxWidth()
             )
         }
-        AssistantMessageActions(item.text)
+        AssistantMessageActions(item.text, item.id, listOf(item.text))
     }
 }
 
@@ -3905,21 +3980,25 @@ internal fun AttachmentGrid(
     }
 }
 
+private val MessageActionWidth = 32.dp
+private val MessageActionHeight = 44.dp
+private val MessageCopyIconSize = 16.dp
+private val MessageCopyInset = (MessageActionWidth - MessageCopyIconSize) / 2
+
 @Composable
-internal fun AssistantMessageActions(text: String) {
+internal fun AssistantMessageActions(text: String, id: String = "", speech: List<String>? = null) {
     if (text.isEmpty()) return
     val onReply = LocalMessageQuote.current
     Row(
-        Modifier.testTag("assistant-message-actions"),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        Modifier.offset(x = -MessageCopyInset).testTag("assistant-message-actions"),
         verticalAlignment = Alignment.CenterVertically
     ) {
         CopyButton(text, markdown = true)
+        if (speech != null) SpeechButton(id, speech)
         if (onReply != null) {
-            IconButton(
-                onClick = { onReply(markdownPlainText(text)) },
-                modifier = Modifier.size(44.dp).testTag("message-reply")
-            ) {
+            Box(Modifier.size(MessageActionWidth, MessageActionHeight).testTag("message-reply")
+                .clickable(role = androidx.compose.ui.semantics.Role.Button) { onReply(markdownPlainText(text)) },
+                contentAlignment = Alignment.Center) {
                 Icon(
                     painter = painterResource(R.drawable.ic_message_reply),
                     contentDescription = appText("回复"),
@@ -3943,7 +4022,7 @@ private fun CopyButton(text: String, markdown: Boolean = false) {
         }
     }
     Box(
-        modifier = Modifier.width(16.dp).height(26.dp).clickable {
+        modifier = Modifier.size(MessageActionWidth, MessageActionHeight).clickable {
             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             clipboard.setPrimaryClip(ClipData.newPlainText("DeepSeek", if (markdown) markdownPlainText(text) else text))
             copied = true
@@ -3953,7 +4032,7 @@ private fun CopyButton(text: String, markdown: Boolean = false) {
         Icon(
             painter = painterResource(if (copied) R.drawable.ic_menu_check else R.drawable.ic_copy_message),
             contentDescription = null,
-            modifier = Modifier.size(if (copied) 14.dp else 16.dp),
+            modifier = Modifier.size(if (copied) 14.dp else MessageCopyIconSize),
             tint = if (copied) DshColors.Ocean else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
         )
     }
@@ -4081,5 +4160,118 @@ internal fun ConversationAttachmentMenu(
                 )
             }
         }
+    }
+}
+
+
+private val LocalSpeechOutput = androidx.compose.runtime.staticCompositionLocalOf<AndroidSpeechOutput?> { null }
+
+@Composable
+internal fun SpeechOutputHost(
+    output: AndroidSpeechOutput,
+    session: String?,
+    content: @Composable () -> Unit,
+) {
+    val owner = LocalLifecycleOwner.current
+    DisposableEffect(output, owner, session) {
+        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_PAUSE) output.stop() }
+        owner.lifecycle.addObserver(observer)
+        onDispose {
+            owner.lifecycle.removeObserver(observer)
+            output.stop()
+            output.dismissError()
+        }
+    }
+    output.error?.let {
+        DshAlertDialog(title = appText("朗读"), message = appText(it), confirmLabel = appText("知道了"),
+            onConfirm = output::dismissError, onDismissRequest = output::dismissError)
+    }
+    androidx.compose.runtime.CompositionLocalProvider(LocalSpeechOutput provides output, content = content)
+}
+
+@Composable
+private fun SpeechButton(id: String, texts: List<String>) {
+    val output = LocalSpeechOutput.current ?: return
+    val playing = output.activeId == id
+    val label = if (playing) appText("暂停朗读") else appText("朗读")
+    Box(Modifier.size(MessageActionWidth, MessageActionHeight).testTag("message-speech-$id")
+        .clickable(role = androidx.compose.ui.semantics.Role.Button) { output.toggle(id, texts) }
+        .semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
+        if (playing) {
+            Icon(painterResource(R.drawable.ic_message_pause), null, modifier = Modifier.size(16.dp), tint = DshColors.Ocean)
+        } else {
+            Icon(painterResource(R.drawable.ic_message_speaker), null, modifier = Modifier.size(17.dp, 15.dp),
+                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f))
+        }
+    }
+}
+
+@Composable
+internal fun VoiceInputBinding(
+    voice: AndroidVoiceInputAdapter,
+    onSubmitTranscript: (String, String) -> Unit,
+    onDraftUpdate: (String) -> Unit
+) {
+    val submit by rememberUpdatedState(onSubmitTranscript)
+    val update by rememberUpdatedState(onDraftUpdate)
+    val hapticView = LocalView.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val microphonePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { voice.permissionResult(it) }
+    DisposableEffect(voice, lifecycleOwner, hapticView) {
+        voice.onPermissionNeeded = { microphonePermission.launch(Manifest.permission.RECORD_AUDIO) }
+        voice.onHapticFeedback = { cue ->
+            val feedbackType = when (cue) {
+                "hapticStart" -> HapticFeedbackConstants.LONG_PRESS
+                "hapticCancel" -> HapticFeedbackConstants.CLOCK_TICK
+                "hapticRelease" -> HapticFeedbackConstants.KEYBOARD_TAP
+                else -> null
+            }
+            feedbackType?.let { hapticView.performHapticFeedback(it) }
+        }
+        voice.onDraftUpdate = { update(it) }
+        voice.onSubmitTranscript = { context, text -> submit(context, text) }
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) voice.suspendCapture()
+            if (event == Lifecycle.Event.ON_RESUME) voice.resumeCapture()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            voice.leave()
+            voice.onPermissionNeeded = null
+            voice.onDraftUpdate = null
+            voice.onSubmitTranscript = null
+            voice.onHapticFeedback = null
+        }
+    }
+    voice.state.alertMessage?.let { message ->
+        DshAlertDialog(
+            title = appText("语音输入暂不可用"),
+            message = appText(message),
+            confirmLabel = appText("知道了"),
+            onConfirm = voice::dismissAlert,
+            onDismissRequest = voice::dismissAlert
+        )
+    }
+}
+
+@Composable
+internal fun androidx.compose.foundation.layout.BoxScope.VoiceOverlay(voice: AndroidVoiceInputAdapter) {
+    val density = LocalDensity.current
+    AnimatedVisibility(
+        visible = voice.state.overlayVisible,
+        modifier = Modifier.align(Alignment.BottomCenter)
+            .fillMaxWidth().height(adaptiveWindowSize().height * VoiceInputInteraction.OVERLAY_HEIGHT_FRACTION.toFloat()).zIndex(3f),
+        enter = fadeIn(tween(VoiceInputInteraction.OVERLAY_FADE_IN_MILLISECONDS, easing = LinearOutSlowInEasing)) +
+            slideInVertically(
+                animationSpec = tween(VoiceInputInteraction.OVERLAY_FADE_IN_MILLISECONDS, easing = LinearOutSlowInEasing),
+                initialOffsetY = { with(density) { VoiceInputInteraction.OVERLAY_ENTER_OFFSET.dp.roundToPx() } }
+            ),
+        exit = fadeOut(tween(VoiceInputInteraction.OVERLAY_FADE_OUT_MILLISECONDS))
+    ) {
+        VoiceInputPanel(
+            voice = voice,
+            modifier = Modifier.fillMaxSize()
+        )
     }
 }

@@ -1052,6 +1052,12 @@ class BotDesignDeviceTest {
                 val mention = bubble("mention")
                 val longUser = bubble("long-user")
                 val longBot = bubble("long-bot")
+                for (id in listOf("short-user", "mention", "long-user")) {
+                    compose.onNodeWithTag("message-speech-$id").assertDoesNotExist()
+                }
+                for (id in listOf("short-bot", "long-bot")) {
+                    compose.onNodeWithTag("message-speech-$id").assertIsDisplayed()
+                }
                 check(shortUser.width < mention.width && shortUser.width < longUser.width / 2)
                 check(shortBot.width < longBot.width / 2)
                 if (largeDevice) {

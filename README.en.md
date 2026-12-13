@@ -41,7 +41,7 @@ Both apps connect to Harness over WebSocket through [`dsh-plugin-mobile-gateway`
 
 - **iOS**: [Join the TestFlight beta](https://testflight.apple.com/join/1Euwby6r). Supports iPhone and iPad running iOS / iPadOS 16.1 or later.
 - **Android**: [Download an APK from GitHub Releases](https://github.com/Clarklevis1995/dsh-mobile/releases). Requires Android 7.0 (API 24) or later. In-app update checks prefer the accelerated download source and verify downloaded packages.
-- **Desktop host**: Run DeepSeek Harness with **`dsh-plugin-mobile-gateway` 0.11.2 or later** installed and enabled. [`AppRelease/release-info.json`](AppRelease/release-info.json) defines the required minimum version.
+- **Desktop host**: Run DeepSeek Harness with **`dsh-plugin-mobile-gateway` 0.13.0 or later** installed and enabled. [`AppRelease/release-info.json`](AppRelease/release-info.json) defines the required minimum version.
 - **Voice input**: Enable the official Voice Input plugin in the desktop host's Plugins section, finish model download and initialization, and grant microphone access on the mobile device.
 
 ## Beta Community
@@ -80,7 +80,7 @@ Join the Whaleness beta WeChat group 2 to share feedback, discuss your experienc
 ### Conversations and Agent Execution
 
 - **Live native conversations**: Stream WebSocket events with Markdown, code, reasoning, tool calls, tool results, and image attachments.
-- **Voice and text input**: Switch to a dedicated hold-to-talk area, release to transcribe into an editable draft, or slide up to cancel. Transcription uses the voice input capability on the host.
+- **Voice and text input**: Switch to a dedicated hold-to-talk area, release to send the transcribed text, or slide up to cancel. Transcription uses the voice input capability on the host.
 - **History, queues, and commands**: Merge paginated history with the live tail and deduplicate events. View and edit queued messages, and use slash commands provided by the host. On iOS, loading older messages preserves the current reading position.
 - **Agent traces**: Inspect User, Assistant, and Tool events, including arguments, results, schemas, token usage, and timing.
 - **Interactive Agent workflows**: Respond to Human Questions and tool approval requests, including submission, cancellation, rejection, and one-time approval.
@@ -184,7 +184,7 @@ Join the Whaleness beta WeChat group 2 to share feedback, discuss your experienc
     <td width="33.33%" align="center"><img src="Docs/images/screenshots/2026-10/font-size.png" alt="App text size preview and slider" width="100%"></td>
   </tr>
   <tr>
-    <td align="center"><strong>Hold to talk</strong><br>Release to transcribe, slide up to cancel</td>
+    <td align="center"><strong>Hold to talk</strong><br>Release to send, slide up to cancel</td>
     <td align="center"><strong>PDF preview</strong><br>Open files directly from a conversation</td>
     <td align="center"><strong>Text size</strong><br>Follow the system or adjust manually</td>
   </tr>
@@ -356,7 +356,7 @@ Each platform handles secure storage, image processing, temporary files, system 
 ### Common
 
 - Java 17.
-- DeepSeek Harness with `dsh-plugin-mobile-gateway` 0.11.2+ enabled.
+- DeepSeek Harness with `dsh-plugin-mobile-gateway` 0.13.0+ enabled.
 - A simulator, emulator, or physical device that can reach Mobile Gateway.
 
 ### Android
@@ -417,7 +417,7 @@ You do not need to build the framework manually first. To build only the Apple S
 
 ## Connection and Pairing
 
-1. Install or upgrade `dsh-plugin-mobile-gateway` in DeepSeek Harness (minimum 0.11.2), then fully exit and restart `dsh web`:
+1. Install or upgrade `dsh-plugin-mobile-gateway` in DeepSeek Harness (minimum 0.13.0), then fully exit and restart `dsh web`:
 
    ```bash
    dsh plugin --profile web add dsh-plugin-mobile-gateway@latest

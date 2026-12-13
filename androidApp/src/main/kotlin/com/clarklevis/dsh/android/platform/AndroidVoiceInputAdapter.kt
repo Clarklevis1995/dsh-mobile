@@ -43,9 +43,17 @@ class AndroidVoiceInputAdapter(
         const val LEVEL_TICK_MILLISECONDS = 100L
     }
 
+    val output = AndroidSpeechOutput(context, send) {
+        if (state.active) false else {
+            setVoiceMode(false)
+            true
+        }
+    }
+
     var state by mutableStateOf(shared.snapshot())
         private set
     var onDraftUpdate: ((String) -> Unit)? = null
+    var onSubmitTranscript: ((String, String) -> Unit)? = null
     var onPermissionNeeded: (() -> Unit)? = null
     var onHapticFeedback: ((String) -> Unit)? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -73,7 +81,10 @@ class AndroidVoiceInputAdapter(
 
     fun keyboardChanged(visible: Boolean) = apply(shared.keyboardChanged(visible))
 
-    fun setVoiceMode(enabled: Boolean) = apply(shared.setVoiceMode(enabled))
+    fun setVoiceMode(enabled: Boolean) {
+        if (enabled) output.stop()
+        apply(shared.setVoiceMode(enabled))
+    }
 
     fun touchDown(uptimeMilliseconds: Long) {
         latency.touchDown(uptimeMilliseconds)
@@ -129,6 +140,7 @@ class AndroidVoiceInputAdapter(
         message: String,
     ) {
         if (requestId == null) return
+        output.failed(requestId)
         apply(shared.requestFailed(requestId, UiMessage.raw(message)))
     }
 
@@ -160,7 +172,11 @@ class AndroidVoiceInputAdapter(
         val previousPhase = state.phase
         state = transition.snapshot
         if (previousPhase != state.phase) latency.mark("state-${state.phase}")
-        transition.draftUpdate?.let { onDraftUpdate?.invoke(it) }
+        transition.draftUpdate?.let { text ->
+            val submit = onSubmitTranscript
+            val context = transition.submitContext
+            if (context != null && submit != null) submit(context, text) else onDraftUpdate?.invoke(text)
+        }
         transition.requests.forEach(send)
         transition.effects.forEach { effect ->
             when (effect.action) {

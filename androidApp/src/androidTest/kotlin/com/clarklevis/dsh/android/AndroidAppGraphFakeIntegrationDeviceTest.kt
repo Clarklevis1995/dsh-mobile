@@ -631,6 +631,79 @@ class AndroidAppGraphFakeIntegrationDeviceTest {
         }
     }
 
+    @Test
+    fun pluginToggleConfirmsAfterReconnectAndBlocksDisabledGateway() = runBlocking<Unit> {
+        val transport = FakeTransport()
+        val graph = AndroidAppGraph(
+            application = ApplicationProvider.getApplicationContext<Application>(),
+            transportOverride = transport, preferencesOverride = FakePreferences(),
+            credentialStoreOverride = FakeCredentials, attachmentCacheOverride = FakeCache(),
+            networkMonitorOverride = FakeNetwork, clockOverride = FakeClock,
+            gatewayLocalId = "plugin-test-${UUID.randomUUID()}"
+        )
+        val holder = graph.stateHolder
+        suspend fun connect(attempt: Int) {
+            waitUntil("第 $attempt 次连接") { transport.specs.size >= attempt }
+            transport.open()
+            transport.receive("""{"kind":"hello","authenticated":true,"protocol":3,"capabilities":["plugin-management-v1"]}""")
+            waitUntil("网关握手") { holder.gatewayState.connection.name == "CONNECTED" }
+        }
+        suspend fun catalog(number: Int, enabled: Boolean, gatewayEnabled: Boolean) {
+            waitUntil("刷新插件目录 $number") { transport.payloadsOfType("plugin-catalog").size >= number }
+            val id = transport.payloadsOfType("plugin-catalog").last().getValue("requestId").jsonPrimitive.content
+            transport.receive("""{"kind":"plugin-catalog","requestId":"$id","managementAvailable":true,"bundles":[
+                {"name":"dsh-plugin-mobile-gateway","enabled":$gatewayEnabled},{"name":"review","enabled":$enabled}]}""")
+            waitUntil("收到插件状态") { !holder.pluginsLoading && holder.pluginCatalog?.bundles?.lastOrNull()?.enabled == enabled }
+        }
+        try {
+            connect(1)
+            onMain { holder.refreshPlugins() }
+            catalog(1, enabled = false, gatewayEnabled = true)
+            onMain { holder.setPluginEnabled("review", true) }
+            waitUntil("发送开关") { "plugin-bundle-set-enabled" in transport.sentTypes }
+            transport.remoteClose()
+            waitUntil("开关结果待确认") { holder.pluginNotice != null }
+            connect(2)
+            catalog(2, enabled = true, gatewayEnabled = false)
+            waitUntil("核对目录后清除断线提示") { holder.pluginNotice == null }
+            onMain { holder.setPluginEnabled("review", false) }
+            waitUntil("未授权提示") { holder.pluginNotice?.contains("DS Bot") == true }
+            assertEquals(1, transport.sentTypes.count { it == "plugin-bundle-set-enabled" })
+            assertEquals(null, holder.pluginPendingName)
+        } finally {
+            onMain { holder.close() }
+        }
+    }
+
+    @Test
+    fun voiceReleaseSendsOnceThroughComposer() = runBlocking<Unit> {
+        withFilePreview(showConversation = true, systemCamera = true) { holder, transport ->
+            compose.waitForIdle()
+            val voice = holder.voiceInput
+            val shared = holder.voiceStore
+            val token = compose.runOnIdle {
+                val opening = shared.connectionChanged(true, true)
+                val catalog = opening.requests.first { it.requestType == "speech-catalog" }
+                shared.acceptJson("""{"kind":"speech-catalog","requestId":"${catalog.correlationId}","available":true,"selection":{"providerId":"p"},"providers":[{"id":"p","preparation":{"phase":"ready"}}]}""")
+                shared.setVoiceMode(true)
+                val id = shared.press(1000).effects.first { it.action == "permission" }.recordingId
+                shared.permissionResult(id, true, 1001)
+                shared.captureStarted(id, 1002)
+                shared.release(1500)
+                shared.captureFinished(id, Base64.encodeToString(ByteArray(16000), Base64.NO_WRAP), 1501)
+                id
+            }
+            assertTrue(transport.payloadsOfType("message").isEmpty())
+            compose.runOnIdle {
+                repeat(2) { voice.accept("""{"kind":"speech-transcript","requestId":"$token","text":"  松手发送  "}""") }
+            }
+            waitUntil("语音转写发送") { transport.payloadsOfType("message").isNotEmpty() }
+            val message = transport.payloadsOfType("message").single()
+            assertEquals("松手发送", message.getValue("text").jsonPrimitive.content)
+            assertEquals("android-demo", message.getValue("sessionId").jsonPrimitive.content)
+        }
+    }
+
     private suspend fun withFilePreview(
         showConversation: Boolean = false,
         systemCamera: Boolean = false,
@@ -981,6 +1054,12 @@ class AndroidAppGraphFakeIntegrationDeviceTest {
         }
 
         fun open() = emit(GatewayTransportState.Open(specs.last().generation))
+
+        // 与 OkHttpGatewayTransport 收到远端 1001 时的事件一致。
+        fun remoteClose() = emit(GatewayTransportState.Failed(
+            generation = specs.last().generation, closeCode = 1001,
+            reason = "websocket-failure", recoverable = true
+        ))
 
         fun receive(json: String) {
             check(

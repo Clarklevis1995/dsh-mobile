@@ -69,6 +69,8 @@ struct DeepSeekHarnessMobileApp: App {
                     BotDesignPreviewHarness()
                 } else if ProcessInfo.processInfo.environment["DSH_BOT_UI_TEST"] == "1" {
                     BotModeUITestHarness()
+                } else if ProcessInfo.processInfo.environment["DSH_SPLIT_CONTROLS_UI_TEST"] == "1" {
+                    WorkspaceSplitControlsHarness()
                 } else if ProcessInfo.processInfo.environment["DSH_WORKSPACE_REVIEW_UI_TEST"] == "1" {
                     WorkspaceReviewUITestHarness()
                 } else if ProcessInfo.processInfo.environment["DSH_WORKSPACE_HTML_UI_TEST"] == "1" {

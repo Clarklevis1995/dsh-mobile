@@ -1651,6 +1651,40 @@ private struct ConversationNavigationHeader: Hashable {
     var initialDraft: String = ""
 }
 
+#if DEBUG
+struct WorkspaceSplitControlsHarness: View {
+    @StateObject private var store = AppStore(
+        preferences: UserDefaultsAppPreferences(gatewayID: "split-controls-test"),
+        gatewayLocalID: "split-controls-test", chatHistoryCache: nil
+    )
+
+    var body: some View {
+        NavigationStack {
+            ConversationNavigationShell(
+                header: .init(sessionID: "split", title: String(localized: "工作区文件") + " · WorkspaceSplitPreview.swift", agentPresetTitle: "Agent"),
+                gateway: store.gateway, store: store,
+                sidebarActions: .init(openSession: { _ in }, openPlugins: {}, openScheduledTasks: {},
+                                      openConnectors: {}, openSettings: {}),
+                onActivate: {}
+            ) { _, _ in Color(uiColor: .systemBackground) }
+        }
+    }
+}
+#endif
+
+private extension View {
+    @ViewBuilder
+    func workspaceBarControl(enabled: Bool) -> some View {
+        if #available(iOS 26.0, *), enabled {
+            self.frame(width: 44, height: 44)
+                .contentShape(Circle())
+                .glassEffect(.regular.interactive(), in: .circle)
+        } else {
+            self.legacyConversationControl()
+        }
+    }
+}
+
 private struct WorkspaceFilesPresentation: Identifiable {
     let id = UUID()
     let sessionID: String
@@ -1675,17 +1709,181 @@ private struct ConversationNavigationShell<Content: View>: View {
     @State private var teamMode = MobileTeamModeSnapshot()
     @State private var showsSidebar = false
     @State private var sidebarAvailableHeight: CGFloat = 0
-    @State private var compactHeader = false
+    private var compactHeader: Bool { availableWidth - (split ? filesWidth : 0) < 600 }
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var availableWidth: CGFloat = 0
+    @State private var largeDisplay = false
+    @State private var filesShare = WorkspaceSplit.shared.DEFAULT_SHARE
+    @State private var dragStart: CGFloat?
+    @State private var directory: WorkspaceFilesPresentation?
+    @State private var preview: WorkspaceFilePreviewRequest?
+    @State private var fullscreenFile = false
+
+    private var filesWidth: CGFloat {
+        WorkspaceSplit.shared.filesWidth(width: availableWidth, largeDisplay: largeDisplay, share: filesShare)
+    }
+
+    private var canSplit: Bool { header.sessionID != nil && filesWidth > 0 }
+    private var hasPanel: Bool { directory != nil || preview != nil }
+    private var split: Bool { canSplit && hasPanel && !fullscreenFile }
+
+    private func closePanel() {
+        if let preview, store.workspaceFilePreviewRequest?.id == preview.id {
+            store.cancelWorkspaceFileDownload()
+        }
+        directory = nil
+        preview = nil
+        fullscreenFile = false
+    }
+
+    private func browse(_ id: String, path: String?) {
+        closePanel()
+        let request = WorkspaceFilesPresentation(sessionID: id, initialPath: path)
+        if canSplit { directory = request }
+        else { workspaceFilesPresentation = request }
+    }
+
+    private func returnToDirectory(_ request: WorkspaceFilePreviewRequest) {
+        let session = store.teamStore.workspaceSessionId(sessionId: request.sessionID)
+        let root = store.workspaces.first { $0.sessionIds.contains(session) }?.path ?? store.sessions.first { $0.id == session }?.cwd
+        let path = WorkspaceSplit.shared.parent(path: request.path, root: root)
+        browse(request.sessionID, path: path)
+    }
+
+    private var panelButton: some View {
+        Button {
+            if hasPanel { closePanel() }
+            else if let id = header.sessionID { browse(id, path: nil) }
+        } label: {
+            RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                .strokeBorder(lineWidth: 1.8)
+                .frame(width: 23, height: 20)
+                .overlay(alignment: .trailing) {
+                    Capsule().frame(width: 2, height: 11).padding(.trailing, 5)
+                }
+                .foregroundStyle(split ? DSHColor.ocean : Color.primary)
+                .workspaceBarControl(enabled: true)
+        }
+        .accessibilityLabel("工作区文件")
+        .accessibilityValue(split ? String(localized: "已开启") : String(localized: "未启用"))
+        .accessibilityIdentifier("workspace-split-toggle")
+    }
+
+    // 系统导航栏和分屏会话栏共用同一组控件，避免玻璃底板随容器重新定尺寸。
+    private var workspaceBarActions: some View {
+        HStack(spacing: 8) {
+            panelButton
+            moreMenu.menuStyle(.button)
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+    }
+
+    private var chatBar: some View {
+        HStack(spacing: 8) {
+            Button { dismiss() } label: { Image(systemName: "chevron.backward").frame(width: 24, height: 24) }
+                .glassCircleButton().accessibilityLabel("返回")
+            sidebarButton.glassCircleButton()
+            pageTitle
+            if !compactHeader { conversationStatus }
+            if showsTeamEntry { TeamNavigationEntry(store: store) }
+            workspaceBarActions
+        }
+        .foregroundStyle(.primary)
+        .padding(.horizontal, 12)
+        .frame(height: 64)
+    }
+
+    private func resizePanel(to proposed: CGFloat) {
+        guard availableWidth > 0 else { return }
+        filesShare = WorkspaceSplit.shared.filesWidth(width: availableWidth, largeDisplay: largeDisplay,
+            share: proposed / availableWidth) / availableWidth
+    }
+
+    private var divider: some View {
+        ZStack {
+            Color(uiColor: .separator).frame(width: 0.5)
+            Capsule().fill(.tertiary).frame(width: 4, height: 44)
+                .frame(width: 44, height: 120)
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                    .onChanged { value in
+                        if dragStart == nil { dragStart = filesWidth }
+                        resizePanel(to: (dragStart ?? filesWidth) - value.translation.width)
+                    }.onEnded { _ in dragStart = nil })
+                .accessibilityElement()
+                .accessibilityLabel("工作区文件")
+                .accessibilityValue(Double(filesWidth / max(1, availableWidth)).formatted(.percent.precision(.fractionLength(0))))
+                .accessibilityAdjustableAction { direction in
+                    resizePanel(to: filesWidth + (direction == .increment ? 32 : -32))
+                }
+                .accessibilityIdentifier("workspace-split-divider")
+        }
+        .frame(width: 44)
+    }
+
+    @ViewBuilder private var panel: some View {
+        if let preview {
+            WorkspaceFilePreviewLoadingSheet(store: store, request: preview,
+                panelClose: closePanel, panelBack: split ? { returnToDirectory(preview) } : nil)
+                .id(preview.id)
+        } else if let directory {
+            WorkspaceFilesSheet(store: store, sessionID: directory.sessionID,
+                initialPath: directory.initialPath, panelClose: closePanel)
+                .id(directory.id)
+        }
+    }
+
+    private var layout: some View {
+        ZStack(alignment: .trailing) {
+            ConversationTopSafeArea { topInset in
+                content($activeView, topInset)
+            }
+            .safeAreaInset(edge: .top, spacing: 0) { if split { chatBar } }
+            .padding(.trailing, split ? filesWidth : 0)
+            .allowsHitTesting(!hasPanel || split)
+            .accessibilityHidden(hasPanel && !split)
+            if hasPanel {
+                panel
+                    .frame(width: split ? filesWidth : nil)
+                    .frame(maxHeight: .infinity)
+                    .background(Color(uiColor: .systemBackground))
+                    .overlay(alignment: .leading) {
+                        if split { divider.offset(x: -22) }
+                    }
+                    .transition(.move(edge: .trailing))
+            }
+        }
+        .animation(.easeOut(duration: 0.24), value: hasPanel)
+        .toolbar(hasPanel ? .hidden : .automatic, for: .navigationBar)
+        .onReceive(store.$workspaceFilePreviewRequest) { request in
+            guard let request else { preview = nil; return }
+            guard request.botChatID == nil, request.sessionID == store.selectedSessionId,
+                  store.conversationFilePreviewRequested || directory != nil else { return }
+            fullscreenFile = !canSplit
+            preview = request
+            directory = nil
+        }
+        .onChangeCompat(of: canSplit) { _, enabled in
+            if !enabled {
+                dragStart = nil
+                if preview != nil { fullscreenFile = true }
+                else { closePanel() }
+            }
+        }
+    }
 
     var body: some View {
-        ConversationTopSafeArea { topInset in
-            content($activeView, topInset)
-        }
+        layout
             .onGeometryChange(for: CGSize.self) { geometry in
-                geometry.size
+                CGSize(width: geometry.size.width, height: geometry.size.height +
+                    geometry.safeAreaInsets.top + geometry.safeAreaInsets.bottom)
             } action: { size in
                 sidebarAvailableHeight = size.height
-                compactHeader = size.width < 600
+                availableWidth = size.width
+                largeDisplay = UIDevice.current.userInterfaceIdiom == .pad ||
+                    (UIDevice.current.userInterfaceIdiom == .phone && min(size.width, size.height) >= 600)
             }
             .navigationTitle("")
             .toolbar {
@@ -1698,6 +1896,7 @@ private struct ConversationNavigationShell<Content: View>: View {
                 }
             }
             .onChangeCompat(of: header.sessionID) { _, _ in
+                closePanel()
                 showsSidebar = false
                 liveTitle = nil
                 livePresetTitle = nil
@@ -1740,22 +1939,25 @@ private struct ConversationNavigationShell<Content: View>: View {
                         .sharedBackgroundVisibility(.hidden)
                         ToolbarSpacer(.fixed, placement: .topBarTrailing)
                     }
-                    if compactHeader {
-                        ToolbarItem(placement: .topBarTrailing) { sidebarButton }
-                        ToolbarSpacer(.fixed, placement: .topBarTrailing)
-                    }
-                    ToolbarItem(placement: .topBarTrailing) {
-                        moreMenu
+                    if canSplit {
+                        ToolbarItem(placement: .topBarTrailing) { workspaceBarActions }
+                            .sharedBackgroundVisibility(.hidden)
+                    } else {
+                        if compactHeader {
+                            ToolbarItem(placement: .topBarTrailing) { sidebarButton }
+                            ToolbarSpacer(.fixed, placement: .topBarTrailing)
+                        }
+                        ToolbarItem(placement: .topBarTrailing) { moreMenu }
                     }
                 }
             }
-            .legacyConversationNavigation {
+            .legacyConversationNavigation(showsBar: !hasPanel) {
                 pageTitle
             } actions: {
                 if !compactHeader { conversationStatus }
                 if showsTeamEntry { TeamNavigationEntry(store: store).legacyConversationControl() }
                 sidebarButton
-                moreMenu
+                if canSplit { workspaceBarActions } else { moreMenu }
             }
             .task(id: header.sessionID ?? "__new-conversation__") {
                 // Finish the NavigationStack transaction before beginning any
@@ -1767,12 +1969,15 @@ private struct ConversationNavigationShell<Content: View>: View {
             .onReceive(store.$conversationDirectoryPath) { path in
                 guard let path, let sessionID = store.selectedSessionId,
                       store.conversationDirectorySessionID == sessionID else { return }
-                workspaceFilesPresentation = WorkspaceFilesPresentation(sessionID: sessionID, initialPath: path)
+                browse(sessionID, path: path)
+                Task { @MainActor in
+                    if store.conversationDirectoryPath == path { store.conversationDirectoryPath = nil }
+                }
             }
             .sheet(isPresented: $showsSessionStats) {
                 SessionStatsPresentation(store: store)
             }
-            .sheet(item: $workspaceFilesPresentation, onDismiss: { store.conversationDirectoryPath = nil }) { request in
+            .sheet(item: $workspaceFilesPresentation) { request in
                 WorkspaceFilesSheet(store: store, sessionID: request.sessionID, initialPath: request.initialPath)
             }
     }
@@ -1844,7 +2049,7 @@ private struct ConversationNavigationShell<Content: View>: View {
         Menu {
             Button(String(localized: "工作区文件"), systemImage: "folder") {
                 guard let sessionID = store.selectedSessionId else { return }
-                workspaceFilesPresentation = WorkspaceFilesPresentation(sessionID: sessionID, initialPath: nil)
+                browse(sessionID, path: nil)
             }
             .disabled(header.sessionID == nil)
             Button {
@@ -1884,7 +2089,7 @@ private struct ConversationNavigationShell<Content: View>: View {
                 .resizable()
                 .scaledToFit()
                 .frame(width: 22, height: 22)
-                .legacyConversationControl()
+                .workspaceBarControl(enabled: canSplit)
         }
         .menuOrder(.fixed)
         .accessibilityLabel("更多")
@@ -1897,73 +2102,133 @@ private struct ConversationNavigationShell<Content: View>: View {
 
 }
 
+private extension AppStore {
+    func panelBreadcrumb(_ path: String, sessionID: String?) -> String {
+        let session = sessionID.map { teamStore.workspaceSessionId(sessionId: $0) }
+        let root = session.flatMap { id in
+            workspaces.first { $0.sessionIds.contains(id) }?.path ?? sessions.first { $0.id == id }?.cwd
+        }
+        return WorkspaceSplit.shared.breadcrumb(path: path, root: root, fallback: String(localized: "工作区根目录"))
+    }
+}
+
+/// 文件栏以文件名和相对路径作为菜单入口，始终保留返回和关闭。
+private struct WorkspacePanelBar<Actions: View>: View {
+    let title: String
+    let path: String
+    var back: (() -> Void)?
+    let close: () -> Void
+    var isPreview = false
+    @ViewBuilder let actions: () -> Actions
+
+    private var heading: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).appFont(.system(size: 18, weight: .bold)).frame(minHeight: 25)
+            Text(path).appFont(.system(size: 12)).foregroundStyle(Color(uiColor: .secondaryLabel)).frame(minHeight: 18)
+        }
+        .lineLimit(1).truncationMode(.middle)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            if let back {
+                Button(action: back) {
+                    Image(systemName: "chevron.backward").frame(width: 24, height: 24)
+                }
+                .glassCircleButton()
+                .accessibilityLabel("上一级")
+                .accessibilityIdentifier(isPreview ? "workspace-preview-back" : "workspace-directory-back")
+            }
+            if isPreview && Actions.self != EmptyView.self {
+                Menu(content: actions) { heading }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Text(title))
+                    .accessibilityHint(String(localized: "文件菜单"))
+                    .accessibilityIdentifier("workspace-preview-title")
+            } else {
+                heading.accessibilityElement(children: .combine)
+                    .accessibilityLabel(Text(title))
+                    .accessibilityIdentifier(isPreview ? "workspace-preview-loading" : "workspace-directory-title")
+            }
+            Button(action: close) {
+                Image(systemName: "xmark").frame(width: 24, height: 24)
+            }
+            .glassCircleButton()
+            .accessibilityLabel(isPreview ? Text("关闭文件预览") : Text("完成"))
+            .accessibilityIdentifier(isPreview ? "workspace-preview-close" : "workspace-split-close")
+        }
+        .foregroundStyle(.primary)
+        .padding(.leading, back == nil ? 24 : 12)
+        .padding(.trailing, 16)
+        .frame(minHeight: 60)
+        .padding(.bottom, 6)
+        .overlay(alignment: .bottom) { Divider() }
+    }
+}
+
 private struct WorkspaceFilesSheet: View {
     @ObservedObject var store: AppStore
     let sessionID: String?
     var initialPath: String? = nil
+    var panelClose: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @State private var downloadedPaths: Set<String> = []
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if store.workspaceFilesAreLoading && store.workspaceFileEntries.isEmpty {
-                    ProgressView("正在读取工作区文件…")
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if store.workspaceFileEntries.isEmpty {
-                    DshEmptyState(
-                        String(localized: "此目录为空"),
-                        systemImage: "folder",
-                        description: Text(store.workspaceFilePath)
-                    )
-                } else {
-                    List(store.workspaceFileEntries) { item in
-                        WorkspaceFileRow(
-                            store: store,
-                            item: item,
-                            isDownloaded: downloadedPaths.contains(item.path)
-                        )
-                    }
-                    .listStyle(.plain)
-                    .disabled(store.workspaceFilesAreLoading)
-                    .refreshable { store.browseWorkspaceFiles(path: store.workspaceFilePath) }
+        Group {
+            if let panelClose {
+                VStack(spacing: 0) {
+                    let atRoot = store.workspaceFilePath == "."
+                    WorkspacePanelBar(
+                        title: atRoot ? String(localized: "工作区文件") : (store.workspaceFilePath as NSString).lastPathComponent,
+                        path: store.panelBreadcrumb(store.workspaceFilePath, sessionID: sessionID),
+                        back: atRoot ? nil : { store.browseWorkspaceFiles(path: parentPath(of: store.workspaceFilePath)) },
+                        close: panelClose
+                    ) { EmptyView() }
+                    files.padding(.top, 20).frame(maxHeight: .infinity)
                 }
-            }
-            .navigationTitle("工作区文件")
-            .navigationBarTitleDisplayMode(.inline)
-            .safeAreaInset(edge: .top, spacing: 0) {
-                workspaceFilePathBar
-            }
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    if store.workspaceFilePath != "." {
-                        Button("上一级", systemImage: "chevron.left") {
-                            store.browseWorkspaceFiles(path: parentPath(of: store.workspaceFilePath))
+            } else {
+                NavigationStack {
+                    files
+                    .navigationTitle("工作区文件")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .safeAreaInset(edge: .top, spacing: 0) {
+                        workspaceFilePathBar
+                    }
+                    .toolbar {
+                        ToolbarItem(placement: .topBarLeading) {
+                            if store.workspaceFilePath != "." {
+                                Button("上一级", systemImage: "chevron.left") {
+                                    store.browseWorkspaceFiles(path: parentPath(of: store.workspaceFilePath))
+                                }
+                            }
+                        }
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button("完成") { dismiss() }
                         }
                     }
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") { dismiss() }
-                }
             }
-            .overlay(alignment: .bottom) {
-                if store.workspaceFileDownloadPurpose == "download",
-                   let progress = store.workspaceFileDownloadProgress {
-                    VStack(spacing: 9) {
-                        ProgressView(value: progress)
-                        HStack {
-                            Text(String(localized: "download.progress", defaultValue: "正在下载 · \(Int(progress * 100))%"))
-                                .appFont(.caption.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Button("取消", role: .cancel) { store.cancelWorkspaceFileDownload() }
-                        }
+        }
+        .overlay(alignment: .bottom) {
+            if store.workspaceFileDownloadPurpose == "download",
+               let progress = store.workspaceFileDownloadProgress {
+                VStack(spacing: 9) {
+                    ProgressView(value: progress)
+                    HStack {
+                        Text(String(localized: "download.progress", defaultValue: "正在下载 · \(Int(progress * 100))%"))
+                            .appFont(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("取消", role: .cancel) { store.cancelWorkspaceFileDownload() }
                     }
-                    .padding(16)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                    .padding()
                 }
+                .padding(16)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .padding()
             }
         }
         .presentationDetents([.large])
@@ -1980,13 +2245,13 @@ private struct WorkspaceFilesSheet: View {
             if phase == .active { refreshDownloadedPaths() }
         }
         .onDisappear {
-            if store.workspaceFileDownloadProgress != nil { store.cancelWorkspaceFileDownload() }
+            if store.workspaceFileDownloadPurpose == "download", store.workspaceFileDownloadProgress != nil { store.cancelWorkspaceFileDownload() }
         }
         .sheet(item: previewBinding) { request in
-            WorkspaceFilePreviewLoadingSheet(store: store, request: request) {
+            WorkspaceFilePreviewLoadingSheet(store: store, request: request, onSaved: {
                 if request.sessionID == sessionID,
                    let file = store.completedWorkspaceFile { downloadedPaths.insert(file.remotePath) }
-            }
+            })
         }
         .sheet(item: exportBinding) { file in
             WorkspaceFileExporter(url: file.url) { localURL in
@@ -1998,6 +2263,42 @@ private struct WorkspaceFilesSheet: View {
                 if file.sessionID == sessionID {
                     downloadedPaths.insert(file.remotePath)
                 }
+            }
+        }
+    }
+
+    private var files: some View {
+        Group {
+            if store.workspaceFilesAreLoading && store.workspaceFileEntries.isEmpty {
+                ProgressView("正在读取工作区文件…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if store.workspaceFileEntries.isEmpty {
+                DshEmptyState(
+                    String(localized: "此目录为空"),
+                    systemImage: "folder",
+                    description: Text(store.workspaceFilePath)
+                )
+            } else {
+                List {
+                    ForEach(store.workspaceFileEntries) { item in
+                        WorkspaceFileRow(
+                            store: store,
+                            item: item,
+                            isDownloaded: downloadedPaths.contains(item.path),
+                            compact: panelClose != nil
+                        )
+                        .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20))
+                    }
+                    if panelClose != nil {
+                        Text("\(store.workspaceFileEntries.count) 项")
+                            .appFont(.system(size: 13)).foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity).padding(.vertical, 16)
+                            .listRowSeparator(.hidden)
+                    }
+                }
+                .listStyle(.plain)
+                .disabled(store.workspaceFilesAreLoading)
+                .refreshable { store.browseWorkspaceFiles(path: store.workspaceFilePath) }
             }
         }
     }
@@ -2021,7 +2322,7 @@ private struct WorkspaceFilesSheet: View {
     private var previewBinding: Binding<WorkspaceFilePreviewRequest?> {
         Binding(
             get: {
-                guard !store.conversationFilePreviewRequested,
+                guard panelClose == nil, !store.conversationFilePreviewRequested,
                       store.workspaceFilePreviewRequest?.sessionID == sessionID else { return nil }
                 return store.workspaceFilePreviewRequest
             },
@@ -2059,6 +2360,7 @@ private struct WorkspaceFileRow: View {
     @ObservedObject var store: AppStore
     let item: GatewayDirectoryItem
     let isDownloaded: Bool
+    let compact: Bool
 
     private var isDownloading: Bool {
         store.workspaceFileDownloadPurpose == "download" &&
@@ -2066,52 +2368,60 @@ private struct WorkspaceFileRow: View {
     }
 
     var body: some View {
-        if item.kind == "directory" {
+        let folder = item.kind == "directory"
+        HStack(spacing: 4) {
             Button {
-                store.browseWorkspaceFiles(path: item.path)
+                if folder { store.browseWorkspaceFiles(path: item.path) }
+                else { store.openWorkspaceFile(item, purpose: "preview") }
             } label: {
-                Label {
-                    Text(item.name).foregroundStyle(.primary)
-                } icon: {
-                    Image(systemName: "folder.fill").foregroundStyle(DSHColor.ocean)
+                HStack(spacing: compact ? 14 : 10) {
+                    Group {
+                        if folder {
+                            Image(systemName: "folder").font(.system(size: compact ? 28 : 19))
+                                .foregroundStyle(DSHColor.ocean)
+                        } else {
+                            FileTypeIcon(kind: FileIconCatalog.shared.resolve(name: item.name, mediaType: item.mediaType), size: compact ? 30 : 24)
+                        }
+                    }
+                    .frame(width: compact ? 40 : 24)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.name)
+                            .appFont(.system(size: compact ? 17 : 16, weight: .medium))
+                            .foregroundStyle(.primary)
+                            .lineLimit(2).truncationMode(.middle)
+                        if !folder {
+                            Text(workspaceFileDetail(item)).appFont(.system(size: 13)).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    if compact && !isDownloading {
+                        Image(systemName: "chevron.forward").font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.vertical, 6)
+                .frame(minHeight: compact ? 74 : 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .contextMenu {
+                if compact && !folder {
+                    Button { store.openWorkspaceFile(item, purpose: "download") } label: {
+                        Label("下载 \(item.name)", systemImage: "arrow.down.circle")
+                    }.disabled(isDownloading)
                 }
             }
-        } else {
-            HStack(spacing: 12) {
-                Button {
-                    store.openWorkspaceFile(item, purpose: "preview")
-                } label: {
-                    HStack(spacing: 12) {
-                        FileTypeIcon(kind: FileIconCatalog.shared.resolve(name: item.name, mediaType: item.mediaType), size: 40)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(item.name)
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
-                            Text(workspaceFileDetail(item))
-                                .appFont(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                        Spacer()
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                Button {
-                    store.openWorkspaceFile(item, purpose: "download")
-                } label: {
-                    workspaceDownloadIcon
+            if !folder && (!compact || isDownloading) {
+                Button { store.openWorkspaceFile(item, purpose: "download") } label: {
+                    workspaceDownloadIcon.frame(width: 44, height: 44).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .disabled(isDownloading)
-                .accessibilityLabel(
-                    isDownloaded
-                        ? String(localized: "\(item.name) 已下载，点击重新下载")
-                        : String(localized: "下载 \(item.name)")
-                )
+                .accessibilityLabel(isDownloaded ? String(localized: "\(item.name) 已下载，点击重新下载")
+                    : String(localized: "下载 \(item.name)"))
             }
-            .listRowBackground(FileIconCatalog.shared.resolve(name: item.name, mediaType: item.mediaType).cardBackground)
         }
+        .listRowBackground(Color.clear)
     }
 
     @ViewBuilder
@@ -2126,8 +2436,8 @@ private struct WorkspaceFileRow: View {
                 }
         } else {
             Image(systemName: isDownloaded ? "checkmark.circle" : "arrow.down.circle")
-                .appFont(.title3)
-                .foregroundStyle(isDownloaded ? DSHColor.success : Color.primary)
+                .font(.system(size: 17))
+                .foregroundStyle(isDownloaded ? DSHColor.success : Color.secondary)
         }
     }
 
@@ -2137,6 +2447,7 @@ private struct WorkspaceFileRow: View {
         } ?? String(localized: "文件")
         guard let modifiedAt = item.modifiedAt else { return size }
         let date = Date(timeIntervalSince1970: modifiedAt / 1_000)
+        if compact { return "\(size) · \(date.formatted(date: .abbreviated, time: .omitted))" }
         return "\(size) · \(date.formatted(date: .abbreviated, time: .shortened))"
     }
 
@@ -2146,19 +2457,26 @@ private struct WorkspaceFileRow: View {
 struct WorkspaceFilePreviewLoadingSheet: View {
     @ObservedObject var store: AppStore
     let request: WorkspaceFilePreviewRequest
+    var panelClose: (() -> Void)? = nil
+    var panelBack: (() -> Void)? = nil
     var onSaved: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @StateObject private var preview = WorkspacePreviewFileLease()
+    private var panelPath: String { store.panelBreadcrumb(request.path, sessionID: request.sessionID) }
 
     var body: some View {
         Group {
             if let file = preview.file {
-                WorkspaceFilePreview(file: file, gatewayID: store.gatewayLocalID, onSaved: onSaved)
+                WorkspaceFilePreview(file: file, gatewayID: store.gatewayLocalID, panelClose: panelClose, panelBack: panelBack, panelPath: panelPath, onSaved: onSaved)
                     .id(file.id)
                     .environment(\.workspaceMarkdownImageContext, store.markdownImageContext(sessionID: file.sessionID))
             } else {
                 VStack(spacing: 0) {
-                    WorkspaceFilePreviewHeader(fileName: request.name, onClose: close, onSave: nil)
+                    if let panelBack {
+                        WorkspacePanelBar(title: request.name, path: panelPath, back: panelBack, close: close, isPreview: true) { EmptyView() }
+                    } else {
+                        WorkspaceFilePreviewHeader(fileName: request.name, onClose: close, onSave: nil)
+                    }
                     VStack(spacing: 12) {
                         if store.conversationFileIsOpening {
                             Text("正在加载中")
@@ -2199,6 +2517,7 @@ struct WorkspaceFilePreviewLoadingSheet: View {
     }
 
     private func close() {
+        if let panelClose { panelClose(); return }
         store.cancelWorkspaceFileDownload()
         dismiss()
     }
@@ -2228,12 +2547,16 @@ private final class WorkspacePreviewFileLease: ObservableObject {
 struct WorkspaceFilePreview: View {
     let file: WorkspaceLocalFile
     let gatewayID: String
+    var panelClose: (() -> Void)? = nil
+    var panelBack: (() -> Void)? = nil
+    var panelPath = ""
     var onSaved: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
     @State private var showsExporter = false
     @State private var usesSystemPreview = false
     @State private var showsHTMLSource = false
+    @State private var showsMarkdownSource = false
     @State private var showsHTMLFullScreen = false
     @State private var isHTMLExpanded = false
     @State private var htmlReload = 0
@@ -2254,7 +2577,7 @@ struct WorkspaceFilePreview: View {
     var body: some View {
         previewWithHeader
         .background {
-            if rendersWebDocument && !showsHTMLFullScreen {
+            if panelClose == nil && rendersWebDocument && !showsHTMLFullScreen {
                 WorkspaceHTMLEdgeDismiss { dismiss() }
             }
         }
@@ -2287,8 +2610,23 @@ struct WorkspaceFilePreview: View {
 
     @ViewBuilder
     private var previewWithHeader: some View {
-        if #available(iOS 26.0, *) {
-            // 保留真实滚动内容的磨砂效果，不复制或镜像文档边缘。
+        if let panelBack, let panelClose {
+            VStack(spacing: 0) {
+                WorkspacePanelBar(title: file.name, path: panelPath, back: panelBack, close: panelClose, isPreview: true) {
+                    if !usesSystemPreview && WorkspaceCodePreviewSupport.shared.languageFor(
+                        name: file.name, mediaType: file.mediaType
+                    ) == "markdown" {
+                        Button { showsMarkdownSource.toggle() } label: {
+                            if showsMarkdownSource { Label("预览", systemImage: "doc.richtext") }
+                            else { Label("查看源码", systemImage: "chevron.left.forwardslash.chevron.right") }
+                        }
+                        .accessibilityIdentifier("workspace-markdown-mode")
+                    }
+                    header.menuItems
+                }
+                previewContent.frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
+            }
+        } else if #available(iOS 26.0, *) {
             previewContent.safeAreaBar(edge: .top, spacing: 0) { header }
         } else {
             previewContent.safeAreaInset(edge: .top, spacing: 0) { header }
@@ -2298,7 +2636,7 @@ struct WorkspaceFilePreview: View {
     private var header: WorkspaceFilePreviewHeader {
         WorkspaceFilePreviewHeader(
             fileName: file.name,
-            onClose: { dismiss() },
+            onClose: panelClose ?? { dismiss() },
             onSave: { showsExporter = true },
             onExpandHTML: rendersWebDocument && !showsHTMLSource ? {
                 isHTMLExpanded = true
@@ -2318,7 +2656,8 @@ struct WorkspaceFilePreview: View {
                 htmlContent(isActive: !isHTMLExpanded)
             } else if !usesSystemPreview,
                       rendersHTML || WorkspaceCodePreviewSupport.shared.isSupported(name: file.name, mediaType: file.mediaType) {
-                WorkspaceCodePreview(file: file, onOpenSystem: { usesSystemPreview = true })
+                WorkspaceCodePreview(file: file, onOpenSystem: { usesSystemPreview = true },
+                    panelSource: panelBack == nil ? nil : showsMarkdownSource)
             } else {
                 WorkspaceQuickLookPreview(url: file.url)
             }
@@ -2340,6 +2679,26 @@ struct WorkspaceFilePreviewHeader: View {
     var showsHTMLSource = false
     var onToggleHTMLSource: (() -> Void)? = nil
 
+    @ViewBuilder var menuItems: some View {
+        if let onExpandHTML {
+            Button("全屏查看", systemImage: "arrow.up.left.and.arrow.down.right", action: onExpandHTML)
+                .accessibilityIdentifier("workspace-html-fullscreen")
+        }
+        if let onToggleHTMLSource {
+            Button(action: onToggleHTMLSource) {
+                if showsHTMLSource {
+                    Label("预览网页", systemImage: "globe")
+                } else {
+                    Label("查看源码", systemImage: "chevron.left.forwardslash.chevron.right")
+                }
+            }
+            .accessibilityIdentifier("workspace-html-toggle-source")
+        }
+        Button("保存", systemImage: "square.and.arrow.down") { onSave?() }
+            .disabled(onSave == nil)
+            .accessibilityIdentifier("workspace-preview-save")
+    }
+
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
             Button(action: onClose) {
@@ -2353,6 +2712,7 @@ struct WorkspaceFilePreviewHeader: View {
 
             Text(fileName)
                 .appFont(.headline)
+                .lineLimit(2).truncationMode(.middle)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity)
@@ -2360,23 +2720,7 @@ struct WorkspaceFilePreviewHeader: View {
                 .accessibilityIdentifier("workspace-preview-title")
 
             Menu {
-                if let onExpandHTML {
-                    Button("全屏查看", systemImage: "arrow.up.left.and.arrow.down.right", action: onExpandHTML)
-                        .accessibilityIdentifier("workspace-html-fullscreen")
-                }
-                if let onToggleHTMLSource {
-                    Button(action: onToggleHTMLSource) {
-                        if showsHTMLSource {
-                            Label("预览网页", systemImage: "globe")
-                        } else {
-                            Label("查看源码", systemImage: "chevron.left.forwardslash.chevron.right")
-                        }
-                    }
-                    .accessibilityIdentifier("workspace-html-toggle-source")
-                }
-                Button("保存", systemImage: "square.and.arrow.down") { onSave?() }
-                    .disabled(onSave == nil)
-                    .accessibilityIdentifier("workspace-preview-save")
+                menuItems
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 19, weight: .semibold))
@@ -2423,6 +2767,7 @@ struct WorkspaceQuickLookPreview: UIViewControllerRepresentable {
 struct WorkspaceCodePreview: View {
     let file: WorkspaceLocalFile
     let onOpenSystem: () -> Void
+    var panelSource: Bool? = nil
     @State private var document: WorkspaceCodeDocument?
     @State private var errorMessage: String?
 
@@ -2431,7 +2776,7 @@ struct WorkspaceCodePreview: View {
     var body: some View {
         Group {
             if let document {
-                WorkspaceCodeDocumentView(document: document, sourcePath: file.remotePath)
+                WorkspaceCodeDocumentView(document: document, sourcePath: file.remotePath, panelSource: panelSource)
                     .id(file.id)
             } else if let errorMessage {
                 DshEmptyState {
@@ -2499,45 +2844,50 @@ private struct WorkspaceCodeDocumentView: View {
     let document: WorkspaceCodeDocument
     let sourcePath: String
     @Environment(\.colorScheme) private var colorScheme
-    @State private var previewsMarkdown: Bool
+    let panelSource: Bool?
+    @State private var localPreview: Bool
+    private var previewsMarkdown: Bool { document.isMarkdown && (panelSource.map { !$0 } ?? localPreview) }
 
-    init(document: WorkspaceCodeDocument, sourcePath: String) {
+    init(document: WorkspaceCodeDocument, sourcePath: String, panelSource: Bool? = nil) {
         self.document = document
         self.sourcePath = sourcePath
-        _previewsMarkdown = State(initialValue: document.isMarkdown)
+        self.panelSource = panelSource
+        _localPreview = State(initialValue: document.isMarkdown)
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text(document.languageDisplayName)
-                    .appFont(.caption.weight(.semibold))
-                    .foregroundStyle(DSHColor.ocean)
-                Spacer()
-                Text("\(document.lineCount) 行 · UTF-8")
-                    .appFont(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            .padding(.horizontal, 14)
-            .frame(minHeight: 38)
-            .background(Color(uiColor: .secondarySystemBackground))
-
-            if document.isMarkdown {
-                Picker("Markdown", selection: $previewsMarkdown) {
-                    Text("源码").tag(false)
-                    Text("预览").tag(true)
+            if panelSource == nil {
+                HStack {
+                    Text(document.languageDisplayName)
+                        .appFont(.caption.weight(.semibold))
+                        .foregroundStyle(DSHColor.ocean)
+                    Spacer()
+                    Text("\(document.lineCount) 行 · UTF-8")
+                        .appFont(.caption)
+                        .foregroundStyle(.secondary)
                 }
-                .pickerStyle(.segmented)
-                .frame(maxWidth: 320)
                 .padding(.horizontal, 14)
-                .padding(.bottom, 10)
-                .frame(maxWidth: .infinity)
+                .frame(minHeight: 38)
                 .background(Color(uiColor: .secondarySystemBackground))
-                .accessibilityIdentifier("workspace-markdown-mode")
+
+                if document.isMarkdown {
+                    Picker("Markdown", selection: $localPreview) {
+                        Text("源码").tag(false)
+                        Text("预览").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(maxWidth: 320)
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 10)
+                    .frame(maxWidth: .infinity)
+                    .background(Color(uiColor: .secondarySystemBackground))
+                    .accessibilityIdentifier("workspace-markdown-mode")
+                }
             }
 
             ZStack {
-                WorkspaceCodeTextKitView(document: document, colorScheme: colorScheme)
+                WorkspaceCodeTextKitView(document: document, colorScheme: colorScheme, panel: panelSource != nil)
                     .opacity(previewsMarkdown ? 0 : 1)
                     .allowsHitTesting(!previewsMarkdown)
                     .accessibilityHidden(previewsMarkdown)
@@ -2545,10 +2895,11 @@ private struct WorkspaceCodeDocumentView: View {
                 // 保留两种视图以保存各自的滚动位置。
                 if document.isMarkdown {
                     ScrollView {
-                        WorkspaceMarkdownPreview(text: document.text, sourcePath: sourcePath)
+                        WorkspaceMarkdownPreview(text: document.text, sourcePath: sourcePath, panel: panelSource != nil)
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(18)
+                            .padding(.horizontal, panelSource == nil ? 18 : 20)
+                            .padding(.vertical, panelSource == nil ? 18 : 30)
                     }
                     .background(Color(uiColor: .systemBackground))
                     .opacity(previewsMarkdown ? 1 : 0)
@@ -2565,10 +2916,11 @@ private struct WorkspaceCodeDocumentView: View {
 struct WorkspaceMarkdownPreview: View {
     let text: String
     let sourcePath: String
+    var panel = false
     @Environment(\.workspaceMarkdownImageContext) private var workspaceImages
 
     var body: some View {
-        MarkdownContent(text)
+        MarkdownContent(text, workspacePanel: panel)
             .environment(\.workspaceMarkdownImageContext, workspaceImages?.relative(to: sourcePath))
     }
 }
@@ -2578,15 +2930,16 @@ private struct WorkspaceCodeTextKitView: UIViewRepresentable {
     @AppStorage(AppFontScale.followsSystemKey) private var fontFollowsSystem = false
     let document: WorkspaceCodeDocument
     let colorScheme: ColorScheme
+    let panel: Bool
 
     func makeUIView(context: Context) -> WorkspaceCodeTextKitContainer {
         let view = WorkspaceCodeTextKitContainer()
-        view.configure(document: document, isDark: colorScheme == .dark)
+        view.configure(document: document, isDark: colorScheme == .dark, panel: panel)
         return view
     }
 
     func updateUIView(_ view: WorkspaceCodeTextKitContainer, context: Context) {
-        view.configure(document: document, isDark: colorScheme == .dark)
+        view.configure(document: document, isDark: colorScheme == .dark, panel: panel)
     }
 }
 
@@ -2596,8 +2949,9 @@ final class WorkspaceCodeTextKitContainer: UIView, UIScrollViewDelegate {
     private let lineNumberLabel = UILabel()
     private let codeScrollView = UIScrollView()
     private let codeTextView = UITextView(frame: .zero, textContainer: nil)
-    private var codeFont: UIFont { UIFont.appMonospacedFont(ofSize: 13, weight: .regular) }
-    private let lineSpacing: CGFloat = 4
+    private var panel = false
+    private var codeFont: UIFont { UIFont.appMonospacedFont(ofSize: panel ? 12 : 13, weight: .regular) }
+    private var lineSpacing: CGFloat { panel ? max(4, 26 - codeFont.lineHeight) : 4 }
     private var lineCount = 1
     private var maximumLineWidth: CGFloat = 0
     private var measuredTextHeight: CGFloat = 0
@@ -2660,16 +3014,19 @@ final class WorkspaceCodeTextKitContainer: UIView, UIScrollViewDelegate {
         fatalError("init(coder:) has not been implemented")
     }
 
-    func configure(document: WorkspaceCodeDocument, isDark: Bool) {
-        let revision = "\(document.text.hashValue)-\(document.tokens.count)-\(isDark)-\(AppFontScale.current)"
+    func configure(document: WorkspaceCodeDocument, isDark: Bool, panel: Bool = false) {
+        self.panel = panel
+        let revision = "\(document.text.hashValue)-\(document.tokens.count)-\(panel)-\(isDark)-\(AppFontScale.current)"
         guard configuredRevision != revision else { return }
         configuredRevision = revision
         lineCount = max(1, Int(document.lineCount))
         measuredTextHeight = CGFloat(lineCount) * codeFont.lineHeight + CGFloat(lineCount - 1) * lineSpacing
         let numberWidth = (String(lineCount) as NSString).size(withAttributes: [.font: codeFont]).width
-        gutterWidthConstraint?.constant = max(52, ceil(numberWidth) + 24)
+        gutterWidthConstraint?.constant = panel ? max(36, ceil(numberWidth) + 16) : max(52, ceil(numberWidth) + 24)
+        codeTextView.textContainerInset = panel ? UIEdgeInsets(top: 34, left: 16, bottom: 24, right: 16)
+            : UIEdgeInsets(top: 14, left: 14, bottom: 24, right: 28)
 
-        let codeBackground = isDark
+        let codeBackground = panel ? UIColor.systemBackground : isDark
             ? UIColor(red: 0.05, green: 0.07, blue: 0.09, alpha: 1)
             : UIColor(red: 0.98, green: 0.985, blue: 0.99, alpha: 1)
         let gutterBackground = isDark
@@ -2678,9 +3035,9 @@ final class WorkspaceCodeTextKitContainer: UIView, UIScrollViewDelegate {
         backgroundColor = codeBackground
         codeTextView.backgroundColor = codeBackground
         codeScrollView.backgroundColor = codeBackground
-        gutterView.backgroundColor = gutterBackground
+        gutterView.backgroundColor = panel ? codeBackground : gutterBackground
         codeTextView.tintColor = UIColor(DSHColor.ocean)
-        codeTextView.attributedText = WorkspaceCodeAttributedText.highlight(document, isDark: isDark)
+        codeTextView.attributedText = WorkspaceCodeAttributedText.highlight(document, isDark: isDark, font: codeFont, spacing: lineSpacing, panel: panel)
         codeTextView.textContainer.widthTracksTextView = false
         codeTextView.textContainer.lineBreakMode = .byClipping
 
@@ -2691,7 +3048,7 @@ final class WorkspaceCodeTextKitContainer: UIView, UIScrollViewDelegate {
             string: (1...lineCount).map(String.init).joined(separator: "\n"),
             attributes: [
                 .font: codeFont,
-                .foregroundColor: UIColor.tertiaryLabel,
+                .foregroundColor: panel && !isDark ? UIColor(red: 147/255, green: 154/255, blue: 167/255, alpha: 1) : UIColor.tertiaryLabel,
                 .paragraphStyle: paragraph
             ]
         )
@@ -2749,23 +3106,23 @@ final class WorkspaceCodeTextKitContainer: UIView, UIScrollViewDelegate {
             CGFloat(max(0, lineCount - 1)) * lineSpacing
         lineNumberLabel.frame = CGRect(
             x: 0,
-            y: 14 - codeScrollView.contentOffset.y,
-            width: gutterView.bounds.width - 12,
+            y: codeTextView.textContainerInset.top - codeScrollView.contentOffset.y,
+            width: gutterView.bounds.width - (panel ? 0 : 12),
             height: max(labelHeight, rowHeight)
         )
     }
 }
 
 private enum WorkspaceCodeAttributedText {
-    static func highlight(_ document: WorkspaceCodeDocument, isDark: Bool) -> NSAttributedString {
+    static func highlight(_ document: WorkspaceCodeDocument, isDark: Bool, font: UIFont, spacing: CGFloat, panel: Bool) -> NSAttributedString {
         let source = document.text as NSString
         let paragraph = NSMutableParagraphStyle()
-        paragraph.lineSpacing = 4
+        paragraph.lineSpacing = spacing
         let result = NSMutableAttributedString(
             string: document.text,
             attributes: [
-                .font: UIFont.appMonospacedFont(ofSize: 13, weight: .regular),
-                .foregroundColor: baseColor(isDark),
+                .font: font,
+                .foregroundColor: panel && !isDark ? UIColor(red: 39/255, green: 57/255, blue: 80/255, alpha: 1) : baseColor(isDark),
                 .paragraphStyle: paragraph
             ]
         )
@@ -2776,7 +3133,9 @@ private enum WorkspaceCodeAttributedText {
             guard start >= 0, end >= start, end <= source.length else { continue }
             result.addAttribute(
                 .foregroundColor,
-                value: tokenColor(token.kind, isDark: isDark),
+                value: panel && !isDark && token.kind == WorkspaceCodeTokenKind.keyword
+                    ? UIColor(red: 147/255, green: 64/255, blue: 162/255, alpha: 1)
+                    : tokenColor(token.kind, isDark: isDark),
                 range: NSRange(location: start, length: end - start)
             )
         }

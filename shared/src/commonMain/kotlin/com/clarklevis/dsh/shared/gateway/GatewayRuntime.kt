@@ -1031,7 +1031,7 @@ class GatewayRuntime(
             "attachment" -> request.correlationId == frame.attachment?.attachmentId
             "question-response", "approval-response" -> request.correlationId == frame.rpcId
             "speech-catalog", "speech-subscribed", "speech-unsubscribed", "speech-preparing",
-            "speech-preparation-cancelled", "speech-transcript", "speech-cancelled",
+            "speech-preparation-cancelled", "speech-transcript", "speech-cancelled", "speech-audio", "speech-stopped",
             "file-upload-completed" -> request.correlationId == frame.requestId || (frame.uploadId != null && runCatching {
                 val payload = wireJson.parseToJsonElement(request.payload) as kotlinx.serialization.json.JsonObject
                 (payload["uploadId"] as? JsonPrimitive)?.content == frame.uploadId
@@ -1054,7 +1054,7 @@ class GatewayRuntime(
             "attachment" -> frame.attachment?.attachmentId
             "question-response", "approval-response" -> frame.rpcId
             "speech-catalog", "speech-subscribed", "speech-unsubscribed", "speech-preparing",
-            "speech-preparation-cancelled", "speech-transcript", "speech-cancelled",
+            "speech-preparation-cancelled", "speech-transcript", "speech-cancelled", "speech-audio", "speech-stopped",
             "sent", "file-upload-opened", "file-upload-chunk-accepted", "file-upload-completed", "file-upload-cancelled",
             "workspace-changes-summary", "workspace-changes-diff",
             "session-created", "session-agent-preset", "select-agent-preset", "agent-team-mode-set",
@@ -1624,7 +1624,7 @@ class GatewayRuntime(
             "session-cancelled", "session-created", "session-pin-set", "queue-item-updated",
             "session-agent-preset", "select-agent-preset", "agent-team-mode-set",
             "speech-catalog", "speech-subscribed", "speech-unsubscribed", "speech-preparing",
-            "speech-preparation-cancelled", "speech-transcript", "speech-cancelled"
+            "speech-preparation-cancelled", "speech-transcript", "speech-cancelled", "speech-audio", "speech-stopped"
         )
         private val IDEMPOTENT_CONNECTION_STATES = setOf(
             GatewayConnectionState.CONNECTING,

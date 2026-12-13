@@ -73,6 +73,10 @@ internal fun Modifier.adaptiveContentWidth(maximumWidth: Dp = AdaptiveLayout.Pag
     fillMaxWidth().wrapContentWidth(Alignment.CenterHorizontally)
         .widthIn(max = maximumWidth).fillMaxWidth()
 
+/** 只有会话的双栏可跨垂直铰链。其他页面仍使用较大的单块区域。 */
+internal data class WorkspaceHinge(val left: Dp, val gap: Dp, val right: Dp, val span: (Boolean) -> Unit)
+internal val LocalWorkspaceHinge = staticCompositionLocalOf<WorkspaceHinge?> { null }
+
 private data class AdaptiveWindowPane(val bounds: IntRect, val window: IntSize)
 private val LocalAdaptivePane = staticCompositionLocalOf<AdaptiveWindowPane?> { null }
 
@@ -114,8 +118,17 @@ internal fun AdaptiveWindowHost(content: @Composable () -> Unit) {
             IntRect(it.left, it.top, it.right, it.bottom)
                 .translate(IntOffset(-origin.x.roundToInt(), -origin.y.roundToInt()))
         }
-        val pane = continuousWindowPane(window, hinge, fold?.orientation == FoldingFeature.Orientation.VERTICAL)
-        CompositionLocalProvider(LocalAdaptivePane provides AdaptiveWindowPane(pane, window)) {
+        val vertical = fold?.orientation == FoldingFeature.Orientation.VERTICAL
+        val continuous = continuousWindowPane(window, hinge, vertical)
+        var span by remember { mutableStateOf(false) }
+        val workspaceHinge = remember(hinge, window, vertical, density) {
+            if (vertical && hinge != null && continuous.width < window.width) with(density) {
+                WorkspaceHinge(hinge.left.toDp(), hinge.width.toDp(), (window.width - hinge.right).toDp()) { span = it }
+            } else null
+        }
+        val pane = if (span && workspaceHinge != null) IntRect(0, 0, window.width, window.height) else continuous
+        CompositionLocalProvider(LocalAdaptivePane provides AdaptiveWindowPane(pane, window),
+            LocalWorkspaceHinge provides workspaceHinge) {
             Box(
                 Modifier.offset { pane.topLeft }
                     .size(with(density) { pane.width.toDp() }, with(density) { pane.height.toDp() })

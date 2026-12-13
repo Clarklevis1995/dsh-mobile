@@ -234,7 +234,6 @@ class ConversationKeyboardDeviceTest {
         try {
             compose.onNodeWithTag("composer-input").performClick().assertIsFocused()
             val composer = compose.onNodeWithTag("conversation-composer-column")
-            val defaultHeight = composer.fetchSemanticsNode().boundsInRoot.height
             val action = compose.onNodeWithTag("composer-action")
             action.assertIsEnabled().assertContentDescriptionEquals("切换到语音输入")
             val editor = compose.onNodeWithTag("composer-input")
@@ -248,7 +247,9 @@ class ConversationKeyboardDeviceTest {
             compose.onNodeWithText("按住说话").assertIsDisplayed()
             action.assertContentDescriptionEquals("切换到文字输入")
             waitForIme(fixture.view, false)
-            assertTrue("切换语音态不能改变输入框默认高度", kotlin.math.abs(composer.fetchSemanticsNode().boundsInRoot.height - defaultHeight) < 1f)
+            val label = compose.onNodeWithText("按住说话").fetchSemanticsNode().boundsInRoot
+            val button = action.fetchSemanticsNode().boundsInRoot
+            assertTrue("语音文字与按钮中心应对齐", kotlin.math.abs(label.center.y - button.center.y) <= 1f)
             compose.runOnIdle { assertTrue(!fixture.holder.voiceInput.state.active) }
             val image = compose.onNodeWithTag("conversation-composer-column").captureToImage()
             val output = InstrumentationRegistry.getInstrumentation().targetContext.cacheDir.resolve("voice-mode-composer.png")

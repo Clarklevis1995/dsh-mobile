@@ -6,6 +6,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,7 +33,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -75,11 +75,14 @@ import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun WorkspaceFilesBottomSheet(
+internal fun WorkspaceFileBrowser(
     stateHolder: AndroidSharedStateHolder,
     initialPath: String? = null,
+    onPanelNavigate: ((String?) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
+    val inlinePanel = onPanelNavigate != null
+    val navigate = onPanelNavigate ?: stateHolder::browseWorkspaceFiles
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     // 保持全高根布局供 Material 计算拖动锚点，只用固定留白限制可见面板。
     // 顶部安全区不再参与随 offset 变化的内容高度计算。
@@ -135,7 +138,7 @@ internal fun WorkspaceFilesBottomSheet(
         stateHolder.consumeCompletedWorkspaceFile()
     }
 
-    LaunchedEffect(stateHolder.snapshot.selectedSessionId) {
+    LaunchedEffect(sessionId, initialPath) {
         stateHolder.browseWorkspaceFiles(initialPath)
     }
 
@@ -157,30 +160,28 @@ internal fun WorkspaceFilesBottomSheet(
     }
     val closeWithAnimation = rememberWorkspaceSheetDismiss(sheetState, finishDismiss)
     val headerColor = if (MaterialTheme.colorScheme.surface.luminance() < 0.5f) Color(0xFF1C1C1E) else Color(0xFFF5F5F5)
-    ModalBottomSheet(
-        modifier = Modifier.adaptiveSheetBounds().fillMaxHeight().padding(top = topGap),
-        sheetMaxWidth = adaptiveSheetWidth(),
-        onDismissRequest = finishDismiss,
-        sheetState = sheetState,
-        sheetGesturesEnabled = true,
-        contentWindowInsets = { WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom) },
-        shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
-        dragHandle = {
-            Box(Modifier.padding(top = 6.dp, bottom = 2.dp).size(width = 36.dp, height = 4.dp)
-                .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f), CircleShape))
-        },
-        containerColor = headerColor,
-        contentColor = MaterialTheme.colorScheme.onSurface
-    ) {
+    val browser: @Composable () -> Unit = {
         DshMenuColumnHost {
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .height(sheetHeight)
+                    .then(if (inlinePanel) Modifier.fillMaxHeight() else Modifier.height(sheetHeight))
                     .background(MaterialTheme.colorScheme.surface)
-                    .padding(bottom = 12.dp)
+                    .padding(bottom = if (inlinePanel) 0.dp else 12.dp)
             ) {
-                WorkspaceFileSheetHeader(
+                if (inlinePanel) {
+                    val path = stateHolder.workspaceFilePath
+                    WorkspacePanelBar(
+                        back = if (path == ".") null else ({ navigate(parentWorkspacePath(path)) }),
+                        close = finishDismiss
+                    ) {
+                        WorkspacePanelTitle(
+                            if (path == ".") appText("工作区文件") else path.substringAfterLast('/'),
+                            stateHolder.panelBreadcrumb(sessionId, path),
+                            Modifier.testTag("workspace-directory-title")
+                        )
+                    }
+                } else WorkspaceFileSheetHeader(
                     path = stateHolder.workspaceFilePath,
                     onBack = { stateHolder.browseWorkspaceFiles(parentWorkspacePath(stateHolder.workspaceFilePath)) },
                     onDismiss = closeWithAnimation,
@@ -200,7 +201,7 @@ internal fun WorkspaceFilesBottomSheet(
                 } else {
                     LazyColumn(
                         modifier = Modifier.fillMaxWidth().weight(1f),
-                        contentPadding = PaddingValues(bottom = 8.dp)
+                        contentPadding = PaddingValues(top = if (inlinePanel) 20.dp else 0.dp, bottom = 8.dp)
                     ) {
                         itemsIndexed(
                             items = stateHolder.workspaceFileEntries,
@@ -209,12 +210,20 @@ internal fun WorkspaceFilesBottomSheet(
                             WorkspaceFileItemRow(
                                 stateHolder = stateHolder,
                                 item = item,
+                                inlinePanel = inlinePanel,
+                                navigate = navigate,
                                 isDownloaded = item.path in downloadedPaths
                             )
                             HorizontalDivider(
-                                modifier = Modifier.padding(start = 72.dp),
+                                modifier = Modifier.padding(start = if (inlinePanel) 74.dp else 58.dp),
                                 color = separatorColor()
                             )
+                        }
+                        if (inlinePanel) item {
+                            Box(Modifier.fillMaxWidth().padding(vertical = 16.dp), contentAlignment = Alignment.Center) {
+                                Text(appText("%1\$s 项", stateHolder.workspaceFileEntries.size),
+                                    color = secondaryContentColor(), fontSize = 13.sp)
+                            }
                         }
                     }
                 }
@@ -236,6 +245,27 @@ internal fun WorkspaceFilesBottomSheet(
                 }
             }
         }
+    }
+    if (inlinePanel) {
+        browser()
+        return
+    }
+    ModalBottomSheet(
+        modifier = Modifier.adaptiveSheetBounds().fillMaxHeight().padding(top = topGap),
+        sheetMaxWidth = adaptiveSheetWidth(),
+        onDismissRequest = finishDismiss,
+        sheetState = sheetState,
+        sheetGesturesEnabled = true,
+        contentWindowInsets = { WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom) },
+        shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
+        dragHandle = {
+            Box(Modifier.padding(top = 6.dp, bottom = 2.dp).size(width = 36.dp, height = 4.dp)
+                .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f), CircleShape))
+        },
+        containerColor = headerColor,
+        contentColor = MaterialTheme.colorScheme.onSurface
+    ) {
+        browser()
     }
 }
 
@@ -349,59 +379,108 @@ internal fun WorkspaceFileSheetHeader(
 }
 
 @Composable
+internal fun WorkspacePanelTitle(title: String, path: String, modifier: Modifier = Modifier) {
+    Column(modifier.fillMaxWidth().heightIn(min = 44.dp), verticalArrangement = Arrangement.Center) {
+        Text(title, fontSize = 18.sp, fontWeight = FontWeight.Bold, lineHeight = 27.sp,
+            maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+        Text(path, fontSize = 12.sp, color = secondaryContentColor(), lineHeight = 18.sp,
+            maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+    }
+}
+
+@Composable
+internal fun WorkspacePanelBar(
+    back: (() -> Unit)?,
+    close: () -> Unit,
+    preview: Boolean = false,
+    heading: @Composable () -> Unit
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(start = if (back == null) 24.dp else 12.dp, end = 16.dp, bottom = 5.dp)
+            .heightIn(min = 60.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (back != null) TopBarCircleButton(R.drawable.ic_back_chevron, appText("上一级"), back)
+        Box(Modifier.weight(1f)) { heading() }
+        TopBarCircleButton(R.drawable.ic_close, if (preview) appText("关闭文件预览") else appText("完成"), close)
+    }
+    HorizontalDivider(color = separatorColor())
+}
+
+@Composable
 private fun WorkspaceFileItemRow(
     stateHolder: AndroidSharedStateHolder,
     item: GatewayDirectoryItem,
+    inlinePanel: Boolean,
+    navigate: (String?) -> Unit,
     isDownloaded: Boolean
 ) {
     val fileIcon = remember(item.name, item.mediaType) { FileIconCatalog.resolve(item.name, item.mediaType) }
     val isDownloading = item.kind == "file" &&
         stateHolder.workspaceFileDownloadPurpose == "download" &&
         stateHolder.workspaceFileDownloadPath == item.path
+    var showActions by remember(item.path) { mutableStateOf(false) }
     Row(
         modifier = Modifier.fillMaxWidth()
-            .background(if (item.kind == "directory") Color.Transparent else fileCardColor(fileIcon))
-            .clickable(enabled = !stateHolder.workspaceFilesAreLoading) {
-                if (item.kind == "directory") stateHolder.browseWorkspaceFiles(item.path)
-                else stateHolder.openWorkspaceFile(item, "preview")
-            }
-            .heightIn(min = 72.dp)
-            .padding(start = 24.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
+            .combinedClickable(
+                enabled = !stateHolder.workspaceFilesAreLoading,
+                onLongClick = if (inlinePanel && item.kind == "file") ({ showActions = true }) else null,
+                onClick = {
+                    if (item.kind == "directory") navigate(item.path)
+                    else stateHolder.openWorkspaceFile(item, "preview")
+                }
+            )
+            .heightIn(min = if (inlinePanel) 74.dp else 64.dp)
+            .padding(start = if (inlinePanel) 20.dp else 24.dp, end = if (inlinePanel) 20.dp else 12.dp)
+            .padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        if (item.kind == "directory") {
-            Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(if (inlinePanel) 40.dp else 24.dp), contentAlignment = Alignment.Center) {
+            if (item.kind == "directory") {
                 Icon(
-                    painter = painterResource(R.drawable.ic_folder_outline),
-                    contentDescription = null,
-                    modifier = Modifier.size(25.dp),
+                    painterResource(R.drawable.ic_folder_outline), contentDescription = null,
+                    modifier = Modifier.size(if (inlinePanel) 32.dp else 20.dp),
                     tint = MaterialTheme.colorScheme.primary
                 )
+            } else {
+                FileTypeIcon(fileIcon, Modifier.size(if (inlinePanel) 30.dp else 24.dp))
             }
-        } else {
-            FileTypeIcon(fileIcon, Modifier.size(40.dp))
         }
-        Column(Modifier.padding(start = 12.dp).weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Column(Modifier.padding(start = if (inlinePanel) 14.dp else 10.dp, end = 6.dp).weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(
                 item.name,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Medium
+                fontSize = if (inlinePanel) 17.sp else 16.sp, fontWeight = FontWeight.Medium
             )
             if (item.kind == "file") {
                 Text(
-                    workspaceFileDetail(item),
+                    workspaceFileDetail(item, inlinePanel),
                     color = secondaryContentColor(),
                     fontSize = 13.sp,
                     maxLines = 1
                 )
             }
         }
-        if (item.kind == "file") {
-            IconButton(
-                enabled = !isDownloading,
-                onClick = { stateHolder.openWorkspaceFile(item, "download") }
+        if (inlinePanel && !isDownloading) {
+            Box {
+                Icon(painterResource(R.drawable.ic_chevron_right), null, Modifier.size(16.dp), tint = secondaryContentColor())
+                if (showActions) {
+                    DshMenu(expanded = true, onDismissRequest = { showActions = false }) {
+                        DshMenuItem(text = { Text(appText("下载 %1\$s", item.name), maxLines = 1, overflow = TextOverflow.MiddleEllipsis) }, onClick = {
+                            showActions = false
+                            stateHolder.openWorkspaceFile(item, "download")
+                        })
+                    }
+                }
+            }
+        } else if (item.kind == "file") {
+            Box(
+                modifier = Modifier.size(44.dp).clickable(enabled = !isDownloading) {
+                    stateHolder.openWorkspaceFile(item, "download")
+                },
+                contentAlignment = Alignment.Center
             ) {
                 WorkspaceDownloadIcon(
                     progress = stateHolder.workspaceFileDownloadProgress?.takeIf { isDownloading },
@@ -438,14 +517,14 @@ private fun WorkspaceDownloadIcon(
         isDownloaded -> Icon(
             painter = painterResource(R.drawable.ic_check_circle),
             contentDescription = appText("%1\$s 已下载，点击重新下载", fileName),
-            modifier = Modifier.size(22.dp),
+            modifier = Modifier.size(18.dp),
             tint = DshColors.Success
         )
         else -> Icon(
             painter = painterResource(R.drawable.ic_download_circle),
             contentDescription = appText("下载 %1\$s", fileName),
-            modifier = Modifier.size(22.dp),
-            tint = MaterialTheme.colorScheme.onSurface
+            modifier = Modifier.size(18.dp),
+            tint = secondaryContentColor()
         )
     }
 }
@@ -453,10 +532,11 @@ private fun WorkspaceDownloadIcon(
 private fun parentWorkspacePath(path: String): String? =
     path.substringBeforeLast('/', missingDelimiterValue = "").ifEmpty { null }
 
-private fun workspaceFileDetail(item: GatewayDirectoryItem): String {
+private fun workspaceFileDetail(item: GatewayDirectoryItem, panel: Boolean): String {
     val size = item.bytes?.let(::formatFileBytes) ?: appText("文件")
     val modified = item.modifiedAt?.let { epoch ->
-        SimpleDateFormat(appText("yyyy年M月d日 HH:mm"), Locale.getDefault()).format(Date(epoch.toLong()))
+        if (panel) java.text.DateFormat.getDateInstance().format(Date(epoch.toLong()))
+        else SimpleDateFormat(appText("yyyy年M月d日 HH:mm"), Locale.getDefault()).format(Date(epoch.toLong()))
     }
     return listOfNotNull(size, modified).joinToString(" · ")
 }

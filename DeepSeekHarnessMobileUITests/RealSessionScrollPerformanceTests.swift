@@ -263,3 +263,124 @@ final class RealSessionDirectoryLinkUITests: XCTestCase {
         add(screenshot)
     }
 }
+
+/// 仅面向专用模拟器及已准备好的工作区，日常测试不访问网关。
+final class WorkspaceSplitUITests: XCTestCase {
+    @MainActor
+    func testSplitControlsKeepTheirSize() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["DSH_SPLIT_CONTROLS_UI_TEST"] = "1"
+        app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN",
+                                "-appearance.fontScale", "1.5", "-appearance.fontFollowsSystem", "NO"]
+        XCUIDevice.shared.orientation = .portrait
+        defer { XCUIDevice.shared.orientation = .portrait }
+        app.launch()
+        let toggle = app.buttons["workspace-split-toggle"]
+        let more = app.buttons["conversation-more-menu-toggle"]
+        let close = app.buttons["workspace-split-close"]
+        XCTAssertTrue(more.waitForExistence(timeout: 8))
+        func checkSize(_ state: String) {
+            XCTAssertTrue(toggle.waitForExistence(timeout: 4))
+            XCTAssertTrue(toggle.isHittable && more.isHittable)
+            let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            attachment.name = state
+            attachment.lifetime = .keepAlways
+            add(attachment)
+            XCTAssertEqual(toggle.frame.midY, more.frame.midY, accuracy: 0.5)
+            XCTAssertEqual(more.frame.minX - toggle.frame.maxX, 8, accuracy: 0.5)
+            for button in [toggle, more] {
+                XCTAssertEqual(button.frame.width, 44, accuracy: 0.01, state)
+                XCTAssertEqual(button.frame.height, 44, accuracy: 0.01, state)
+            }
+        }
+        func checkMenu() {
+            more.tap()
+            let stats = app.buttons["conversation-session-stats"]
+            XCTAssertTrue(stats.waitForExistence(timeout: 4))
+            stats.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: -80, dy: 60)).tap()
+            XCTAssertTrue(stats.waitForNonExistence(timeout: 4))
+        }
+        for orientation in [UIDeviceOrientation.landscapeLeft, .portrait] {
+            XCUIDevice.shared.orientation = orientation
+            let label = orientation.isLandscape ? "landscape" : "portrait"
+            let window = app.windows.firstMatch.frame
+            guard window.width >= 768 && min(window.width, window.height) >= 600 else {
+                XCTAssertFalse(toggle.exists)
+                continue
+            }
+            checkSize(label + "-closed")
+            if orientation.isLandscape { checkMenu() }
+            toggle.tap()
+            XCTAssertTrue(close.waitForExistence(timeout: 5))
+            checkSize(label + "-open")
+            if orientation.isLandscape { checkMenu() }
+            toggle.tap()
+            XCTAssertTrue(close.waitForNonExistence(timeout: 5))
+            checkSize(label + "-restored")
+        }
+    }
+
+    func testBrowseAndResize() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let folder = env["DSH_SPLIT_FOLDER"], env["DSH_SPLIT_SESSION"] != nil || env["DSH_SPLIT_SESSION_URL"] != nil else {
+            throw XCTSkip("需指定测试会话和工作区目录")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launch()
+        if let urlString = env["DSH_SPLIT_SESSION_URL"], let url = URL(string: urlString) {
+            app.open(url)
+        } else {
+            let row = app.staticTexts[try XCTUnwrap(env["DSH_SPLIT_SESSION"])].firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 20))
+            row.tap()
+        }
+        let toggle = app.buttons["workspace-split-toggle"]
+        let close = app.buttons["workspace-split-close"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 10))
+        XCTAssertFalse(close.exists)
+        toggle.tap()
+        let first = app.buttons[folder].firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        first.tap()
+        let slider = app.descendants(matching: .any)["workspace-split-divider"].firstMatch
+        XCTAssertTrue(slider.waitForExistence(timeout: 5))
+        let start = slider.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let oldX = slider.frame.midX
+        start.press(forDuration: 0.2, thenDragTo: start.withOffset(CGVector(dx: -200, dy: 0)))
+        XCTAssertLessThan(slider.frame.midX, oldX)
+        let bounds = app.windows.firstMatch.frame
+        XCTAssertGreaterThanOrEqual(slider.frame.midX, bounds.width * 0.45 - 2)
+        if let file = env["DSH_SPLIT_FILE"] {
+            let item = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", file)).firstMatch
+            XCTAssertTrue(item.waitForExistence(timeout: 5))
+            item.tap()
+            let preview = app.descendants(matching: .any)["workspace-preview-title"].firstMatch
+            XCTAssertTrue(preview.waitForExistence(timeout: 5))
+            XCTAssertEqual(preview.label, file)
+            if file.lowercased().hasSuffix(".md") {
+                let rendered = app.scrollViews["workspace-markdown-preview"]
+                XCTAssertTrue(rendered.waitForExistence(timeout: 10))
+                XCTAssertFalse(app.segmentedControls["workspace-markdown-mode"].exists)
+                let menu = app.buttons["workspace-preview-title"]
+                XCTAssertLessThanOrEqual(menu.frame.height, 56)
+                menu.tap()
+                let source = app.buttons["workspace-markdown-mode"]
+                XCTAssertTrue(source.waitForExistence(timeout: 5))
+                source.tap()
+                XCTAssertTrue(app.scrollViews["workspace-code-scroll"].waitForExistence(timeout: 5))
+                let narrow = slider.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                narrow.press(forDuration: 0.2, thenDragTo: narrow.withOffset(CGVector(dx: 400, dy: 0)))
+                XCTAssertGreaterThan(slider.frame.midX, oldX - 1)
+                XCTAssertLessThanOrEqual(slider.frame.midX, bounds.width * 0.70 + 2)
+                XCTAssertTrue(menu.isHittable)
+            }
+            app.buttons["workspace-preview-back"].tap()
+            XCTAssertTrue(item.waitForExistence(timeout: 5))
+        }
+        close.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 5))
+    }
+}

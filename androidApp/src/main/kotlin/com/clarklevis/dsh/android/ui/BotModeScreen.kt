@@ -312,8 +312,10 @@ internal fun BotModeScreen(holder: AndroidSharedStateHolder, onStandardMode: () 
                             MaterialTheme(colorScheme = MaterialTheme.colorScheme.copy(background = chatSurface, surface = chatSurface)) {
                                 KeyboardDismissHost(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)
                                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
-                                    BotChatContent(holder, chatId, colors, Modifier.fillMaxSize().layerBackdrop(backdrop),
-                                        topInset, showProfile) { imagePreview = it }
+                                    SpeechOutputHost(holder.voiceInput.output, chatId) {
+                                        BotChatContent(holder, chatId, colors, Modifier.fillMaxSize().layerBackdrop(backdrop),
+                                            topInset, showProfile) { imagePreview = it }
+                                    }
                                     ConversationTopGlass(backdrop, topInset)
                                     Box(Modifier.onSizeChanged { topInset = with(density) { it.height.toDp() } }) {
                                         BotChatHeader(state, chatId, closeChat,
@@ -956,6 +958,7 @@ private fun BotChatHeader(
             ) {
                 BotComposer(holder, chatId, quoteRequest)
             }
+            VoiceOverlay(holder.voiceInput)
         }
     }
     question?.let { value -> BotQuestionPanel(value, { question = null }) { selected, custom -> holder.answerBotQuestion(value.id, selected, custom); question = null } }
@@ -1214,7 +1217,7 @@ private fun BotReplyFooterContent(footer: BotReplyFooter, messageId: String, col
     Column(Modifier.testTag("bot.reply-footer.$messageId"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         if (time != null) BotMessageTime(time, messageId, colors)
         CompositionLocalProvider(LocalMessageQuote provides onReply) {
-            AssistantMessageActions(footer.actionText)
+            AssistantMessageActions(footer.actionText, messageId, listOf(footer.actionText))
         }
     }
 }
@@ -1743,6 +1746,13 @@ private fun BotComposer(holder: AndroidSharedStateHolder, chatId: String, quoteR
     )) { mutableStateOf(BotMentionDraft()) }
     var editValue by remember(chatId) { mutableStateOf(TextFieldValue(mentionDraft.text, TextRange(mentionDraft.text.length))) }
     val draft = mentionDraft.text
+    val voice = holder.voiceInput
+    fun updateTranscript(text: String) {
+        mentionDraft = mentionDraft.replacingText(text)
+        editValue = TextFieldValue(text, TextRange(text.length))
+    }
+    LaunchedEffect(voice, chatId) { voice.open("bot-$chatId", draft) }
+    LaunchedEffect(voice, draft) { voice.draftChanged(draft) }
     val applyMention: (BotMentionEdit) -> Unit = { edit ->
         mentionDraft = edit.draft
         editValue = TextFieldValue(edit.draft.text, TextRange(edit.cursor))
@@ -1752,6 +1762,8 @@ private fun BotComposer(holder: AndroidSharedStateHolder, chatId: String, quoteR
         if (quote.isNullOrBlank()) return@LaunchedEffect
         quoteRequest.value = null
         if (state.attachmentSending) return@LaunchedEffect
+        voice.setVoiceMode(false)
+        androidx.compose.runtime.withFrameNanos { }
         applyMention(mentionDraft.insertQuote(quote, editValue.selection.start, editValue.selection.end))
         editorFocus.requestFocus()
         keyboard?.show()
@@ -1764,6 +1776,18 @@ private fun BotComposer(holder: AndroidSharedStateHolder, chatId: String, quoteR
     var images by remember(chatId) { mutableStateOf<List<AndroidPreparedImage>>(emptyList()) }
     var preparingImages by remember(chatId) { mutableStateOf(false) }
     var submittedAttachment by remember(chatId) { mutableStateOf<String?>(null) }
+    VoiceInputBinding(voice, onSubmitTranscript = { contextId, text ->
+        val current = holder.botSnapshot
+        if (contextId == "bot-$chatId" && current.selectedChatId == chatId && mentionDraft.text.isEmpty()) {
+            val canSubmit = current.connected && current.writable && !current.attachmentSending &&
+                !mentionDraft.hasQuotes() && !preparingImages && images.isEmpty() &&
+                !uploads.preparing && uploads.drafts.isEmpty()
+            if (canSubmit && holder.sendBotMessage(text) != null) {
+                clearDraft()
+                focus.clearFocus()
+            } else updateTranscript(text)
+        }
+    }, onDraftUpdate = ::updateTranscript)
     LaunchedEffect(state.lastAttachmentAck) {
         if (submittedAttachment != null && state.lastAttachmentAck == submittedAttachment) {
             clearDraft()
@@ -1850,6 +1874,17 @@ private fun BotComposer(holder: AndroidSharedStateHolder, chatId: String, quoteR
         } else holder.clearBotReferenceSearch()
     }
     val hasContent = mentionDraft.hasQuotes() || draft.isNotBlank() || images.isNotEmpty() || uploads.drafts.isNotEmpty()
+    val voiceButton = voice.state.supported && !hasContent
+    var focusAfterVoice by remember(chatId) { mutableStateOf(false) }
+    LaunchedEffect(voice, focused) { voice.keyboardChanged(focused) }
+    LaunchedEffect(hasContent) { if (hasContent) voice.setVoiceMode(false) }
+    LaunchedEffect(focusAfterVoice, voice.state.voiceMode) {
+        if (focusAfterVoice && !voice.state.voiceMode) {
+            focusAfterVoice = false
+            editorFocus.requestFocus()
+            keyboard?.show()
+        }
+    }
     val canSend = state.connected && state.supported && state.writable && hasContent && !preparingImages &&
         !uploads.preparing && !state.attachmentSending && (uploads.drafts.isEmpty() || uploads.canSend)
     Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp).padding(bottom = 10.dp)
@@ -1868,6 +1903,13 @@ private fun BotComposer(holder: AndroidSharedStateHolder, chatId: String, quoteR
         }
         val error = holder.botAttachmentError ?: state.error?.let { botErrorText(it) }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall) }
+        voice.state.pendingTranscript?.let { pending ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(pending, Modifier.weight(1f), maxLines = 2)
+                androidx.compose.material3.TextButton(onClick = voice::insertPending) { Text(appText("插入")) }
+                androidx.compose.material3.TextButton(onClick = voice::dismissFeedback) { Text(appText("丢弃")) }
+            }
+        }
         ComposerGlassSurface(Modifier.fillMaxWidth().testTag("bot.composer-card"), RoundedCornerShape(24.dp),
             surfaceTint = colors.glass.takeIf { night }, edgeTint = colors.rim.copy(alpha = 0.7f).takeIf { night }) {
             Box(Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
@@ -1893,7 +1935,8 @@ private fun BotComposer(holder: AndroidSharedStateHolder, chatId: String, quoteR
                         }
                         ComposerMorphLayout(
                             expanded = focused,
-                            keepActionWhenCollapsed = hasContent || night,
+                            keepActionWhenCollapsed = hasContent || voiceButton || night,
+                            centerEditor = voice.state.voiceMode,
                             leading = {
                                 ConversationAttachmentMenu(imagesEnabled, filesEnabled,
                                     { pickImages.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
@@ -1905,7 +1948,8 @@ private fun BotComposer(holder: AndroidSharedStateHolder, chatId: String, quoteR
                                     })
                             },
                             editor = {
-                                BasicTextField(
+                                if (voice.state.voiceMode) VoiceHoldInput(voice)
+                                else BasicTextField(
                                     editValue, {
                                         mentionDraft = mentionDraft.replacingText(it.text)
                                         editValue = it
@@ -1941,15 +1985,32 @@ private fun BotComposer(holder: AndroidSharedStateHolder, chatId: String, quoteR
                             tools = {},
                             action = {
                                 Box(Modifier.size(42.dp).background(if (night) botNightSend else DshColors.Ocean, CircleShape).clip(CircleShape)
-                                    .clickable(enabled = canSend, role = Role.Button) {
+                                    .clickable(enabled = canSend || (voiceButton && state.connected && state.writable &&
+                                        !state.attachmentSending), role = Role.Button) {
+                                        if (voiceButton) {
+                                            val enter = !voice.state.voiceMode
+                                            if (enter) { focus.clearFocus(); keyboard?.hide() }
+                                            voice.setVoiceMode(enter)
+                                            focusAfterVoice = !enter
+                                            return@clickable
+                                        }
                                         val hasAttachments = images.isNotEmpty() || uploads.drafts.isNotEmpty()
                                         holder.sendBotMessage(mentionDraft.wireText(), images, displayText = mentionDraft.displayText())?.let { requestId ->
                                             if (hasAttachments) submittedAttachment = requestId
                                             else { clearDraft(); focus.clearFocus() }
                                         }
-                                    }.semantics { contentDescription = appText("发送消息") }, contentAlignment = Alignment.Center) {
-                                    Icon(painterResource(R.drawable.ic_arrow_up), null, Modifier.size(24.dp),
-                                        tint = Color.White.copy(alpha = if (canSend) 1f else .45f))
+                                    }.testTag("bot.composer-action").semantics {
+                                        contentDescription = appText(when {
+                                            !voiceButton -> "发送消息"
+                                            voice.state.voiceMode -> "切换到文字输入"
+                                            else -> "切换到语音输入"
+                                        })
+                                    }, contentAlignment = Alignment.Center) {
+                                    Icon(painterResource(when {
+                                        !voiceButton -> R.drawable.ic_arrow_up
+                                        voice.state.voiceMode -> R.drawable.ic_composer_keyboard
+                                        else -> R.drawable.ic_voice_waveform
+                                    }), null, Modifier.size(24.dp), tint = Color.White.copy(alpha = if (canSend || voiceButton) 1f else .45f))
                                 }
                             }
                         )

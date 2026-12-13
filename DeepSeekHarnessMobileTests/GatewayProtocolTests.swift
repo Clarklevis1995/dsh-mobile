@@ -15,6 +15,7 @@ import MarkdownUI
 #endif
 import class DeepSeekHarnessShared.MarkdownTableExport
 import class DeepSeekHarnessShared.SharedQueueStore
+import class DeepSeekHarnessShared.SharedVoiceInputStore
 import UIKit
 import SwiftUI
 import WebKit
@@ -9336,19 +9337,22 @@ private final class LocalRecoveryGateway: @unchecked Sendable {
     private var connections: [NWConnection] = []
     private var headers: [[String: String]] = []
     private var requestKinds: [String] = []
+    private var messageTexts: [String] = []
     private var greeting: Greeting
     private let repliesToPing: (String) -> Bool
     private let handshakeReceived: (() -> Void)?
     private let pongDelay: TimeInterval
     private let respondsToStats: Bool
     private let respondsToControls: Bool
+    private let pluginGatewayEnabled: Bool?
     private let respondsToSessionCreation: Bool
     private let subscriptionAckStartingAt: Int?
 
     init(greeting: Greeting = .hello, repliesToPing: @escaping (String) -> Bool = { _ in false },
          handshakeReceived: (() -> Void)? = nil, pongDelay: TimeInterval = 0, respondsToStats: Bool = false,
          respondsToControls: Bool = false, subscriptionAckStartingAt: Int? = nil,
-         respondsToSessionCreation: Bool = false) throws {
+         respondsToSessionCreation: Bool = false, pluginGatewayEnabled: Bool? = nil) throws {
+        self.pluginGatewayEnabled = pluginGatewayEnabled
         listener = try NWListener(using: .tcp, on: .any)
         self.greeting = greeting
         self.repliesToPing = repliesToPing
@@ -9386,6 +9390,7 @@ private final class LocalRecoveryGateway: @unchecked Sendable {
 
     var receivedHeaders: [[String: String]] { queue.sync { headers } }
     var receivedRequestKinds: [String] { queue.sync { requestKinds } }
+    var receivedMessageTexts: [String] { queue.sync { messageTexts } }
 
     func setGreeting(_ next: Greeting) { queue.sync { greeting = next } }
 
@@ -9505,6 +9510,18 @@ private final class LocalRecoveryGateway: @unchecked Sendable {
                    let request = try? JSONSerialization.jsonObject(with: Data(payload)) as? [String: Any],
                    let type = request["type"] as? String {
                     self.requestKinds.append(type)
+                    if type == "message", let text = request["text"] as? String { self.messageTexts.append(text) }
+                    if type == "plugin-catalog", let gatewayEnabled = self.pluginGatewayEnabled {
+                        let applied = self.requestKinds.contains("plugin-bundle-set-enabled")
+                        let bundles: [[String: Any]] = [
+                            ["name": "dsh-plugin-mobile-gateway", "enabled": gatewayEnabled],
+                            ["name": "review", "enabled": applied],
+                        ]
+                        let reply: [String: Any] = ["kind": type, "requestId": request["requestId"] ?? "",
+                                                    "managementAvailable": true, "bundles": bundles]
+                        let data = try! JSONSerialization.data(withJSONObject: reply)
+                        connection.send(content: self.frame(data), completion: .contentProcessed { _ in })
+                    }
                     if type == "session-create", self.respondsToSessionCreation {
                         let reply: [String: Any] = ["kind": "session-created", "sessionId": "shared-recovery-session",
                                                    "requestId": request["requestId"] as? String ?? ""]
@@ -9556,6 +9573,101 @@ private final class RecoveryTestCredentials: GatewayCredentialStoring {
 }
 
 final class GatewayControlRecoveryTests: XCTestCase {
+    @MainActor
+    func testVoiceReleaseSendsTranscriptOnceThroughComposer() async throws {
+        let server = try LocalRecoveryGateway(repliesToPing: { _ in true }, respondsToControls: true,
+                                              subscriptionAckStartingAt: 1)
+        let endpoint = try await server.start()
+        defer { server.stop() }
+        let gateway = GatewayClient(credentials: RecoveryTestCredentials())
+        let shared = SharedVoiceInputStore()
+        let voice = VoiceInputAdapter(shared: shared)
+        let store = AppStore(preferences: AppPreferencesSpy(endpoint: endpoint, selectedWorkspaceID: nil, sessions: []),
+                             gatewayClient: gateway, gatewayLocalID: "voice-send", chatHistoryCache: nil, voiceInput: voice)
+        defer { store.deactivateGateway() }
+        gateway.connect(to: endpoint)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: ConversationView(activeView: .constant(0)).environmentObject(store))
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        for _ in 0..<100 where !gateway.state.isConnected || voice.onSubmitTranscript == nil {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertTrue(gateway.state.isConnected)
+        XCTAssertNotNil(voice.onSubmitTranscript)
+        _ = shared.open(context: store.selectedSessionId ?? "new-session", currentDraft: "")
+        let opening = shared.connectionChanged(connected: true, supported: true)
+        let id = try XCTUnwrap(opening.requests.first { $0.requestType == "speech-catalog" }?.correlationId)
+        _ = shared.acceptJson(json: """
+        {"kind":"speech-catalog","requestId":"\(id)","available":true,"selection":{"providerId":"p"},"providers":[{"id":"p","preparation":{"phase":"ready"}}]}
+        """)
+        _ = shared.setVoiceMode(enabled: true)
+        let token = try XCTUnwrap(shared.press(nowMilliseconds: 1000).effects.first { $0.action == "permission" }?.recordingId)
+        _ = shared.permissionResult(id: token, granted: true, nowMilliseconds: 1001)
+        _ = shared.captureStarted(id: token, nowMilliseconds: 1002)
+        _ = shared.release(nowMilliseconds: 1500)
+        _ = shared.captureFinished(id: token, pcmBase64: Data(repeating: 0, count: 16000).base64EncodedString(), nowMilliseconds: 1501)
+        XCTAssertTrue(server.receivedMessageTexts.isEmpty)
+        let result = """
+        {"kind":"speech-transcript","requestId":"\(token)","text":"  松手发送  "}
+        """
+        voice.accept(result)
+        voice.accept(result)
+        for _ in 0..<60 where server.receivedMessageTexts.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertEqual(server.receivedMessageTexts, ["松手发送"])
+        XCTAssertTrue(store.messageSubmissionPending)
+    }
+
+    @MainActor
+    func testInterruptedPluginToggleChecksCatalogWithoutReplay() async throws {
+        try await exercisePluginToggle(gatewayEnabled: true)
+    }
+
+    @MainActor
+    func testDisabledGatewayPreventsPluginToggle() async throws {
+        try await exercisePluginToggle(gatewayEnabled: false)
+    }
+
+    @MainActor
+    private func exercisePluginToggle(gatewayEnabled: Bool) async throws {
+        let server = try LocalRecoveryGateway(repliesToPing: { _ in true }, respondsToControls: true,
+                                              subscriptionAckStartingAt: 1, pluginGatewayEnabled: gatewayEnabled)
+        let endpoint = try await server.start()
+        defer { server.stop() }
+        let gateway = GatewayClient(credentials: RecoveryTestCredentials())
+        let store = AppStore(preferences: AppPreferencesSpy(endpoint: endpoint, selectedWorkspaceID: nil, sessions: []),
+                             gatewayClient: gateway, gatewayLocalID: "plugin-recovery", chatHistoryCache: nil)
+        defer { store.deactivateGateway() }
+        func waitUntil(_ condition: () -> Bool) async throws {
+            for _ in 0..<200 {
+                if condition() { return }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            throw URLError(.timedOut)
+        }
+        gateway.connect(to: endpoint)
+        try await waitUntil { gateway.state.isConnected }
+        store.refreshPlugins()
+        try await waitUntil { store.pluginCatalog?.managementAvailable == true }
+        store.setPluginEnabled(name: "review", enabled: true)
+        let writes = { server.receivedRequestKinds.filter { $0 == "plugin-bundle-set-enabled" }.count }
+        if gatewayEnabled {
+            try await waitUntil { writes() == 1 }
+            server.dropConnections(nextGreeting: .hello)
+            try await waitUntil { store.pluginNotice != nil }
+            try await waitUntil { store.pluginCatalog?.bundles.first { $0.name == "review" }?.enabled == true }
+            XCTAssertNil(store.pluginNotice)
+            XCTAssertEqual(writes(), 1)
+        } else {
+            try await waitUntil { server.receivedRequestKinds.filter { $0 == "plugin-catalog" }.count >= 2 }
+            XCTAssertTrue(store.pluginNotice?.contains("DS Bot") == true)
+            XCTAssertEqual(writes(), 0)
+        }
+        XCTAssertNil(store.pluginPendingName)
+        XCTAssertTrue(gateway.state.isConnected)
+    }
+
     @MainActor
     func testShareWaitsForForegroundProbeBeforeCreatingDefaultSession() async throws {
         try await exerciseSharedReturn(disconnectBeforeActive: false)
@@ -17614,6 +17726,109 @@ final class UserMessageMarkdownRoutingTests: XCTestCase {
         }
     }
 
+    func testNativeSenderKeepsOnlyCopyAndAssistantHasReplyActions() async throws {
+        let controller = ConversationViewportController(onContentAvailabilityChanged: { _, _ in },
+            onPinnedToBottomChanged: { _ in }, onBottomAlignmentCompleted: {}, onApproachingTop: {})
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = controller
+        window.overrideUserInterfaceStyle = .light
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey() }
+        controller.view.backgroundColor = .systemBackground
+        controller.view.layoutIfNeeded()
+        let output = SpeechOutputAdapter()
+        let prompt = item("请用中文写两段春天公园散步的短文。")
+        let answer = "春风轻软，柳枝抽出新绿，沿着公园的小径慢慢走。"
+        let timeline = ConversationTimeline()
+        timeline.publish([prompt])
+        controller.configure(sessionID: "speech-symbols", timeline: timeline, supplementalEntries: [],
+            makeEntries: { _ in [
+                .init(id: prompt.id, revision: 1, userMessage: .init(item: prompt, imageData: { _ in nil },
+                    showsCopyButton: true)),
+                .init(id: "answer", revision: 1, content: AnyView(VStack(alignment: .leading) {
+                    Text(answer).appFont(.body)
+                    AssistantMessageActions(text: answer, onReply: { _ in }, output: output,
+                                            speechID: "answer", speech: [answer])
+                }.frame(maxWidth: .infinity, alignment: .leading)))
+            ] }, bottomInset: 0)
+        func descendants(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(descendants) }
+        let list = try XCTUnwrap(descendants(controller.view).compactMap { $0 as? UICollectionView }.first)
+        for _ in 0..<200 where list.isHidden || list.visibleCells.count < 2 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertFalse(list.isHidden)
+        XCTAssertEqual(list.visibleCells.count, 2)
+        let sender = try XCTUnwrap(list.visibleCells.min { $0.frame.minY < $1.frame.minY })
+        let buttons = descendants(sender).compactMap { $0 as? UIButton }
+        XCTAssertEqual(buttons.compactMap(\.accessibilityLabel), [String(localized: "复制正文")])
+        try await Task.sleep(for: .milliseconds(250))
+        window.layoutIfNeeded()
+        let label = try XCTUnwrap(descendants(list).compactMap { $0 as? UILabel }.first { $0.text == prompt.text })
+        XCTAssertGreaterThanOrEqual(label.bounds.height, label.font.lineHeight - 1)
+        let cells = list.visibleCells.sorted { $0.frame.minY < $1.frame.minY }
+        let bounds = CGRect(x: 0, y: 0, width: cells[0].bounds.width + 40,
+                            height: cells.reduce(40) { $0 + $1.bounds.height })
+        let render = UIGraphicsImageRenderer(bounds: bounds).image { context in
+            UIColor.white.setFill()
+            context.fill(bounds)
+            var top: CGFloat = 20
+            for cell in cells {
+                cell.drawHierarchy(in: CGRect(origin: CGPoint(x: 20, y: top), size: cell.bounds.size), afterScreenUpdates: true)
+                top += cell.bounds.height
+            }
+        }
+        let attachment = XCTAttachment(image: render)
+        attachment.name = "消息操作图标"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    func testSplitResizeFitsChineseBubbleAndActionsWithoutReload() async throws {
+        let controller = ConversationViewportController(onContentAvailabilityChanged: { _, _ in },
+            onPinnedToBottomChanged: { _ in }, onBottomAlignmentCompleted: {}, onApproachingTop: {})
+        controller.loadViewIfNeeded()
+        controller.overrideUserInterfaceStyle = .light
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        let host = UIViewController()
+        window.rootViewController = host
+        host.addChild(controller)
+        host.view.addSubview(controller.view)
+        controller.view.frame = CGRect(x: 0, y: 0, width: 890, height: 600)
+        controller.didMove(toParent: host)
+        window.makeKeyAndVisible()
+        controller.view.backgroundColor = .systemBackground
+        controller.view.layoutIfNeeded()
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey() }
+        func descendants(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(descendants) }
+        let list = try XCTUnwrap(descendants(controller.view).compactMap { $0 as? UICollectionView }.first)
+        let timeline = ConversationTimeline()
+        let text = "请用中文写两段春天公园散步的短文，共约一百六十个汉字。直接给出正文，无标题，不使用工具。"
+        timeline.publish([item(text)])
+        controller.configure(sessionID: "split-reflow", timeline: timeline, supplementalEntries: [],
+            makeEntries: { [self] items in items.map(entry) }, bottomInset: 0)
+        for _ in 0..<200 where list.isHidden || list.visibleCells.isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try await Task.sleep(for: .milliseconds(250))
+        for width in [540, 420, 498, 478, 472, 469, 465, 462, 456, 448, 420, 540, 890] {
+            controller.view.frame.size.width = CGFloat(width)
+            controller.view.layoutIfNeeded()
+            list.layoutIfNeeded()
+            let cell = try XCTUnwrap(list.visibleCells.first)
+            cell.layoutIfNeeded()
+            let views = descendants(cell)
+            let label = try XCTUnwrap(views.compactMap { $0 as? UILabel }.first { $0.text == text })
+            let needed = label.sizeThatFits(CGSize(width: label.bounds.width, height: .greatestFiniteMagnitude))
+            XCTAssertGreaterThanOrEqual(label.bounds.height + 0.5, needed.height, "气泡宽度 \(width)，行 \(cell.bounds)，标签 \(label.bounds)")
+            let button = try XCTUnwrap(views.compactMap { $0 as? UIButton }.first { $0.accessibilityLabel == String(localized: "复制正文") })
+            XCTAssertLessThanOrEqual(button.convert(button.bounds, to: cell).maxY, cell.bounds.height, "操作区宽度 \(width)")
+        }
+    }
+
     func testActualViewportRoutesHeadingsAfterNativeMessageIsReused() async throws {
         let controller = ConversationViewportController(onContentAvailabilityChanged: { _, _ in },
             onPinnedToBottomChanged: { _ in }, onBottomAlignmentCompleted: {}, onApproachingTop: {})
@@ -17699,16 +17914,20 @@ final class UserMessageMarkdownRenderingTests: XCTestCase {
 final class SentReplyBubbleLayoutTests: XCTestCase {
     func testAssistantFooterPlacesReplyBesideCopyInBothThemes() async throws {
         let text = "这里是需要引用的回复。"
-        let enabled = UIHostingController(rootView: AssistantMessageActions(text: text, onReply: { _ in }))
+        let actions = AssistantMessageActions(text: text, onReply: { _ in }, output: SpeechOutputAdapter(),
+                                              speechID: "actions", speech: [text])
+        let enabled = UIHostingController(rootView: actions)
         let disabled = UIHostingController(rootView: AssistantMessageActions(text: text, onReply: nil))
-        XCTAssertGreaterThan(enabled.sizeThatFits(in: CGSize(width: 390, height: 100)).width,
-                             disabled.sizeThatFits(in: CGSize(width: 390, height: 100)).width,
-                             "支持引用时，复制右侧必须显示回复入口")
+        let proposal = CGSize(width: 390, height: 100)
+        let size = enabled.sizeThatFits(in: proposal)
+        XCTAssertEqual(size.width, 88, accuracy: 0.5)
+        XCTAssertEqual(size.height, 44, accuracy: 0.5)
+        XCTAssertEqual(size.width - disabled.sizeThatFits(in: proposal).width, 64, accuracy: 0.5)
         for style in [UIUserInterfaceStyle.light, .dark] {
             let dark = style == .dark
             let host = UIHostingController(rootView: VStack(alignment: .leading, spacing: 7) {
                 Text(text).appFont(.body)
-                AssistantMessageActions(text: text, onReply: { _ in })
+                actions
             }
                 .padding(16)
                 .frame(width: 390, height: 160, alignment: .topLeading)

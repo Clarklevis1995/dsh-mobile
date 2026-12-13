@@ -15,6 +15,7 @@ import com.clarklevis.dsh.android.platform.AndroidImagePreprocessor
 import com.clarklevis.dsh.android.platform.AndroidPreparedImage
 import com.clarklevis.dsh.android.platform.BoundedLruCache
 import com.clarklevis.dsh.android.platform.GatewayDiagnosticAction
+import com.clarklevis.dsh.shared.facade.SharedPluginToggle
 import com.clarklevis.dsh.shared.facade.SharedMobileSnapshot
 import com.clarklevis.dsh.shared.facade.SharedMobileStore
 import com.clarklevis.dsh.shared.facade.SharedSessionAgentPresetStore
@@ -64,7 +65,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 class AndroidSharedStateHolder(
     store: SharedMobileStore = SharedMobileStore(),
     private val graph: AndroidAppGraph? = null,
-    voiceStore: com.clarklevis.dsh.shared.facade.SharedVoiceInputStore = com.clarklevis.dsh.shared.facade.SharedVoiceInputStore(),
+    internal val voiceStore: com.clarklevis.dsh.shared.facade.SharedVoiceInputStore = com.clarklevis.dsh.shared.facade.SharedVoiceInputStore(),
     voiceContext: android.content.Context? = graph?.application
 ) {
     internal val botImageNamespace = UUID.randomUUID().toString()
@@ -733,7 +734,10 @@ class AndroidSharedStateHolder(
     var pluginNotice: String? by mutableStateOf(null)
         private set
     private var pluginCatalogRequestId: String? = null
-    private var pluginToggleRequestId: String? = null
+    private var pluginToggle: SharedPluginToggle? = null
+    private val pluginToggleRequestId: String? get() = pluginToggle?.requestId
+    private val gatewayDisabledNotice: String
+        get() = appText("移动网关已在电脑端停用，本次开关未执行。请在电脑端检查 DS Bot 插件授权并重新启用移动网关。")
     private var pluginPageVisited = false
     private var scheduledTaskMutationRequestId: String? = null
     private var scheduledTaskMutationKind: String? = null
@@ -1203,7 +1207,14 @@ class AndroidSharedStateHolder(
         if (gatewayState.connection != GatewayConnectionState.CONNECTED ||
             pluginCatalog?.managementAvailable != true || pluginToggleRequestId != null || pluginUpdateRequestId != null) return
         val requestId = UUID.randomUUID().toString()
-        pluginToggleRequestId = requestId
+        if (pluginCatalog?.bundles?.any {
+                it.name == "dsh-plugin-mobile-gateway" && it.raw["enabled"]?.booleanValue == false
+            } == true) {
+            pluginNotice = gatewayDisabledNotice
+            refreshPlugins()
+            return
+        }
+        pluginToggle = SharedPluginToggle(requestId, name, entryId, enabled)
         pluginPendingName = name
         pluginNotice = null
         appGraph.gatewayScope.launch {
@@ -1213,7 +1224,7 @@ class AndroidSharedStateHolder(
             val sent = appGraph.gatewayRuntime.sendRequest(request)
             if (!sent) withContext(Dispatchers.Main.immediate) {
                 if (pluginToggleRequestId == requestId) {
-                    pluginToggleRequestId = null
+                    pluginToggle = null
                     pluginPendingName = null
                     pluginNotice = appText("操作未发送，请重试")
                 }
@@ -1222,7 +1233,7 @@ class AndroidSharedStateHolder(
         scope?.launch {
             delay(15000)
             if (pluginToggleRequestId == requestId) {
-                pluginToggleRequestId = null
+                pluginToggle?.interrupt()
                 pluginPendingName = null
                 pluginNotice = appText("操作结果待确认，请刷新插件目录")
                 refreshPlugins()
@@ -1278,6 +1289,7 @@ class AndroidSharedStateHolder(
             pluginToggleRequestId != null || gatewayState.connection != GatewayConnectionState.CONNECTED) return
         val appGraph = graph ?: return
         val id = UUID.randomUUID().toString()
+        pluginToggle = null
         pluginUpdateRequestId = id
         pluginPendingName = name
         pluginUpdateStep = "checking"
@@ -1307,6 +1319,24 @@ class AndroidSharedStateHolder(
     }
 
     fun clearPluginNotice() { pluginNotice = null }
+
+    private fun confirmInterruptedToggle(catalog: MobilePluginCatalog) {
+        val toggle = pluginToggle ?: return
+        if (!catalog.managementAvailable || toggle.requestId != null) return
+        val row = if (toggle.isEntry) {
+            catalog.plugins.firstOrNull { toggle.matchesRow(it.entryId, entry = true) }?.raw
+        } else {
+            catalog.bundles.firstOrNull { toggle.matchesRow(it.name, entry = false) }?.raw
+        }
+        val actual = row?.get("enabled")?.booleanValue
+        if (actual == null) {
+            pluginNotice = appText("操作结果待确认，请刷新插件目录")
+            return
+        }
+        pluginNotice = if (toggle.confirmed(actual)) null else appText("插件操作未生效")
+        pluginToggle = null
+    }
+
 
     private fun acceptPluginFrame(frame: GatewayFrame) {
         when {
@@ -1341,21 +1371,26 @@ class AndroidSharedStateHolder(
                     }
                 }
             }
-            frame.kind == "plugin-catalog" && frame.requestId == pluginCatalogRequestId -> {
-                pluginCatalog = MobilePluginCatalog(
+            frame.kind == "plugin-catalog" && frame.requestId != null && frame.requestId == pluginCatalogRequestId -> {
+                val catalog = MobilePluginCatalog(
                     managementAvailable = frame.managementAvailable == true,
                     settingsWritable = frame.settingsWritable == true,
                     bundles = frame.bundles.orEmpty().map(::MobilePluginBundle),
                     plugins = frame.plugins.orEmpty().map(::MobilePluginEntry),
                     officialItems = frame.officialItems.orEmpty().map(::MobileOfficialPlugin)
                 )
+                pluginCatalog = catalog
+                if (pluginNotice == gatewayDisabledNotice &&
+                    catalog.bundles.any { it.name == "dsh-plugin-mobile-gateway" && it.enabled }
+                ) pluginNotice = null
+                confirmInterruptedToggle(catalog)
                 pluginsLoading = false
                 pluginsError = if (frame.managementAvailable == true) null else appText("当前 Host 不支持插件管理")
             }
             // The matching mutation response refreshes the catalog once.
             frame.kind == "plugins-changed" && pluginPageVisited && pluginToggleRequestId == null -> refreshPlugins()
             frame.kind in setOf("plugin-bundle-set-enabled", "plugin-entry-set-enabled") &&
-                frame.requestId == pluginToggleRequestId -> {
+                pluginToggle?.accepts(frame.requestId) == true -> {
                 val application = frame.result?.get("application")?.stringValue
                 pluginNotice = when (application) {
                     "applied" -> null
@@ -1363,7 +1398,7 @@ class AndroidSharedStateHolder(
                     "overridden" -> appText("插件状态被其他配置覆盖，请检查 Host 配置")
                     else -> frame.result?.get("error")?.stringValue ?: appText("插件操作未生效")
                 }
-                pluginToggleRequestId = null
+                pluginToggle = null
                 pluginPendingName = null
                 refreshPlugins()
             }
@@ -1374,10 +1409,11 @@ class AndroidSharedStateHolder(
             }
             frame.kind == "error" && frame.requestType in setOf(
                 "plugin-bundle-set-enabled", "plugin-entry-set-enabled"
-            ) && frame.requestId == pluginToggleRequestId -> {
-                pluginToggleRequestId = null
+            ) && pluginToggle?.accepts(frame.requestId) == true -> {
+                pluginToggle = null
                 pluginPendingName = null
-                pluginNotice = frame.message ?: appText("插件操作失败")
+                pluginNotice = if (frame.code == "plugin-management/gateway-disabled") gatewayDisabledNotice
+                    else frame.message ?: appText("插件操作失败")
                 refreshPlugins()
             }
         }
@@ -1823,8 +1859,26 @@ class AndroidSharedStateHolder(
 
     fun openConversationFile(gatewayId: String, sessionId: String, path: String) {
         if (gatewayId != gatewayLocalId || sessionId != snapshot.selectedSessionId) return
+        workspaceFilePreviewRequest?.takeIf { it.sessionId == sessionId && it.botChatId == null }?.let {
+            if (it.path == path) return
+            cancelWorkspaceFileDownload()
+        }
         openConversationFilePreview(sessionId, path)
     }
+
+    private fun workspaceRoot(sessionId: String): String? {
+        val workspace = teamStore.workspaceSessionId(sessionId)
+        return snapshot.workspaces.firstOrNull { workspace in it.sessionIds }?.path
+            ?: snapshot.sessions.firstOrNull { it.id == workspace }?.cwd
+    }
+
+    fun panelBreadcrumb(sessionId: String?, path: String): String =
+        com.clarklevis.dsh.shared.facade.WorkspaceSplit.breadcrumb(
+            path, sessionId?.let(::workspaceRoot), appText("工作区根目录")
+        )
+
+    fun previewDirectory(sessionId: String, path: String): String =
+        com.clarklevis.dsh.shared.facade.WorkspaceSplit.parent(path, workspaceRoot(sessionId))
 
     fun openBotFile(chatId: String, messageId: String, path: String) {
         if (botSnapshot.selectedChatId != chatId) return
@@ -2680,7 +2734,16 @@ class AndroidSharedStateHolder(
         applySlashCommandTransition(slashCommandStore.clearActiveCommand())
     }
 
-    fun sendMessage(mode: String = "queue") {
+    fun submitVoiceTranscript(context: String, text: String) {
+        if (context != (pendingSelectedSessionId ?: snapshot.selectedSessionId ?: "new-session") ||
+            composerText.isNotEmpty()) return
+        val canSubmit = messageDraft.isBlank() && preparedImages.isEmpty() && !preparingImages &&
+            fileUploads.drafts.isEmpty() && !fileUploads.preparing
+        composerText = text
+        if (canSubmit && canSend) sendMessage(allowCommands = false)
+    }
+
+    fun sendMessage(mode: String = "queue", allowCommands: Boolean = true) {
         if (isChangingNewConversationWorkspace) return
         if (!selectedMemberCanSend) { platformError = appText("此子智能体会话为只读，无法继续对话"); return }
         if (localSearchIsFragment || localSearchIsOpening) {
@@ -2690,7 +2753,7 @@ class AndroidSharedStateHolder(
         if (pendingMessageSubmission != null || sessionAgentPreset.blocksSending || teamMode.pending) return
         if (fileUploads.preparing || (fileUploads.drafts.isNotEmpty() &&
             (!fileUploads.canSend || fileUploads.sessionId != snapshot.selectedSessionId || isViewingTeamMember))) return
-        submitMessageSubmission(captureMessageSubmission(mode), mode, allowCommands = true)
+        submitMessageSubmission(captureMessageSubmission(mode), mode, allowCommands = allowCommands)
     }
 
     fun handleGenuiAction(effect: GenuiActionEffect, sourceSessionId: String?) {
@@ -3862,6 +3925,8 @@ class AndroidSharedStateHolder(
                             if (state.connection != GatewayConnectionState.CONNECTED) teamStore.modeConnectionLost()
                             publishTeamMode(load = didReconnect)
                             deviceConnectors?.connection(state.connection == GatewayConnectionState.CONNECTED, state.capabilities)
+                            voiceInput.output.connection(state.connection == GatewayConnectionState.CONNECTED &&
+                                "speech-output-v1" in state.capabilities)
                             voiceInput.connectionChanged(state.connection == GatewayConnectionState.CONNECTED,
                                 "speech-input-v1" in state.capabilities)
                             if (didReconnect) {
@@ -3913,7 +3978,8 @@ class AndroidSharedStateHolder(
                                 pluginNotice = if (pluginPendingName == "dsh-plugin-mobile-gateway") {
                                     appText("网关连接已断开，停用结果待重连确认。若已停用，请从 DSH Web 或 CLI 重新开启。")
                                 } else appText("连接已断开，操作结果待重连确认")
-                                pluginToggleRequestId = null
+                                pluginToggle?.interrupt()
+                                pluginCatalogRequestId = null
                                 pluginPendingName = null
                             }
                             lastObservedConnection = state.connection
@@ -4076,7 +4142,14 @@ class AndroidSharedStateHolder(
                                         }
                                         if (searchResponse.acceptedQuery == null) return@collect
                                     }
-                                    withContext(Dispatchers.Main.immediate) { voiceInput.accept(event.rawJson) }
+                                    if (event.frame.kind.startsWith("speech-") || event.frame.requestType?.startsWith("speech-") == true) {
+                                        withContext(Dispatchers.Main.immediate) {
+                                            if (event.frame.kind == "speech-audio" || event.frame.requestType == "speech-synthesize") {
+                                                voiceInput.output.accept(event.rawJson)
+                                            } else voiceInput.accept(event.rawJson)
+                                        }
+                                        return@collect
+                                    }
                                     withContext(Dispatchers.Main.immediate) {
                                         applyWorkspaceChanges(workspaceChangesStore.accept(event.frame))
                                         applySessionAgentPresetTransition(sessionAgentPresetStore.accept(

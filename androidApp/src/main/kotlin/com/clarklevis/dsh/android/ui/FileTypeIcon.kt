@@ -44,7 +44,8 @@ internal fun FileReferenceCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     mediaType: String? = null,
-    description: String? = null
+    description: String? = null,
+    selected: Boolean = false
 ) {
     val kind = remember(path, mediaType) { FileIconCatalog.resolve(path, mediaType) }
     val summary = remember(description) { FileCardDescription.summary(description) }
@@ -56,7 +57,10 @@ internal fun FileReferenceCard(
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(12.dp),
-        color = fileCardColor(kind),
+        color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = .08f) else fileCardColor(kind),
+        border = if (selected) androidx.compose.foundation.BorderStroke(
+            1.dp, MaterialTheme.colorScheme.primary.copy(alpha = .48f)
+        ) else null,
         contentColor = MaterialTheme.colorScheme.onSurface,
         modifier = modifier.widthIn(max = 320.dp)
     ) {
@@ -69,6 +73,7 @@ internal fun FileReferenceCard(
             Column(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
                     path.replace('\\', '/').substringAfterLast('/'),
+                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                     fontSize = 15.sp,
                     lineHeight = 18.sp,
                     fontWeight = FontWeight.Medium,

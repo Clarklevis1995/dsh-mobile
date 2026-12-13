@@ -18,6 +18,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -34,6 +35,10 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
+import com.clarklevis.dsh.android.localization.appText
+import com.clarklevis.dsh.android.platform.AndroidSpeechOutput
+import com.clarklevis.dsh.shared.projection.ConversationItem
+import com.clarklevis.dsh.shared.projection.ConversationItemKind
 import com.clarklevis.dsh.shared.protocol.GatewayTextPart
 import java.io.File
 import org.junit.Assert.assertEquals
@@ -256,6 +261,44 @@ class ComposerReplyPreviewDeviceTest {
         }
     }
 
+    @Test fun onlyAgentReplyOffersSpeechAndKeepsItAlignedWhenPaused() {
+        val output = AndroidSpeechOutput(null, {}, { true }).apply { connection(true) }
+        compose.setContent {
+            DshTheme {
+                SpeechOutputHost(output, "icons") {
+                    Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(20.dp)) {
+                        UserMessage(ConversationItem("user", ConversationItemKind.USER, "",
+                            "请用中文写两段春天公园散步的短文。", epochSeconds = 1.0),
+                            emptyMap(), emptyMap(), {}, { _, _ -> })
+                        val answer = "春风轻软，柳枝抽出新绿，沿着公园的小径慢慢走。"
+                        Text(answer)
+                        CompositionLocalProvider(LocalMessageQuote provides {}) {
+                            AssistantMessageActions(answer, "answer", listOf(answer))
+                        }
+                    }
+                }
+            }
+        }
+        compose.onNodeWithTag("message-speech-user").assertDoesNotExist()
+        val speech = compose.onNodeWithTag("message-speech-answer").assertIsDisplayed()
+        val reply = compose.onNodeWithTag("message-reply").assertIsDisplayed()
+        val bounds = speech.fetchSemanticsNode().boundsInRoot
+        with(compose.density) {
+            assertEquals(32.dp.toPx(), reply.fetchSemanticsNode().boundsInRoot.center.x - bounds.center.x, 1f)
+            assertEquals(44.dp.toPx(), bounds.height, 1f)
+        }
+        speech.assertContentDescriptionEquals(appText("朗读")).performClick()
+        speech.assertContentDescriptionEquals(appText("暂停朗读"))
+        assertEquals(bounds, speech.fetchSemanticsNode().boundsInRoot)
+        speech.performClick()
+        speech.assertContentDescriptionEquals(appText("朗读"))
+        assertEquals(bounds, speech.fetchSemanticsNode().boundsInRoot)
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        File(context.getExternalFilesDir(null), "message-icons.png").outputStream().use {
+            compose.onRoot().captureToImage().asAndroidBitmap().compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+        }
+    }
+
     @Test fun footerReplyAppearsBesideCopyAndQuotesPlainText() {
         var quote by mutableStateOf<String?>(null)
         var supportsQuotes by mutableStateOf(true)
@@ -274,7 +317,13 @@ class ComposerReplyPreviewDeviceTest {
         }
         val copy = compose.onNodeWithContentDescription(com.clarklevis.dsh.android.localization.appText("复制正文"))
         val reply = compose.onNodeWithTag("message-reply")
-        assertTrue(reply.fetchSemanticsNode().boundsInRoot.left > copy.fetchSemanticsNode().boundsInRoot.right)
+        val copyBounds = copy.fetchSemanticsNode().boundsInRoot
+        val replyBounds = reply.fetchSemanticsNode().boundsInRoot
+        with(compose.density) {
+            assertEquals(32.dp.toPx(), replyBounds.center.x - copyBounds.center.x, 1f)
+            assertEquals(44.dp.toPx(), copyBounds.height, 1f)
+            assertTrue(replyBounds.left >= copyBounds.right)
+        }
         reply.performClick()
         compose.onNodeWithTag("composer-reply-text").assertTextEquals("需要回复的正文")
         compose.onNodeWithText("保留输入框正文").assertExists()

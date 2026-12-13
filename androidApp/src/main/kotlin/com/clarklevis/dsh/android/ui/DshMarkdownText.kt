@@ -77,7 +77,8 @@ internal data class DshMarkdownPalette(
     val inlineCodeBackgroundColor: Int,
     val inlineCodeCornerRadiusPx: Float,
     val inlineCodeHorizontalPaddingPx: Float,
-    val inlineCodeVerticalPaddingPx: Float
+    val inlineCodeVerticalPaddingPx: Float,
+    val workspacePanel: Boolean = false
 )
 
 private data class MarkdownRenderTag(
@@ -223,12 +224,13 @@ internal fun DshMarkdownText(
     compact: Boolean = false,
     wrapContent: Boolean = false,
     textSizeSp: Float = if (compact) 14f else 16f,
+    workspacePanel: Boolean = false,
     knownFiles: List<PresentedFile> = emptyList(),
     onOpenFile: ((String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
-    val palette = dshMarkdownPalette(compact)
+    val palette = dshMarkdownPalette(compact).copy(workspacePanel = workspacePanel)
     val markwon = remember(context.applicationContext, palette) {
         DshMarkdownTextApplier.get(context.applicationContext, palette)
     }
@@ -546,6 +548,13 @@ internal fun buildDshMarkwon(
         .usePlugin(CorePlugin.create())
         .usePlugin(
             object : AbstractMarkwonPlugin() {
+                override fun configureTheme(builder: MarkwonTheme.Builder) {
+                    if (palette.workspacePanel) {
+                        builder.headingTextSizeMultipliers(floatArrayOf(1.5625f, 1.25f, 1.125f, 1f, 1f, 1f))
+                            .headingBreakHeight(0)
+                    }
+                }
+
                 override fun processMarkdown(markdown: String): String = prepareMarkdownMath(markdown)
 
                 override fun configureConfiguration(builder: MarkwonConfiguration.Builder) {
