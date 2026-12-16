@@ -9574,7 +9574,7 @@ private final class RecoveryTestCredentials: GatewayCredentialStoring {
 
 final class GatewayControlRecoveryTests: XCTestCase {
     @MainActor
-    func testVoiceReleaseSendsTranscriptOnceThroughComposer() async throws {
+    func testVoiceReleaseFillsComposerDraftWithoutSubmitting() async throws {
         let server = try LocalRecoveryGateway(repliesToPing: { _ in true }, respondsToControls: true,
                                               subscriptionAckStartingAt: 1)
         let endpoint = try await server.start()
@@ -9614,9 +9614,10 @@ final class GatewayControlRecoveryTests: XCTestCase {
         """
         voice.accept(result)
         voice.accept(result)
-        for _ in 0..<60 where server.receivedMessageTexts.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
-        XCTAssertEqual(server.receivedMessageTexts, ["松手发送"])
-        XCTAssertTrue(store.messageSubmissionPending)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertTrue(server.receivedMessageTexts.isEmpty)
+        XCTAssertFalse(store.messageSubmissionPending)
+        XCTAssertEqual(store.composerDraftText(for: store.selectedSessionId), "松手发送")
     }
 
     @MainActor
