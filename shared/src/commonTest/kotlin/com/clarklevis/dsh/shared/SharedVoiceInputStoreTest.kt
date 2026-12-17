@@ -79,21 +79,21 @@ class SharedVoiceInputStoreTest {
         assertTrue(exited.effects.any { it.action == "stop" && it.recordingId == token && it.discard })
     }
 
-    @Test fun releaseSubmitsFinalTranscriptToOriginalSessionExactlyOnce() {
+    @Test fun releaseFillsFinalTranscriptIntoDraftExactlyOnce() {
         val store = ready()
         val token = transcribe(store)
         assertTrue(store.snapshot().voiceMode)
         val result = store.acceptJson("""{"kind":"speech-transcript","requestId":"$token","text":"编辑后发送"}""")
         assertFalse(result.snapshot.voiceMode)
         assertEquals("编辑后发送", result.draftUpdate)
-        assertEquals("session-1", result.submitContext)
+        assertEquals(null, result.submitContext)
         val repeated = store.acceptJson("""{"kind":"speech-transcript","requestId":"$token","text":"重复"}""")
         assertEquals(null, repeated.submitContext)
         assertEquals(null, repeated.draftUpdate)
         val next = transcribe(store)
         val second = store.acceptJson("""{"kind":"speech-transcript","requestId":"$next","text":"下一条"}""")
         assertEquals("下一条", second.draftUpdate)
-        assertEquals("session-1", second.submitContext)
+        assertEquals(null, second.submitContext)
         assertFalse(result.snapshot.keyboardVisible)
         assertTrue(result.requests.isEmpty())
     }
