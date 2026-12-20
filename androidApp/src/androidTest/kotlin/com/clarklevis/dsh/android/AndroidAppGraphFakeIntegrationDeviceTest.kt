@@ -714,7 +714,7 @@ class AndroidAppGraphFakeIntegrationDeviceTest {
     }
 
     @Test
-    fun voiceReleaseSendsOnceThroughComposer() = runBlocking<Unit> {
+    fun voiceReleaseFillsDraftAndSendsOnlyAfterConfirmation() = runBlocking<Unit> {
         withFilePreview(showConversation = true, systemCamera = true) { holder, transport ->
             compose.waitForIdle()
             val voice = holder.voiceInput
@@ -735,7 +735,12 @@ class AndroidAppGraphFakeIntegrationDeviceTest {
             compose.runOnIdle {
                 repeat(2) { voice.accept("""{"kind":"speech-transcript","requestId":"$token","text":"  松手发送  "}""") }
             }
-            waitUntil("语音转写发送") { transport.payloadsOfType("message").isNotEmpty() }
+            compose.runOnIdle {
+                assertEquals("松手发送", holder.composerText)
+                assertTrue(transport.payloadsOfType("message").isEmpty())
+            }
+            compose.onNodeWithTag("composer-action").performClick()
+            waitUntil("确认发送语音草稿") { transport.payloadsOfType("message").isNotEmpty() }
             val message = transport.payloadsOfType("message").single()
             assertEquals("松手发送", message.getValue("text").jsonPrimitive.content)
             assertEquals("android-demo", message.getValue("sessionId").jsonPrimitive.content)

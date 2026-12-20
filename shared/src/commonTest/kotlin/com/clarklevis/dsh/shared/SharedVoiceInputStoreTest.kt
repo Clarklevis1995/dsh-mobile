@@ -93,7 +93,8 @@ class SharedVoiceInputStoreTest {
         assertEquals(null, repeated.draftUpdate)
         val next = transcribe(store)
         val second = store.acceptJson("""{"kind":"speech-transcript","requestId":"$next","text":"下一条"}""")
-        assertEquals("下一条", second.draftUpdate)
+        // 未手动发送时，下一次转写应追加到本次草稿。
+        assertEquals("编辑后发送\n下一条", second.draftUpdate)
         assertEquals(null, second.submitContext)
         assertFalse(result.snapshot.keyboardVisible)
         assertTrue(result.requests.isEmpty())
