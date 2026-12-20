@@ -1763,6 +1763,22 @@ struct ConversationView: View {
 
             Spacer(minLength: 2)
 
+            if voiceState.supported && !voiceState.voiceMode && composerHasContent && !composerHasDraftText {
+                Button {
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    composerIsFocused = false
+                    store.voiceInput.setVoiceMode(true)
+                } label: {
+                    Image(systemName: "waveform")
+                        .appFont(.system(size: 15, weight: .semibold))
+                        .frame(width: 30, height: 30)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .accessibilityLabel(String(localized: "切换到语音输入"))
+                .accessibilityIdentifier("composer-voice-toggle")
+            }
+
             if !store.isViewingTeamMember { modelControl }
             else {
                 Text(store.selectedSession?.title ?? String(localized: "成员会话")).appFont(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -1843,7 +1859,7 @@ struct ConversationView: View {
                 store.cancelSelectedSession()
                 return
             }
-            if !composerHasContent {
+            if !composerActionIsSend {
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                 let enteringVoice = !voiceState.voiceMode
                 composerIsFocused = !enteringVoice
@@ -1858,7 +1874,7 @@ struct ConversationView: View {
                         .fill(.white)
                         .frame(width: 14, height: 14)
                 } else {
-                    Image(systemName: composerHasContent ? "arrow.up" : (voiceState.voiceMode ? "keyboard" : "waveform"))
+                    Image(systemName: composerActionIsSend ? "arrow.up" : (voiceState.voiceMode ? "keyboard" : "waveform"))
                         .appFont(.system(size: 17, weight: .bold))
                         .foregroundStyle(.white)
                 }
@@ -1870,7 +1886,7 @@ struct ConversationView: View {
         .disabled(
             !store.selectedMemberCanSend || (showsSessionStopButton
                 ? store.isCancellingSelectedSession
-                : (composerHasContent && (store.teamMode.pending || store.isChangingNewConversationWorkspace || store.sessionAgentPreset.blocksSending || store.waitingForNewSession || isImportingImages || store.fileUploads.preparing || (!store.fileUploads.drafts.isEmpty && !store.fileUploads.canSend) || store.commandSubmissionPending || store.messageSubmissionPending)))
+                : (composerActionIsSend && (store.teamMode.pending || store.isChangingNewConversationWorkspace || store.sessionAgentPreset.blocksSending || store.waitingForNewSession || isImportingImages || store.fileUploads.preparing || (!store.fileUploads.drafts.isEmpty && !store.fileUploads.canSend) || store.commandSubmissionPending || store.messageSubmissionPending)))
         )
         .opacity(
             showsSessionStopButton
@@ -1880,7 +1896,7 @@ struct ConversationView: View {
         .accessibilityLabel(
             showsSessionStopButton
                 ? String(localized: "a11y.stop-generation", defaultValue: "停止生成")
-                : (composerHasContent ? String(localized: "a11y.send-message", defaultValue: "发送")
+                : (composerActionIsSend ? String(localized: "a11y.send-message", defaultValue: "发送")
                    : (voiceState.voiceMode ? String(localized: "切换到文字输入") : String(localized: "切换到语音输入")))
         )
         .accessibilityIdentifier("composer-action")
@@ -2090,6 +2106,15 @@ struct ConversationView: View {
 
     private var composerHasContent: Bool {
         !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pendingImages.isEmpty || !store.fileUploads.drafts.isEmpty || store.fileUploads.preparing
+    }
+
+    private var composerHasDraftText: Bool {
+        !composerEditableText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// 附件存在但还没有文字时，发送按钮保持发送；语音输入由工具行的语音按钮进入。
+    private var composerActionIsSend: Bool {
+        composerHasContent && !(voiceState.voiceMode && !composerHasDraftText)
     }
 
     private var showsSessionStopButton: Bool {
