@@ -29,6 +29,7 @@ import com.clarklevis.dsh.shared.gateway.GatewayConnectionState
 import com.clarklevis.dsh.shared.gateway.GatewayPairingPayloadException
 import com.clarklevis.dsh.shared.gateway.GatewayRequestLanePolicy
 import com.clarklevis.dsh.shared.gateway.GatewayRequests
+import com.clarklevis.dsh.shared.gateway.SessionFork
 import com.clarklevis.dsh.shared.gateway.GatewayRuntimeEvent
 import com.clarklevis.dsh.shared.gateway.GatewayRuntimeState
 import com.clarklevis.dsh.shared.gateway.gatewayAttachmentCacheKey
@@ -128,7 +129,7 @@ class AndroidSharedStateHolder(
         if (botConversationTest != null) {
             activation.requests.firstOrNull { it.payload.contains("bot-subscribe") }?.correlationId?.let { id ->
                 botSnapshot = botStore.acceptJson(org.json.JSONObject().put("kind", "bot-subscribed").put("requestId", id)
-                    .put("hello", org.json.JSONObject().put("capabilities", org.json.JSONArray(listOf("bot-conversations", "bot-creation")))).toString()).snapshot
+                    .put("hello", org.json.JSONObject().put("capabilities", org.json.JSONArray(listOf("bot-conversations", "bot-creation", "bot-room-rename", "bot-room-avatar")))).toString()).snapshot
             }
         }
         if (errorCode != null) activation.requests.forEach { request ->
@@ -173,6 +174,9 @@ class AndroidSharedStateHolder(
     internal fun openConversationBot(id: String) = applyBotTransition(botStore.openConversationBot(id))
     internal fun toggleConversationMember(id: String) = applyBotTransition(botStore.toggleConversationMember(id))
     internal fun updateConversationMessage(text: String) = applyBotTransition(botStore.updateConversationMessage(text))
+    internal fun renameBotRoom(id: String, name: String) = applyBotTransition(botStore.renameRoom(id, name))
+    internal fun setBotRoomAvatar(id: String, image: String?) = applyBotTransition(botStore.setRoomAvatar(id, image))
+    internal fun clearBotRoomError() = applyBotTransition(botStore.clearRoomError())
     internal fun createConversationRoom() = applyBotTransition(botStore.createConversationRoom())
     internal fun retryConversationMessage() = applyBotTransition(botStore.retryConversationMessage())
     internal fun confirmConversationNotCreated() = applyBotTransition(botStore.confirmConversationNotCreated())
@@ -261,11 +265,11 @@ class AndroidSharedStateHolder(
                 val body = runCatching { org.json.JSONObject(request.payload) }.getOrNull() ?: return@forEach
                 val endpoint = body.optString("endpoint")
                 val id = request.correlationId ?: return@forEach
-                if (endpoint in setOf("set-flags", "create-room", "send")) {
+                if (endpoint in setOf("set-flags", "create-room", "update-room", "send")) {
                     val payload = body.optJSONObject("payload")
                     val value = if (endpoint == "create-room") org.json.JSONObject().put("id", "created-room")
                         .put("name", "大主管、研究员").put("members", payload?.optJSONArray("members")) // i18n-ignore: 隔离 UI 验收的主机样本
-                        else org.json.JSONObject().put("id", payload?.optString("id"))
+                        else org.json.JSONObject().put("id", payload?.optString("id")).put("name", payload?.optString("name"))
                     val reply = if (botConversationTest == "conversation-error") org.json.JSONObject().put("kind", "error")
                         .put("requestId", id).put("code", "bot/test-failure").put("message", "主机暂时无法创建群聊") // i18n-ignore: 隔离 UI 验收的主机样本
                         else org.json.JSONObject().put("kind", "bot-result").put("requestId", id).put("endpoint", endpoint).put("value", value)
@@ -989,7 +993,54 @@ class AndroidSharedStateHolder(
         localSearchScrollTarget = null
     }
 
+    // fork 无 requestId，离开页面后仍要消费回执，但不能抢回导航。
+    private class PendingFork(val source: String, val title: String, var open: Boolean = true)
+    private var pendingFork: PendingFork? = null
+
+    fun leaveForkSource() {
+        pendingFork?.open = false
+    }
+
+    fun forkSession(sessionId: String, sequence: Int) {
+        val appGraph = graph ?: return
+        if (pendingFork != null || isViewingTeamMember || snapshot.selectedSessionId != sessionId ||
+            pendingSelectedSessionId != null) return
+        val source = snapshot.sessions.firstOrNull { it.id == sessionId } ?: return
+        if (gatewayState.connection != GatewayConnectionState.CONNECTED) {
+            platformError = appText("请先连接 DeepSeek Harness")
+            return
+        }
+        val pending = PendingFork(sessionId, source.title)
+        pendingFork = pending
+        scope?.launch {
+            val format = projectionActor.forkHistoryFormat(sessionId)
+            if (pendingFork !== pending) return@launch
+            if (!pending.open || format == null) {
+                pendingFork = null
+                if (pending.open) platformError = appText("请刷新会话后再创建分支")
+                return@launch
+            }
+            val request = GatewayRequests.forkSession(sessionId, sequence, format)
+            // 发送失败同样通过 RequestRejected 消费，避免迟到的失败事件清掉下一次请求。
+            appGraph.gatewayRuntime.sendRequest(request)
+        }
+    }
+
+    private fun finishFork(returnedId: String?) {
+        val pending = pendingFork ?: return
+        pendingFork = null
+        val open = pending.open && pending.source == snapshot.selectedSessionId && pendingSelectedSessionId == null
+        val child = SessionFork.childId(pending.source, returnedId)
+        if (child == null) {
+            if (open) platformError = appText("无法创建分支，请检查会话列表后重试")
+            return
+        }
+        renameSession(child, SessionFork.nextTitle(pending.title, snapshot.sessions.map { it.title }))
+        if (open) selectSession(child) else refreshSessions()
+    }
+
     fun selectSession(sessionId: String) {
+        leaveForkSource()
         fileUploads.select(sessionId, !isViewingTeamMember && !switchingTeamMember)
         val previousSessionId = pendingSelectedSessionId ?: snapshot.selectedSessionId
         if (previousSessionId != sessionId) {
@@ -4012,6 +4063,14 @@ class AndroidSharedStateHolder(
                                 is GatewayRuntimeEvent.RequestRejected -> Triple(event.requestType, event.targetSessionId, event.correlationId)
                                 else -> null
                             }
+                            val forkFrame = (event as? GatewayRuntimeEvent.Frame)?.frame
+                            if (modeFailure?.first == "fork" || forkFrame?.kind == "fork" ||
+                                (forkFrame?.kind == "error" && forkFrame.requestType == "fork")) {
+                                withContext(Dispatchers.Main.immediate) {
+                                    finishFork(forkFrame?.takeIf { it.kind == "fork" }?.sessionId)
+                                }
+                                return@collect
+                            }
                             if (modeFailure?.first?.startsWith("bot-") == true) {
                                 withContext(Dispatchers.Main.immediate) {
                                     modeFailure.third?.let {
@@ -4381,8 +4440,11 @@ class AndroidSharedStateHolder(
                                     )
                                 }
                                 is GatewayRuntimeEvent.RequestTimedOut -> {
-                                    if (event.requestType.startsWith("speech-")) withContext(Dispatchers.Main.immediate) {
-                                        voiceInput.requestFailed(event.correlationId, appText("语音服务请求超时，请重试"))
+                                    if (event.requestType.startsWith("speech-")) {
+                                        withContext(Dispatchers.Main.immediate) {
+                                            voiceInput.requestFailed(event.correlationId, appText("语音服务请求超时，请重试"))
+                                        }
+                                        return@collect
                                     }
                                     if (event.requestType == scheduledTaskMutationKind &&
                                         event.correlationId == scheduledTaskMutationRequestId
@@ -4457,8 +4519,11 @@ class AndroidSharedStateHolder(
                                 is GatewayRuntimeEvent.RequestRejected -> {
                                     // 旧 socket 的迟到响应已被 Runtime 丢弃，只保留诊断，不打断离线阅读。
                                     if (event.requestType == "transport" && event.reason == "stale-frame") return@collect
-                                    if (event.requestType.startsWith("speech-")) withContext(Dispatchers.Main.immediate) {
-                                        voiceInput.requestFailed(event.correlationId, appText("语音请求未完成，请重试"))
+                                    if (event.requestType.startsWith("speech-")) {
+                                        withContext(Dispatchers.Main.immediate) {
+                                            voiceInput.requestFailed(event.correlationId, appText("语音请求未完成，请重试"))
+                                        }
+                                        return@collect
                                     }
                                     if (event.requestType == scheduledTaskMutationKind &&
                                         event.correlationId == scheduledTaskMutationRequestId

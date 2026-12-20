@@ -28,6 +28,17 @@ import kotlin.test.assertTrue
 
 class ProjectionAndHistoryTest {
     @Test
+    fun nestedForkOnlyShowsLatestInheritedBoundary() {
+        val projector = ConversationProjector()
+        fun marker(seq: Int, inherited: Boolean) = event(seq, GatewayEvent("session/end-seed",
+            raw = JsonValue.ObjectValue(mapOf("inherited" to JsonValue.BooleanValue(inherited)))))
+        projector.fold(listOf(marker(1, true), event(2, GatewayEvent("user/message", text = "before"))))
+        projector.fold(listOf(marker(3, true), event(4, GatewayEvent("user/message", text = "after")), marker(5, false)))
+        assertEquals(listOf("before", "", "after"), projector.items.map { it.text })
+        assertEquals(listOf(false, true, false), projector.items.map { it.inheritedHistoryBoundary })
+    }
+
+    @Test
     fun conversationProjectionJoinsChunksAndFinalMessageReplacesStream() {
         val projector = ConversationProjector()
         projector.fold(

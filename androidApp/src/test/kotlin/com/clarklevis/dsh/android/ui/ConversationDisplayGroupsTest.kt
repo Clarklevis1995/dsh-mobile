@@ -23,6 +23,21 @@ class ConversationDisplayGroupsTest {
     @get:Rule val locale = LocaleTestRule()
 
     @Test
+    fun forkOnlyUsesCommittedLastReplyInCurrentSession() {
+        val first = item("a-1", ConversationItemKind.ASSISTANT, text = "中间说明")
+        val last = item("stream-text-2", ConversationItemKind.ASSISTANT, text = "回复")
+            .copy(sourceEventId = "a-3")
+        fun anchors(reply: ConversationItem, search: Boolean = false) = makeConversationTimelineEntries(
+            makeConversationDisplayEntries(listOf(first, reply)), sourceSessionId = "a", isSearchContext = search
+        ).filterIsInstance<ConversationTimelineEntry.AssistantFooter>().mapNotNull { it.forkSequence }
+        assertEquals(listOf(3), anchors(last))
+        assertTrue(anchors(last.copy(sourceEventId = null)).isEmpty())
+        assertTrue(anchors(last.copy(sourceEventId = "b-3")).isEmpty())
+        assertTrue(anchors(last.copy(isError = true)).isEmpty())
+        assertTrue(anchors(last, search = true).isEmpty())
+    }
+
+    @Test
     fun timeSeparatorsRequireMoreThanThirtyMinutesBetweenConversationalMessages() {
         val entries = makeConversationDisplayEntries(listOf(
             item("first", ConversationItemKind.USER).copy(epochSeconds = 1_000.0),

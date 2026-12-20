@@ -132,7 +132,6 @@ class SharedVoiceInputStore {
         val response =
             when (type) {
                 "speech-subscribe" -> "speech-subscribed"
-                "speech-unsubscribe" -> "speech-unsubscribed"
                 "speech-prepare" -> "speech-preparing"
                 "speech-transcribe" -> "speech-transcript"
                 "speech-cancel" -> "speech-cancelled"
@@ -142,7 +141,10 @@ class SharedVoiceInputStore {
             requestType = type,
             responseKind = response,
             correlationId = requestId,
-            lanePolicy = GatewayRequestLanePolicy.REJECT_IF_BUSY,
+            lanePolicy = when (type) {
+                "speech-catalog", "speech-subscribe" -> GatewayRequestLanePolicy.COALESCE_LATEST
+                else -> GatewayRequestLanePolicy.REJECT_IF_BUSY
+            },
             payload =
                 buildJsonObject {
                     put("type", type)
@@ -580,7 +582,13 @@ class SharedVoiceInputStore {
             recordingId = null
             return fail(message ?: UiMessage("voice.recognitionFailed"))
         }
-        if (requestId in listOf(catalogId, followId, preparationId)) {
+        if (requestId == catalogId) {
+            // 初始查询与订阅独立完成。查询失败后，订阅的首个完整快照仍然有效。
+            catalogId = null
+            state = state.copy(error = message ?: UiMessage("voice.serviceUnavailable"))
+            return result()
+        }
+        if (requestId == followId || requestId == preparationId) {
             state = state.copy(error = message ?: UiMessage("voice.serviceUnavailable"), preparing = false)
             if (requestId != preparationId) {
                 state = state.copy(ready = false, canPrepare = false)
@@ -656,18 +664,8 @@ class SharedVoiceInputStore {
         val cancelled = suspendCapture()
         state = state.copy(voiceMode = false)
         contextId = null
-        val unsubscribe =
-            if (followId != null &&
-                state.connected
-            ) {
-                listOf(request("speech-unsubscribe"))
-            } else {
-                emptyList()
-            }
-        val requests = cancelled.requests + unsubscribe
-        followId = null
-        catalogId = null
-        return cancelled.copy(snapshot = state, requests = requests)
+        // 语音可用性属于网关连接，切换输入栏只释放本地录音。断线时由 connectionChanged 清理订阅。
+        return cancelled.copy(snapshot = state)
     }
 
     private fun noSpeech(): SharedVoiceInputTransition {

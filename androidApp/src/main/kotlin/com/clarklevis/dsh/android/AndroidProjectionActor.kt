@@ -133,6 +133,10 @@ internal class AndroidProjectionActor(
         flushed
     }
 
+    suspend fun forkHistoryFormat(sessionId: String) = mutationLock.withLock {
+        projection.forkHistoryFormat(sessionId)
+    }
+
     suspend fun selectSession(sessionId: String?, offline: Boolean = false, targetSequence: Int? = null, afterPublish: () -> Unit = {}) {
         val cacheEpoch = chatCache?.epoch()
         val generation = mutationLock.withLock {

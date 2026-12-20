@@ -760,7 +760,10 @@ struct ConversationView: View {
     @State private var showsNewWorkspaceMenu = false
     @ScaledMetric(relativeTo: .caption) private var composerCapsuleHeight: CGFloat = 34
 
-    init(activeView: Binding<Int>, topContentInset: CGFloat = 0, initialDraft: String = "") {
+    private let openFork: ((SessionSummary) -> Void)?
+
+    init(activeView: Binding<Int>, topContentInset: CGFloat = 0, initialDraft: String = "", openFork: ((SessionSummary) -> Void)? = nil) {
+        self.openFork = openFork
         _activeView = activeView
         self.topContentInset = topContentInset
         self.initialDraft = initialDraft
@@ -2684,11 +2687,20 @@ struct ConversationView: View {
         }?.id ?? target
     }
 
+    private func forkAction(_ item: ConversationItem, sessionID: String) -> (() -> Void)? {
+        guard let openFork, item.kind == .assistant, !item.isError, !store.isViewingTeamMember,
+              let seq = SessionFork.shared.sequence(sessionId: sessionID, itemId: item.id, sourceEventId: item.sourceEventId) else { return nil }
+        return {
+            Task { await store.forkConversation(sessionID: sessionID, sequence: seq.int32Value, open: openFork) }
+        }
+    }
+
     private func messageRow(_ item: ConversationItem, speech: [String]?, showsCopyButton: Bool, sessionID: String, isSearchContext: Bool = false) -> some View {
         ConversationRow(
             item: item,
             showsCopyButton: showsCopyButton,
             speech: speech,
+            onFork: showsCopyButton && !isSearchContext ? forkAction(item, sessionID: sessionID) : nil,
             output: store.voiceInput.output,
             filePreview: store.$workspaceFilePreviewRequest,
             imageData: { store.imageData(for: $0, sessionID: sessionID) },
@@ -2915,6 +2927,8 @@ struct ConversationView: View {
             hasher.combine(TimeZone.current.identifier)
         case .message(let item):
             hasher.combine(item.id)
+            hasher.combine(item.sourceEventId)
+            hasher.combine(item.inheritedHistoryBoundary)
             hasher.combine(item.title)
             hasher.combine(item.text)
             hasher.combine(item.textParts)
@@ -5597,6 +5611,7 @@ struct ConversationRow: View {
     let item: ConversationItem
     let showsCopyButton: Bool
     var speech: [String]? = nil
+    var onFork: (() -> Void)? = nil
     var output: SpeechOutputAdapter? = nil
     var filePreview: Published<WorkspaceFilePreviewRequest?>.Publisher?
     let imageData: (String) -> Data?
@@ -5665,7 +5680,7 @@ struct ConversationRow: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 if showsCopyButton && !item.text.isEmpty {
-                    AssistantMessageActions(text: item.text, onReply: onQuote, output: output, speechID: item.id, speech: speech)
+                    AssistantMessageActions(text: item.text, onReply: onQuote, output: output, speechID: item.id, speech: speech, onFork: onFork)
                         .padding(.bottom, 8)
                 }
             }
@@ -5704,7 +5719,25 @@ struct ConversationRow: View {
                 glyph: .system(item.isError ? "exclamationmark.triangle" : "terminal"),
                 tone: item.isError ? .failure : .neutral)
         case .system:
-            ConversationSystemNotice(title: item.title, text: item.text, isError: item.isError)
+            if item.inheritedHistoryBoundary {
+                HStack(spacing: 8) {
+                    Rectangle().frame(height: 0.5).opacity(0.35)
+                    Label {
+                        Text("以上为继承的历史消息")
+                    } icon: {
+                        Image("ForkMessage").resizable().frame(width: 12, height: 12)
+                    }
+                    .layoutPriority(1)
+                    .multilineTextAlignment(.center)
+                    Rectangle().frame(height: 0.5).opacity(0.35)
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(.vertical, 8)
+                .accessibilityIdentifier("inherited-history-boundary")
+            } else {
+                ConversationSystemNotice(title: item.title, text: item.text, isError: item.isError)
+            }
         }
     }
 
@@ -5806,6 +5839,7 @@ struct AssistantMessageActions: View {
     var output: SpeechOutputAdapter? = nil
     var speechID: String = ""
     var speech: [String]? = nil
+    var onFork: (() -> Void)? = nil
 
     private var plainText: String {
         ParsedMarkdownCache.document(for: MarkdownMath.prepare(text, forSelection: true)).renderPlainText()
@@ -5815,6 +5849,19 @@ struct AssistantMessageActions: View {
         HStack(spacing: 0) {
             CopyMessageButton(text: plainText)
             if let output, let speech { SpeechButton(output: output, id: speechID, texts: speech) }
+            if let onFork {
+                Button(action: onFork) {
+                    Image("ForkMessage")
+                        .resizable()
+                        .frame(width: MessageActionLayout.symbolSize, height: MessageActionLayout.symbolSize)
+                        .foregroundStyle(Color.secondary)
+                        .frame(width: MessageActionLayout.step, height: MessageActionLayout.height)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(String(localized: "在新对话中分支"))
+                .accessibilityIdentifier("message-fork-" + speechID)
+            }
             if let onReply {
                 Button { onReply(plainText) } label: {
                     Image(systemName: "arrowshape.turn.up.left")
@@ -5831,7 +5878,6 @@ struct AssistantMessageActions: View {
         }
         // 让复制图形的左边缘与正文齐平，按钮仍在各自独立的区域内响应。
         .padding(.leading, -MessageActionLayout.copyInset)
-        .accessibilityIdentifier("assistant-message-actions")
     }
 }
 

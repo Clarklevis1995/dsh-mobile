@@ -47,9 +47,12 @@ internal fun RenameSessionDialog(
     title: String,
     onTitleChange: (String) -> Unit,
     onDismissRequest: () -> Unit,
-    onSave: () -> Unit
+    heading: String = appText("重命名会话"),
+    fieldLabel: String = appText("会话名称"),
+    hint: String? = null,
+    canSave: Boolean = title.isNotBlank(),
+    onSave: () -> Unit,
 ) {
-    val canSave = title.isNotBlank()
     Dialog(
         onDismissRequest = onDismissRequest,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -74,15 +77,18 @@ internal fun RenameSessionDialog(
                         .padding(start = 16.dp, top = 22.dp, end = 16.dp, bottom = 16.dp)
                 ) {
                     Text(
-                        appText("重命名会话"),
+                        heading,
                         modifier = Modifier.fillMaxWidth().semantics { heading() },
                         color = DshColors.Ink,
                         fontSize = 17.sp,
                         fontWeight = FontWeight.Medium,
                         textAlign = TextAlign.Center
                     )
+                    if (hint != null) {
+                        Text(hint, Modifier.fillMaxWidth().padding(top = 4.dp), textAlign = TextAlign.Center,
+                            color = DshColors.Ink.copy(alpha = .6f), fontSize = 13.sp)
+                    }
                     Spacer(Modifier.height(16.dp))
-                    val fieldLabel = appText("会话名称")
                     BasicTextField(
                         value = title,
                         onValueChange = onTitleChange,

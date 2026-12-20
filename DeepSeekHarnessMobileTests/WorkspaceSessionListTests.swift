@@ -228,6 +228,28 @@ final class WorkspaceSessionListTests: XCTestCase {
 
 @MainActor
 final class WorkspaceSessionListIntegrationTests: XCTestCase {
+    func testOpenSessionFollowsWireTitleAndIgnoresStaleList() async throws {
+        let fixture = Fixture(count: 2)
+        defer { fixture.cleanUp() }
+        let store = fixture.store
+        store.gateway.installConnectedTransportForTesting()
+        let source = try XCTUnwrap(store.sessions.first { $0.id == "s0" })
+        let ready = await store.prepareConversation(for: source)
+        XCTAssertTrue(ready)
+        func receive(_ json: String) throws {
+            store.gateway.onFrame?(try GatewayWireDecoder.decode(Data(json.utf8)))
+        }
+        try receive(#"{"kind":"event","sessionId":"s0","seq":7,"time":100,"event":{"type":"session/title","title":"自动标题","source":{"kind":"provider"}}}"#)
+        try await waitFor { store.selectedSession?.title == "自动标题" }
+        try receive(#"{"kind":"sessions","items":[{"sessionId":"s0","updatedAt":101,"blank":false,"running":false,"projections":{"asOfSeq":6,"values":{"title":"旧名称"}}}]}"#)
+        try receive(#"{"kind":"session-title-changed","sessionId":"s1","seq":8,"title":"其他会话"}"#)
+        try await waitFor { store.sessions.contains { $0.id == "s1" && $0.title == "其他会话" } }
+        XCTAssertEqual(store.selectedSession?.title, "自动标题")
+        try receive(#"{"kind":"session-title-changed","sessionId":"s0","seq":9,"title":"最新标题"}"#)
+        try await waitFor { store.selectedSession?.title == "最新标题" }
+        XCTAssertEqual(store.selectedSessionId, "s0")
+    }
+
     func testLargeScrollSettlingKeepsOffsetInRecentAndAllSessions() async throws {
         guard #available(iOS 18.0, *) else { throw XCTSkip("需要原生滚动阶段通知") }
         let fixture = Fixture(count: 3_000)

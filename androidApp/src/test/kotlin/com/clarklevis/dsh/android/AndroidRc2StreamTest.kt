@@ -1,10 +1,35 @@
 package com.clarklevis.dsh.android
 
+import com.clarklevis.dsh.shared.facade.SharedConversationStore
+import com.clarklevis.dsh.shared.facade.SharedHistoryStore
 import com.clarklevis.dsh.shared.protocol.GatewayWireDecoder
 import org.junit.Assert.*
 import org.junit.Test
 
 class AndroidRc2StreamTest {
+    @Test
+    fun fullArchiveListClearsOnlyLoadedProjectionsButInvalidatesEveryDiskEntry() {
+        val history = SharedHistoryStore()
+        val conversation = SharedConversationStore()
+        val projection = AndroidGatewayProjection(historyStore = history, conversationStore = conversation)
+        val invalidated = mutableSetOf<String>()
+        projection.onCacheInvalidated = { invalidated += it }
+        projection.selectSession("s")
+        projection.deliver("""{"kind":"history","sessionId":"s","events":[{"seq":1,"time":1,"type":"assistant/message","data":{"text":"hello"}}],"hasMore":false}""")
+        assertTrue(projection.hasNormalHistory("s"))
+        assertTrue(conversation.hasProjection("s"))
+        var clears = 0
+        history.subscribe { if (it.transactionId.startsWith("history-clear:")) clears++ }
+        conversation.subscribe { if (it.transactionId.startsWith("conversation-clear:")) clears++ }
+        val ids = (1..500).map { "old-$it" } + "s"
+        val archives = """{"kind":"session-archives","archivedSessionIds":[${ids.joinToString { "\"$it\"" }}]}"""
+        repeat(2) { projection.deliver(archives) }
+        assertEquals(ids.toSet(), invalidated)
+        assertFalse(projection.hasNormalHistory("s"))
+        assertFalse(conversation.hasProjection("s"))
+        assertEquals(2, clears)
+    }
+
     @Test
     fun offlineReopeningKeepsLastVisibleStreamPrefixWithoutNetworkAndNextHelloClearsIt() {
         val historyRequests = mutableListOf<String>()
@@ -110,6 +135,26 @@ class AndroidRc2StreamTest {
             """
         )
         assertTrue(projection.snapshot().sessions.single().isRunning)
+    }
+
+    @Test
+    fun titleDuringStreamFollowsSelectionAndSurvivesOlderHistory() {
+        val projection = ready()
+        projection.deliver(snapshot)
+        projection.deliver("""{"kind":"event","sessionId":"s","subscriptionId":"sub","streamId":"stream","seq":42,"time":100,"event":{"type":"session/title","title":"自动标题","source":{"kind":"provider"}}}""")
+        projection.deliver(delta)
+        assertEquals("自动标题", projection.snapshot().sessions.single { it.id == "s" }.title)
+        assertEquals("Hello world", projection.snapshot().conversation.single().text)
+        projection.selectSession("other")
+        projection.deliver("""{"kind":"session-title-changed","sessionId":"other","seq":2,"title":"当前会话"}""")
+        projection.deliver("""{"kind":"session-title-changed","sessionId":"s","seq":43,"title":"后台改名"}""")
+        assertEquals("other", projection.snapshot().selectedSessionId)
+        assertEquals("当前会话", projection.snapshot().sessions.single { it.id == "other" }.title)
+        projection.selectSession("s")
+        projection.deliver("""{"kind":"subscribed","sessionId":"s","subscriptionId":"sub","assistantStream":true}""")
+        projection.deliver(snapshot.replace("\"events\":[]", """"events":[{"type":"session/title","seq":40,"time":90,"data":{"title":"旧标题"}}]"""))
+        assertEquals("后台改名", projection.snapshot().sessions.single { it.id == "s" }.title)
+        assertNull(projection.snapshot().lastError)
     }
 
     @Test

@@ -209,6 +209,10 @@ data class SharedBotSnapshot(
     val roleDetails: BotRoleDetails? = null,
     val roleSaving: Boolean = false,
     val roleSettingsSupported: Boolean = false,
+    val roomRenamingSupported: Boolean = false,
+    val roomAvatarSupported: Boolean = false,
+    val roomSavingId: String? = null,
+    val roomErrorId: String? = null,
     val attachmentsSupported: Boolean = false,
     val referencesSupported: Boolean = false,
     val referenceSearch: BotReferenceSearch? = null,
@@ -227,6 +231,13 @@ data class SharedBotSnapshot(
     val liveWork: Map<String, BotLiveWork> = emptyMap(),
     val unreadCounts: Map<String, Int> = emptyMap(),
 ) {
+    val canRenameRoom get() = connected && writable && roomRenamingSupported
+    val canChangeRoomAvatar get() = connected && writable && roomAvatarSupported
+
+    fun validRoomName(value: String): Boolean = value.trim().let { name ->
+        name.length in 1..60 && name.none { it.isISOControl() }
+    }
+
     fun unreadCount(chatId: String): Int = unreadCounts[chatId] ?: 0
 
     val replyDecorations: Map<String, BotReplyDecoration> by lazy {
@@ -309,7 +320,7 @@ class SharedBotStore {
     }
 
     private data class Pending(val endpoint: String, val chatId: String? = null, val older: Boolean = false, val part: Int = 0,
-        val confirmationReply: ConfirmationReply? = null)
+        val confirmationReply: ConfirmationReply? = null, val roomPatch: JsonObject? = null)
 
     fun snapshot(): SharedBotSnapshot = state
     fun snapshotJson(): String = wireJson.encodeToString(state)
@@ -334,6 +345,7 @@ class SharedBotStore {
         val cached = state.copy(connected = false, loading = false, historyLoading = false,
             feedActive = false, selectedChatId = null, messages = emptyList(), interactions = emptyList(), error = null,
             roleSaving = false, roleDetails = null, roleError = null, effortModel = null, efforts = emptyList(),
+            roomRenamingSupported = false, roomAvatarSupported = false, roomSavingId = null, roomErrorId = null,
             roleSettingsSupported = false, attachmentsSupported = false, attachmentSending = false, lastAttachmentAck = null,
             referencesSupported = false, referenceSearch = null, botDeletionSupported = false, liveWork = emptyMap(), creation = BotCreationState(), conversation = BotConversationState())
         val uncertain = optimistic.mapValues { (_, messages) -> messages.map { it.copy(delivery = "unknown") } }
@@ -392,6 +404,8 @@ class SharedBotStore {
             queuedNotices.clear()
             streams.clear()
             state = state.copy(loading = false, historyLoading = false, feedActive = false, roleSaving = false, attachmentsSupported = false,
+                roomRenamingSupported = false, roomAvatarSupported = false, roomSavingId = null,
+                roomErrorId = state.roomSavingId ?: state.roomErrorId,
                 roleSettingsSupported = false, referencesSupported = false, referenceSearch = null, botDeletionSupported = false,
                 liveWork = emptyMap(),
                 roleError = if (deletionUnconfirmed) "bot-delete-unconfirmed" else state.roleError,
@@ -461,6 +475,28 @@ class SharedBotStore {
             if (call("set-flags", buildJsonObject { put("id", id); put("hidden", false) }, id) != null)
                 state = state.copy(conversation = state.conversation.copy(saving = true, error = null, errorDetail = null))
         } else state = state.copy(conversation = state.conversation.copy(openedId = id))
+        return result()
+    }
+
+    fun renameRoom(id: String, name: String): SharedBotTransition {
+        if (!state.canRenameRoom || !state.validRoomName(name)) return result()
+        return updateRoom(id, "name", JsonPrimitive(name.trim()))
+    }
+
+    fun setRoomAvatar(id: String, image: String?): SharedBotTransition {
+        if (!state.canChangeRoomAvatar || (image != null && !BotCreationRules.isPhoto(image))) return result()
+        return updateRoom(id, "avatar", image?.let { buildJsonObject { put("image", it) } } ?: JsonNull)
+    }
+
+    private fun updateRoom(id: String, field: String, value: JsonElement): SharedBotTransition {
+        if (state.roomSavingId != null || state.chats.none { it.room && it.id == id }) return result()
+        val sent = call("update-room", buildJsonObject { put("id", id); put(field, value) }, id)
+        state = state.copy(roomSavingId = if (sent != null) id else null, roomErrorId = if (sent == null) id else null)
+        return result()
+    }
+
+    fun clearRoomError(): SharedBotTransition {
+        state = state.copy(roomErrorId = null)
         return result()
     }
 
@@ -834,6 +870,8 @@ class SharedBotStore {
                 pending.remove(requireNotNull(subscription))
                 val capabilities = (frame["hello"] as? JsonObject)?.array("capabilities").orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
                 state = state.copy(feedActive = true, error = null, roleSettingsSupported = "role-settings" in capabilities,
+                    roomRenamingSupported = "bot-room-rename" in capabilities,
+                    roomAvatarSupported = "bot-room-avatar" in capabilities,
                     attachmentsSupported = "bot-attachments" in capabilities,
                     referencesSupported = "reference-candidates" in capabilities,
                     botDeletionSupported = "bot-deletion" in capabilities,
@@ -960,7 +998,7 @@ class SharedBotStore {
                         state = state.copy(conversation = state.conversation.copy(memberIds = members))
                     }
                     wantedAvatars.clear()
-                    for (entry in obj.array("bots")) {
+                    for (entry in obj.array("bots") + obj.array("rooms")) {
                         val bot = entry as? JsonObject ?: continue
                         val id = bot.text("id") ?: continue
                         val ref = (bot["avatar"] as? JsonObject)?.text("imageRef") ?: continue
@@ -1027,7 +1065,8 @@ class SharedBotStore {
                 val botId = request.chatId ?: return
                 val ref = obj.text("ref")
                 val image = obj.text("image")?.takeIf { it.startsWith("data:image/") && it.length < 256_000 }
-                if (obj.text("botId") == botId && ref != null && ref == wantedAvatars[botId] && image != null) {
+                val room = state.chats.any { it.id == botId && it.room }
+                if (obj.text(if (room) "roomId" else "botId") == botId && ref != null && ref == wantedAvatars[botId] && image != null) {
                     state = state.copy(chats = state.chats.map { if (it.id == botId) it.copy(image = image, imageRef = ref) else it })
                 }
             }
@@ -1095,6 +1134,25 @@ class SharedBotStore {
                 val bot = request.chatId ?: return
                 state = state.copy(chats = state.chats.map { if (it.id == bot) it.copy(hidden = false) else it },
                     conversation = state.conversation.copy(saving = false, error = null, openedId = bot))
+                refreshConversationState()
+            }
+            "update-room" -> {
+                val roomId = request.chatId ?: return
+                val patch = request.roomPatch ?: return
+                val name = obj.text("name")
+                val valid = obj.text("id") == roomId && ("name" !in patch || !name.isNullOrBlank())
+                if (valid && "avatar" in patch) {
+                    wantedAvatars.remove(roomId)
+                    attemptedAvatars.remove(roomId)
+                }
+                state = state.copy(roomSavingId = null, roomErrorId = if (valid) null else roomId,
+                    chats = state.chats.map { chat ->
+                        when {
+                            !valid || !chat.room || chat.id != roomId -> chat
+                            "avatar" in patch -> chat.copy(image = (patch["avatar"] as? JsonObject)?.text("image"), imageRef = null)
+                            else -> chat.copy(name = requireNotNull(name))
+                        }
+                    })
                 refreshConversationState()
             }
             "create-room" -> {
@@ -1405,11 +1463,11 @@ class SharedBotStore {
         val ref = avatar?.text("imageRef")
         val inline = avatar?.text("image")?.takeIf { it.startsWith("data:image/") && it.length < 256_000 }
         return BotChat(id, obj.text("name").orEmpty(), room, obj.text("role").orEmpty(), obj.text("preview").orEmpty(),
-            inline ?: previous?.image?.takeIf { ref != null },
+            inline ?: previous?.image?.takeIf { ref != null && (!room || ref == previous.imageRef) },
             obj["lastAt"]?.jsonPrimitive?.doubleOrNull ?: 0.0,
             work != null && work != JsonNull && (work !is JsonArray || work.isNotEmpty()),
             obj.array(if (room) "ownParts" else "parts").size,
-            if (inline != null) ref else previous?.imageRef?.takeIf { ref != null },
+            if (room || inline != null) ref else previous?.imageRef?.takeIf { ref != null },
             obj.array("members").mapNotNull { (it as? JsonPrimitive)?.contentOrNull },
             obj.text("sessionId"),
             if (room) null else BotRoleProfile(obj.text("instructions").orEmpty(), obj.text("model"),
@@ -1427,7 +1485,7 @@ class SharedBotStore {
             ref != null && (chat.image == null || chat.imageRef != ref) && attemptedAvatars[chat.id] != ref
         }
         for (chat in needed.take(4 - active)) {
-            if (call("avatar", buildJsonObject { put("botId", chat.id) }, chat.id) != null) {
+            if (call("avatar", buildJsonObject { put(if (chat.room) "roomId" else "botId", chat.id) }, chat.id) != null) {
                 attemptedAvatars[chat.id] = wantedAvatars.getValue(chat.id)
             }
         }
@@ -1522,6 +1580,11 @@ class SharedBotStore {
             request.chatId?.let { chat -> readChat(chat) }
             return
         }
+        if (request.endpoint == "update-room") {
+            state = state.copy(roomSavingId = null, roomErrorId = request.chatId)
+            if (state.connected) refreshConversationState()
+            return
+        }
         if (request.endpoint in setOf("create-room", "set-flags") || id == conversationSend) {
             val uncertain = code in setOf("bot-timeout", "request-timeout", "timeout", "disconnected", "connection-lost", "not-connected", "bot-invalid-response")
             if (id == conversationSend) {
@@ -1595,7 +1658,7 @@ class SharedBotStore {
             it.endpoint == endpoint && it.chatId == chat
         })) return null
         val id = nextId()
-        pending[id] = Pending(endpoint, chat, older, part, confirmationReply)
+        pending[id] = Pending(endpoint, chat, older, part, confirmationReply, payload.takeIf { endpoint == "update-room" })
         outgoing += GatewayRequests.botCall(endpoint, payload.toString(), id)
         return id
     }

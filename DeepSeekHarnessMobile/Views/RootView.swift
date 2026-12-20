@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import QuickLook
 import UIKit
@@ -240,7 +241,11 @@ struct RootNavigationHost: View, Equatable {
                     await store.activatePreparedConversation(sessionID: header.sessionID)
                 }
             ) { activeView, topInset in
-                ConversationView(activeView: activeView, topContentInset: topInset, initialDraft: header.initialDraft)
+                ConversationView(activeView: activeView, topContentInset: topInset, initialDraft: header.initialDraft,
+                                 openFork: { child in
+                    guard navigationPath.last == .conversation(header), newConversationTask == nil else { return }
+                    switchToSession(child)
+                })
             }
         case .settings:
             // 设置及其子页共用根路径，避免 iOS 17 真机的目标式导航反复布局。
@@ -1898,15 +1903,16 @@ private struct ConversationNavigationShell<Content: View>: View {
             .onChangeCompat(of: header.sessionID) { _, _ in
                 closePanel()
                 showsSidebar = false
-                liveTitle = nil
                 livePresetTitle = nil
             }
             .onDisappear {
                 showsSidebar = false
             }
-            .onReceive(store.$sessions) { sessions in
-                let sessionID = header.sessionID ?? store.selectedSessionId
-                liveTitle = sessions.first { $0.id == sessionID }?.title
+            .onReceive(store.$sessions.combineLatest(store.$selectedSessionId)) { sessions, selectedID in
+                // 首条消息和切换新会话工作区都可能在原页面内确定或替换会话 ID。
+                // 团队成员仍使用入口会话的标题。
+                let id = selectedID.flatMap { store.teamStore.isChild(sessionId: $0) ? nil : $0 } ?? header.sessionID
+                liveTitle = sessions.first { $0.id == id }?.title
             }
             .onReceive(store.$sessionAgentPreset) { state in
                 guard state.sessionId == (header.sessionID ?? store.selectedSessionId), let id = state.agentPreset else { return }

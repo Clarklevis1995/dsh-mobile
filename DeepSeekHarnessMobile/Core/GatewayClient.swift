@@ -269,6 +269,26 @@ final class GatewayClient: ObservableObject {
     private var foregroundProbeTask: Task<Void, Never>?
     private var foregroundProbeSequence = 0
     private var sessionCreationContinuations: [String: CheckedContinuation<String, Error>] = [:]
+    // fork 不带 requestId，同一控制连接上只允许一笔在途请求。
+    private var pendingFork: (id: UUID, continuation: CheckedContinuation<String, Error>)?
+
+    func forkSession(_ payload: String) async throws -> String {
+        guard state.isConnected else { throw URLError(.notConnectedToInternet) }
+        guard pendingFork == nil else { throw URLError(.resourceUnavailable) }
+        let id = UUID()
+        return try await withCheckedThrowingContinuation { continuation in
+            pendingFork = (id, continuation)
+            sendRequestPayload(payload, decorate: false)
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(30))
+                guard let self, let pending = self.pendingFork, pending.id == id else { return }
+                self.pendingFork = nil
+                pending.continuation.resume(throwing: URLError(.timedOut))
+                // 旧连接的迟到回执不能用于下一次分支，超时不重发创建请求。
+                if let endpoint = self.endpoint, self.wantsConnection { self.reconnectForegroundTransport(to: endpoint) }
+            }
+        }
+    }
 
     func createSession(workspaceId: String?, agentPreset: String? = nil) async throws -> String {
         try Task.checkCancellation()
@@ -297,6 +317,8 @@ final class GatewayClient: ObservableObject {
     }
 
     private func failSessionCreations() {
+        pendingFork?.continuation.resume(throwing: URLError(.networkConnectionLost))
+        pendingFork = nil
         let pending = sessionCreationContinuations
         sessionCreationContinuations.removeAll()
         if !pending.isEmpty { traceLifecycle("session-create-interrupted count=\(pending.count) code=\(NSURLErrorNetworkConnectionLost)") }
@@ -307,6 +329,16 @@ final class GatewayClient: ObservableObject {
 
     /// 迟到的创建响应也在此消费，避免修改已经离开的页面。
     func acceptSessionCreationFrame(_ frame: GatewayFrame) -> Bool {
+        if frame.kind == "fork" || (frame.kind == "error" && frame.requestType == "fork") {
+            guard let pending = pendingFork else { return true }
+            pendingFork = nil
+            if frame.kind == "fork", let child = frame.sessionId {
+                pending.continuation.resume(returning: child)
+            } else {
+                pending.continuation.resume(throwing: URLError(.badServerResponse))
+            }
+            return true
+        }
         guard frame.kind == "session-created" ||
                 (frame.kind == "error" && frame.requestType == "session-create") else { return false }
         guard let requestId = frame.requestId,

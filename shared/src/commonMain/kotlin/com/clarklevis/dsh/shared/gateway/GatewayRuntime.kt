@@ -864,7 +864,7 @@ class GatewayRuntime(
                 frame.requestType?.startsWith("bot-") == true ||
                 frame.requestType?.startsWith("file-") == true ||
                 frame.requestType?.startsWith("workspace-changes-") == true ||
-                frame.requestType in setOf("session-agent-preset", "select-agent-preset", "agent-team", "subagents", "agent-team-set-enabled", "session-pin") ||
+                frame.requestType in setOf("fork", "session-agent-preset", "select-agent-preset", "agent-team", "subagents", "agent-team-set-enabled", "session-pin") ||
                 conversationTargets[frame.sessionId]?.parentSessionId != null) {
                 return FrameDelivery(GatewayRuntimeEvent.Frame(transportFrame.text, frame, correlation.sessionId, correlation.isBackgroundHistory),
                     transportFrame.byteCount.toLong())
@@ -954,6 +954,7 @@ class GatewayRuntime(
             if (entry == null) {
                 // 订阅回执已完成，后续服务撤销仍交由语音 Store 校验订阅 ID。
                 if (requestType == "speech-subscribe" && frame.requestId != null) return Correlation(true, null)
+                if (requestType.startsWith("speech-") && frame.requestId != null) return Correlation(false, null)
                 rejectLocked("gateway", ERROR_NO_ACTIVE_REQUEST, frame.sessionId)
                 return Correlation(false, frame.sessionId)
             }
@@ -974,6 +975,7 @@ class GatewayRuntime(
                     return Correlation(false, request.targetSessionId)
                 }
                 if (request.correlationId != explicitCorrelation) {
+                    if (requestType.startsWith("speech-")) return Correlation(false, null)
                     rejectLocked(
                         "transport",
                         ERROR_SESSION_MISMATCH,
@@ -988,6 +990,10 @@ class GatewayRuntime(
             return Correlation(true, frame.sessionId ?: request.targetSessionId, request.isBackgroundHistory)
         }
         val lane = pendingLanes[frame.kind]
+        // 语音超时不会回收连接，迟到的旧回执不能释放新请求或触发全局连接错误。
+        if (frame.kind.startsWith("speech-") && frame.kind in RESPONSE_KINDS_REQUIRING_ACTIVE_REQUEST &&
+            frame.requestId != null && frame.requestId != lane?.active?.request?.correlationId
+        ) return Correlation(false, null)
         if (lane == null) {
             if (frame.kind in RESPONSE_KINDS_REQUIRING_ACTIVE_REQUEST) {
                 rejectLocked(
@@ -1218,7 +1224,10 @@ class GatewayRuntime(
                 lane.active.request.targetSessionId, lane.active.request.correlationId))
             return
         }
-        if (lane.active.request.requestType.startsWith("file-upload-")) {
+        // 语音响应有独立 requestId，超时后可以安全地继续复用当前聊天连接。
+        if (lane.active.request.requestType.startsWith("file-upload-") ||
+            (lane.active.request.requestType.startsWith("speech-") && lane.active.request.correlationId != null)
+        ) {
             lane.active.timeoutJob = null
             emitEventLocked(GatewayRuntimeEvent.RequestTimedOut(lane.active.request.requestType,
                 lane.active.request.targetSessionId, lane.active.request.correlationId))
@@ -1621,7 +1630,7 @@ class GatewayRuntime(
             "workspace-changes-summary", "workspace-changes-diff",
             "history", "attachment", "sent", "question-response", "approval-response",
             "file-resolved", "file-list", "file-download-opened", "file-download-chunk", "file-download-cancelled",
-            "session-cancelled", "session-created", "session-pin-set", "queue-item-updated",
+            "session-cancelled", "session-created", "fork", "session-pin-set", "queue-item-updated",
             "session-agent-preset", "select-agent-preset", "agent-team-mode-set",
             "speech-catalog", "speech-subscribed", "speech-unsubscribed", "speech-preparing",
             "speech-preparation-cancelled", "speech-transcript", "speech-cancelled", "speech-audio", "speech-stopped"

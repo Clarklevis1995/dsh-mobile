@@ -44,6 +44,23 @@ final class BotModeModel: ObservableObject {
                 json = String(decoding: data, as: UTF8.self)
             }
         }
+        if scenario == "tables",
+           var object = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] {
+            let source = (1...6).map { index in
+                let columns = (1...8).map { "第\(index)表第\($0)列" }.joined(separator: "|") // i18n-ignore: 固定中文长表格测试样本
+                let rows = (1...(index == 6 ? 2 : 18)).map { row in
+                    "|任务\(row)|长文本检查与验证，确认不同字号和宽度下都可横向浏览|进行中|待确认|准备中|已完成|等待|备注|" // i18n-ignore: 固定中文长表格测试样本
+                }.joined(separator: "\n")
+                return "## 第\(index)项\n\n|\(columns)|\n|---|---|---|---|---|---|---|---|\n\(rows)" // i18n-ignore: 固定中文长表格测试样本
+            }.joined(separator: "\n\n")
+            func reply(_ id: String, _ text: String) -> [String: Any] {
+                ["id": id, "kind": "bot", "botId": "chief", "sessionId": "chief", "turn": 1, "text": text]
+            }
+            object["histories"] = ["chief": [reply("intro", "以下是各项进展"), reply("tables", source)]] // i18n-ignore: 固定中文长表格测试样本
+            if let data = try? JSONSerialization.data(withJSONObject: object) {
+                json = String(decoding: data, as: UTF8.self)
+            }
+        }
         if scenario == "scroll" || scenario == "scroll-profile",
            var object = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] {
             let profile = scenario == "scroll-profile"
@@ -89,7 +106,7 @@ final class BotModeModel: ObservableObject {
         if scenario.hasPrefix("conversation") || scenario == "camera",
            let request = activation.requests.first(where: { $0.payload.contains("bot-subscribe") }),
            let id = request.correlationId {
-            let capabilities = scenario == "camera" ? #""bot-attachments""# : #""bot-conversations","bot-creation""#
+            let capabilities = scenario == "camera" ? #""bot-attachments""# : #""bot-conversations","bot-creation","bot-room-rename","bot-room-avatar""#
             snapshot = core.acceptJson(json: "{\"kind\":\"bot-subscribed\",\"requestId\":\"\(id)\",\"hello\":{\"capabilities\":[\(capabilities)]}}").snapshot
         }
         if scenario == "error" {
@@ -235,6 +252,10 @@ final class BotModeModel: ObservableObject {
         if snapshot.referenceSearch != nil { apply(core.clearReferenceSearch()) }
     }
 
+    func renameRoom(_ id: String, name: String) { apply(core.renameRoom(id: id, name: name)) }
+    func setRoomAvatar(_ id: String, image: String?) { apply(core.setRoomAvatar(id: id, image: image)) }
+    func clearRoomError() { apply(core.clearRoomError()) }
+
     func beginConversation() { apply(core.beginConversation()) }
     func conversationBots(_ query: String) -> [BotChat] { core.searchConversationBots(query: query) }
     func openConversationBot(_ id: String) { apply(core.openConversationBot(id: id)) }
@@ -365,11 +386,11 @@ final class BotModeModel: ObservableObject {
                     guard let id = request.correlationId,
                           let body = try? JSONSerialization.jsonObject(with: Data(request.payload.utf8)) as? [String: Any],
                           let endpoint = body["endpoint"] as? String else { continue }
-                    if endpoint == "set-flags" || endpoint == "create-room" || endpoint == "send" {
+                    if endpoint == "update-room" || endpoint == "set-flags" || endpoint == "create-room" || endpoint == "send" {
                         let payload = body["payload"] as? [String: Any] ?? [:]
                         let value: [String: Any] = endpoint == "create-room" ?
                             ["id": "created-room", "name": "大主管、研究员", "members": payload["members"] ?? []] : // i18n-ignore: 隔离 UI 验收的主机样本
-                            ["id": payload["id"] ?? "created-room"]
+                            ["id": payload["id"] ?? "created-room", "name": payload["name"] ?? ""]
                         let failure = ProcessInfo.processInfo.environment["DSH_BOT_DESIGN_STATE"] == "conversation-error"
                         let reply: [String: Any] = failure ?
                             ["kind": "error", "requestId": id, "code": "bot/test-failure", "message": "主机暂时无法创建群聊"] : // i18n-ignore: 隔离 UI 验收的主机样本
@@ -437,6 +458,7 @@ struct BotModeView: View {
     @State private var newBot = false
     @State private var menuOpening = false
     @State private var menuImages: [String: UIImage] = [:]
+    @State private var renamingRoom: BotChat?
     @State private var conversationPicker: Bool?
     @State private var openedChat: String?
     @State private var selectedRole: BotRoleSelection?
@@ -654,10 +676,17 @@ struct BotModeView: View {
                         }.padding(.horizontal, 14).padding(.vertical, 14).frame(minHeight: 76)
                             .contentShape(Rectangle())
                     }.buttonStyle(.plain).accessibilityIdentifier("bot.chat." + chat.id)
+                    .contextMenu {
+                        if chat.room && model.snapshot.canRenameRoom {
+                            Button { renamingRoom = chat } label: { Label("重命名", systemImage: "pencil") }
+                                .disabled(model.snapshot.roomSavingId != nil)
+                        }
+                    }
                     if index < chats.count - 1 { Divider().padding(.leading, 76) }
                 }
             }.botHomeGlass(radius: 24)
         }
+        .modifier(RoomNameEditor(model: model, target: $renamingRoom, active: openedChat == nil))
     }
 
     private var conversationMenu: some View {
@@ -908,7 +937,7 @@ struct BotAvatar: View {
     var main = false
 
     var body: some View {
-        let members = chat?.room == true
+        let members = chat?.room == true && chat?.image == nil
             ? chat?.memberIds.compactMap { id in roster.first { $0.id == id } } ?? [] : []
         let seats = BotAvatarLayout.shared.seats(memberCount: Int32(members.count))
         Group {
@@ -951,7 +980,7 @@ struct BotFace: View {
         let rendered = cached ?? (loaded?.request == request ? loaded?.image : nil)
         Group {
             if let rendered {
-                Image(uiImage: rendered).resizable().scaledToFit()
+                Image(uiImage: rendered).resizable().aspectRatio(contentMode: chat?.room == true ? .fill : .fit)
             } else if chat?.room == true {
                 Image("BotGroupAvatar").resizable().scaledToFit()
             } else if main {
@@ -1088,7 +1117,7 @@ private struct BotPrivateChatView: View {
             .sheet(item: $genuiDetail) { GenuiDetailSheet(detail: $0) }
             .sheet(item: $role) { selected in BotRoleSheet(model: model, id: selected.id) }
             .sheet(isPresented: $showsMembers) {
-                BotMemberSheet(model: model, memberIDs: chat?.memberIds ?? [])
+                BotMemberSheet(model: model, roomID: chatID)
             }
             .modifier(BotFilePreviewPresentation(store: filePreviewStore, chatID: chatID))
             .fullScreenCover(item: $cameraCapture) { capture in
@@ -2673,29 +2702,108 @@ private struct BotRoleSettings: View {
     }
 }
 
+private struct RoomNameEditor: ViewModifier {
+    @ObservedObject var model: BotModeModel
+    @Binding var target: BotChat?
+    let active: Bool
+    @State private var name = ""
+
+    func body(content: Content) -> some View {
+        content
+            .onChangeCompat(of: target?.id) { _, _ in name = target?.name ?? "" }
+            .alert("修改群名称", isPresented: Binding(get: { target != nil }, set: { if !$0 { target = nil } }),
+                   presenting: target) { room in
+                TextField("群名称", text: $name)
+                Button("取消", role: .cancel) {}
+                Button("保存") { model.renameRoom(room.id, name: name) }
+                    .disabled(!model.snapshot.canRenameRoom || model.snapshot.roomSavingId != nil ||
+                              !model.snapshot.validRoomName(value: name) ||
+                              name.trimmingCharacters(in: .whitespacesAndNewlines) == room.name)
+            } message: { _ in Text("群名称最多 60 个字符") }
+            .alert("保存失败", isPresented: Binding(get: { active && model.snapshot.roomErrorId != nil },
+                set: { if !$0 { model.clearRoomError() } })) { Button("好") {} }
+    }
+}
+
 private struct BotMemberSheet: View {
     @ObservedObject var model: BotModeModel
-    let memberIDs: [String]
+    let roomID: String
+    private var room: BotChat? { model.snapshot.chats.first { $0.room && $0.id == roomID } }
+    @State private var renamingRoom: BotChat?
+    @State private var picking = false
+    @State private var photo: PhotosPickerItem?
+    @State private var photoError = false
     @Environment(\.dismiss) private var dismiss
     @State private var role: BotRoleSelection?
 
     var body: some View {
         NavigationStack {
-            List(memberIDs.compactMap { id in model.snapshot.chats.first { $0.id == id } }, id: \.id) { member in
-                Button { role = BotRoleSelection(id: member.id) } label: {
-                    HStack(spacing: 12) {
-                        BotAvatar(chat: member, size: 40)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(member.name).foregroundStyle(.primary)
-                            if !member.role.isEmpty { Text(member.role).foregroundStyle(.secondary).appFont(.caption) }
+            List {
+                if let room {
+                    Section {
+                        if model.snapshot.canChangeRoomAvatar {
+                            Menu {
+                                Button { picking = true } label: { Label("从相册选择", systemImage: "photo") }
+                                if room.image != nil || room.imageRef != nil {
+                                    Button("恢复默认头像") { model.setRoomAvatar(roomID, image: nil) }
+                                }
+                            } label: {
+                                HStack {
+                                    Text("群头像")
+                                    Spacer()
+                                    if photo != nil { ProgressView() }
+                                    BotAvatar(chat: room, roster: model.snapshot.chats, size: 44)
+                                    Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                                }.foregroundStyle(.primary).contentShape(Rectangle())
+                            }.menuStyle(.button).buttonStyle(.plain)
+                                .accessibilityIdentifier("bot.room.avatar")
                         }
+                        Button { renamingRoom = room } label: {
+                            HStack {
+                                Text("群名称").fixedSize(horizontal: true, vertical: false)
+                                Spacer()
+                                Text(room.name).foregroundStyle(.secondary).lineLimit(2).multilineTextAlignment(.trailing)
+                                if model.snapshot.canRenameRoom {
+                                    Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                                }
+                            }.foregroundStyle(.primary).contentShape(Rectangle())
+                        }.disabled(!model.snapshot.canRenameRoom).accessibilityIdentifier("bot.room.name")
+                    }.disabled(model.snapshot.roomSavingId != nil || photo != nil)
+                }
+                Section("群成员") {
+                    ForEach((room?.memberIds ?? []).compactMap { id in model.snapshot.chats.first { $0.id == id } }, id: \.id) { member in
+                        memberRow(member)
                     }
-                }.accessibilityIdentifier("bot.member." + member.id)
+                }
             }
-            .navigationTitle("群成员").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle("群聊设置").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
+            .modifier(RoomNameEditor(model: model, target: $renamingRoom, active: model.snapshot.roomErrorId == roomID))
+            .photosPicker(isPresented: $picking, selection: $photo, matching: .images)
+            .task(id: photo) {
+                guard let photo else { return }
+                defer { if self.photo == photo { self.photo = nil } }
+                do {
+                    if let image = try await botPhotoData(photo), !Task.isCancelled {
+                        model.setRoomAvatar(roomID, image: image)
+                    }
+                } catch { if !Task.isCancelled { photoError = true } }
+            }
+            .alert("无法处理图片", isPresented: $photoError) { Button("好") {} }
         }.presentationDragIndicator(.visible)
             .sheet(item: $role) { BotRoleSheet(model: model, id: $0.id) }
+    }
+
+    private func memberRow(_ member: BotChat) -> some View {
+        Button { role = BotRoleSelection(id: member.id) } label: {
+            HStack(spacing: 12) {
+                BotAvatar(chat: member, size: 40)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(member.name).foregroundStyle(.primary)
+                    if !member.role.isEmpty { Text(member.role).foregroundStyle(.secondary).appFont(.caption) }
+                }
+            }
+        }.accessibilityIdentifier("bot.member." + member.id)
     }
 }
 

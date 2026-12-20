@@ -10,6 +10,7 @@ import com.clarklevis.dsh.shared.gateway.GatewayRuntimeEvent
 import com.clarklevis.dsh.shared.gateway.SplitGatewayTransport
 import kotlinx.coroutines.CompletableDeferred
 import com.clarklevis.dsh.shared.gateway.GatewayRequests
+import com.clarklevis.dsh.shared.gateway.SessionFork
 import com.clarklevis.dsh.shared.gateway.gatewayAttachmentCacheKey
 import com.clarklevis.dsh.shared.platform.GatewayAttachmentCache
 import com.clarklevis.dsh.shared.platform.GatewayClock
@@ -618,6 +619,75 @@ class GatewayRuntimeIntegrationTest {
         val before = transport.sentPayloads.size
         assertFalse(runtime.sendMessage("不能发送", emptyList(), "c", null, "Asia/Shanghai"))
         assertEquals(before, transport.sentPayloads.size)
+    }
+
+    @Test
+    fun forkUsesCommittedMessageAndChildIdentity() = runTest {
+        assertEquals(42, SessionFork.sequence("session-a", "stream-text-1", "session-a-42"))
+        assertEquals(8, SessionFork.sequence("session-a", "session-a-8", null))
+        assertEquals(null, SessionFork.sequence("session-a", "stream-text-1", null))
+        assertEquals(null, SessionFork.sequence("session-a", "session-b-8", null))
+        assertEquals(null, SessionFork.childId("session-a", "session-a"))
+        assertEquals("测试 (2)", SessionFork.nextTitle("测试", listOf("测试 (1)")))
+        assertEquals("测试（4）", SessionFork.nextTitle("测试（3）", emptyList()))
+        val transport = FakeTransport()
+        val runtime = newRuntime(transport)
+        val events = mutableListOf<GatewayRuntimeEvent>()
+        backgroundScope.launch { runtime.events.collect(events::add) }
+        runCurrent()
+        runtime.connect("wss://gateway.example/ws/mobile")
+        transport.opened()
+        transport.receive("""{"kind":"hello","authenticated":true,"historyFormatVersion":4}""")
+        runCurrent()
+        val request = GatewayRequests.forkSession("session-a", 42, 4)
+        assertTrue(runtime.sendRequest(request))
+        assertFalse(runtime.sendRequest(request))
+        assertEquals("""{"type":"fork","sessionId":"session-a","atSeq":42,"historyFormatVersion":4}""", transport.sentPayloads.last())
+        transport.receive("""{"kind":"error","requestType":"fork","code":"session/fork-unavailable"}""")
+        runCurrent()
+        assertTrue(runtime.sendRequest(request))
+        transport.receive("""{"kind":"fork","sessionId":"session-b"}""")
+        runCurrent()
+        val replies = events.filterIsInstance<GatewayRuntimeEvent.Frame>().map { it.frame }
+        assertEquals("session/fork-unavailable", replies.first { it.kind == "error" }.code)
+        assertEquals("session-b", replies.single { it.kind == "fork" }.sessionId)
+        assertEquals(GatewayConnectionState.CONNECTED, runtime.state.value.connection)
+    }
+
+    @Test
+    fun speechTimeoutKeepsChatConnectedAndLateRepliesCannotCompleteRetry() = runTest {
+        val transport = FakeTransport()
+        val runtime = newRuntime(transport)
+        val events = mutableListOf<GatewayRuntimeEvent>()
+        backgroundScope.launch { runtime.events.collect(events::add) }
+        runCurrent()
+        runtime.connect("wss://gateway.example/ws/mobile")
+        transport.opened()
+        transport.receive("""{"kind":"hello","authenticated":true,"capabilities":["speech-input-v1"]}""")
+        runCurrent()
+        val store = com.clarklevis.dsh.shared.facade.SharedVoiceInputStore()
+        val first = store.connectionChanged(true, true).requests
+        val closes = transport.closeCount
+        first.forEach { assertTrue(runtime.sendRequest(it.copy(timeoutMilliseconds = 100))) }
+        store.requestFailed(requireNotNull(first.single { it.requestType == "speech-subscribe" }.correlationId),
+            com.clarklevis.dsh.shared.i18n.UiMessage.raw("retry"))
+        val retry = store.connectionChanged(true, true).requests
+        assertEquals(2, retry.size)
+        retry.forEach { assertTrue(runtime.sendRequest(it)) }
+        advanceTimeBy(101)
+        runCurrent()
+        assertEquals(closes, transport.closeCount)
+        assertEquals(GatewayConnectionState.CONNECTED, runtime.state.value.connection)
+        assertEquals(2, events.filterIsInstance<GatewayRuntimeEvent.RequestTimedOut>().size)
+        first.forEach {
+            transport.receive("""{"kind":"${it.responseKind}","requestId":"${it.correlationId}"}""")
+            transport.receive("""{"kind":"error","requestType":"${it.requestType}","requestId":"${it.correlationId}"}""")
+        }
+        retry.forEach { transport.receive("""{"kind":"${it.responseKind}","requestId":"${it.correlationId}"}""") }
+        runCurrent()
+        assertTrue(events.filterIsInstance<GatewayRuntimeEvent.RequestRejected>().isEmpty())
+        val replies = events.filterIsInstance<GatewayRuntimeEvent.Frame>().mapNotNull { it.frame.requestId }
+        assertEquals(retry.map { it.correlationId }, replies)
     }
 
     @Test

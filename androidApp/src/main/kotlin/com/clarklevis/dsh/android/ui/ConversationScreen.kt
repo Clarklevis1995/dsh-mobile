@@ -376,6 +376,7 @@ private fun ConversationScreenContent(
     }
     DisposableEffect(stateHolder) {
         onDispose {
+            stateHolder.leaveForkSource()
             stateHolder.setTrajectoryActive(false)
             stateHolder.leaveSessionAgentPreset()
         }
@@ -1526,7 +1527,12 @@ private fun ConversationTimeline(
                                         }
                                     )
                                 }
-                                AssistantMessageActions(entry.text, entry.messageId, entry.speech)
+                                val session = presentation.sourceSessionId
+                                val sequence = entry.forkSequence
+                                AssistantMessageActions(entry.text, entry.messageId, entry.speech,
+                                    onFork = if (session != null && session == selectedSessionId &&
+                                        sequence != null && !stateHolder.isViewingTeamMember
+                                    ) ({ stateHolder.forkSession(session, sequence) }) else null)
                             }
                         }
                     }
@@ -3039,8 +3045,22 @@ private fun ConversationRow(
         }
         ConversationItemKind.ASSISTANT -> AssistantMessage(item, thumbnails, attachmentStates, onRetryAttachment, onPreviewImages)
         ConversationItemKind.STATUS -> StatusRow(item)
-        ConversationItemKind.SYSTEM -> ConversationSystemNotice(item.title, item.text, item.isError)
+        ConversationItemKind.SYSTEM -> if (item.inheritedHistoryBoundary) {
+            InheritedHistoryBoundary()
+        } else ConversationSystemNotice(item.title, item.text, item.isError)
         else -> Unit
+    }
+}
+
+@Composable
+private fun InheritedHistoryBoundary() {
+    val tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
+    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp).testTag("inherited-history-boundary"),
+        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        HorizontalDivider(Modifier.weight(1f), thickness = 0.5.dp, color = tint.copy(alpha = 0.19f))
+        Icon(painterResource(R.drawable.ic_message_fork), null, Modifier.size(12.dp), tint = tint)
+        Text(appText("以上为继承的历史消息"), color = tint, fontSize = 12.sp, textAlign = TextAlign.Center)
+        HorizontalDivider(Modifier.weight(1f), thickness = 0.5.dp, color = tint.copy(alpha = 0.19f))
     }
 }
 
@@ -3986,7 +4006,9 @@ private val MessageCopyIconSize = 16.dp
 private val MessageCopyInset = (MessageActionWidth - MessageCopyIconSize) / 2
 
 @Composable
-internal fun AssistantMessageActions(text: String, id: String = "", speech: List<String>? = null) {
+internal fun AssistantMessageActions(
+    text: String, id: String = "", speech: List<String>? = null, onFork: (() -> Unit)? = null
+) {
     if (text.isEmpty()) return
     val onReply = LocalMessageQuote.current
     Row(
@@ -3995,6 +4017,18 @@ internal fun AssistantMessageActions(text: String, id: String = "", speech: List
     ) {
         CopyButton(text, markdown = true)
         if (speech != null) SpeechButton(id, speech)
+        if (onFork != null) {
+            Box(Modifier.size(MessageActionWidth, MessageActionHeight).testTag("message-fork-$id")
+                .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onFork),
+                contentAlignment = Alignment.Center) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_message_fork),
+                    contentDescription = appText("在新对话中分支"),
+                    modifier = Modifier.size(16.dp),
+                    tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
+                )
+            }
+        }
         if (onReply != null) {
             Box(Modifier.size(MessageActionWidth, MessageActionHeight).testTag("message-reply")
                 .clickable(role = androidx.compose.ui.semantics.Role.Button) { onReply(markdownPlainText(text)) },

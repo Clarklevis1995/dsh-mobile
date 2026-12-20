@@ -15,7 +15,7 @@ object SharedConversationPatchGuard {
     private val operationKeys = setOf("kind", "item", "itemId", "delta", "epochSeconds", "segments", "segmentChanges")
     private val itemKeys = setOf(
         "id", "kind", "title", "text", "images", "isError", "epochSeconds", "turn", "files",
-        "knownFiles", "textParts", "requestId", "segments", "sourceEventId"
+        "knownFiles", "textParts", "requestId", "segments", "sourceEventId", "inheritedHistoryBoundary"
     )
     private val markdownSegmentKeys = setOf("type", "text")
     private val genuiSegmentKeys = setOf("type", "id", "rawJson", "state", "fallbackMarkdown", "fallbackStart", "fallbackEnd", "contentVersion", "interactive")

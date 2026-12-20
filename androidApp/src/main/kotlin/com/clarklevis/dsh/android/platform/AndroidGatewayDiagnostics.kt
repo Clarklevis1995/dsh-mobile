@@ -293,8 +293,10 @@ private fun safeProtocolValue(value: String?): String = when {
 }
 
 private val SAFE_PROTOCOL_VALUES = setOf(
+    "speech-catalog", "speech-subscribe", "speech-subscribed", "speech-state",
+    "speech-prepare", "speech-preparing", "speech-transcribe", "speech-transcript", "speech-cancel", "speech-cancelled",
     "none", "paired", "hello", "pong", "subscribed", "sent", "event", "workspaces", "sessions",
-    "session-create", "session-created",
+    "session-create", "session-created", "fork", "session-rename", "session-renamed",
     "history", "attachment", "search", "host", "agent-presets", "defaults", "default-model",
     "save-default-model", "set-default", "models", "select-model", "permission-options", "permission",
     "context-usage", "session-stats", "directories", "directory-create", "workspace-create",

@@ -18,6 +18,7 @@ struct ConversationItem: Identifiable, Sendable {
     let textParts: [GatewayTextPart]?
     let segments: [ConversationSegment]?
     let sourceEventId: String?
+    let inheritedHistoryBoundary: Bool
 
     init(
         id: String,
@@ -31,7 +32,8 @@ struct ConversationItem: Identifiable, Sendable {
         knownFiles: [PresentedFile] = [],
         textParts: [GatewayTextPart]? = nil,
         segments: [ConversationSegment]? = nil,
-        sourceEventId: String? = nil
+        sourceEventId: String? = nil,
+        inheritedHistoryBoundary: Bool = false
     ) {
         self.id = id
         self.kind = kind
@@ -44,6 +46,7 @@ struct ConversationItem: Identifiable, Sendable {
         self.textParts = textParts
         self.segments = segments
         self.sourceEventId = sourceEventId
+        self.inheritedHistoryBoundary = inheritedHistoryBoundary
         self.date = date
     }
 

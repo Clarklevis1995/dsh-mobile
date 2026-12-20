@@ -676,6 +676,44 @@ class AndroidAppGraphFakeIntegrationDeviceTest {
     }
 
     @Test
+    fun delayedSpeechSubscriptionSurvivesComposerReentryWithoutReconnectAlert() = runBlocking<Unit> {
+        val transport = FakeTransport()
+        val graph = AndroidAppGraph(
+            application = ApplicationProvider.getApplicationContext<Application>(),
+            transportOverride = transport, preferencesOverride = FakePreferences(),
+            credentialStoreOverride = FakeCredentials, attachmentCacheOverride = FakeCache(),
+            networkMonitorOverride = FakeNetwork, clockOverride = FakeClock,
+            gatewayLocalId = "speech-${UUID.randomUUID()}"
+        )
+        val holder = graph.stateHolder
+        val voice = holder.voiceInput
+        try {
+            waitUntil { transport.specs.isNotEmpty() }
+            transport.open()
+            transport.receive("""{"kind":"hello","authenticated":true,"protocol":3,"capabilities":["speech-input-v1"]}""")
+            waitUntil { transport.sentTypes.containsAll(listOf("speech-catalog", "speech-subscribe")) }
+            val id = transport.payloadsOfType("speech-subscribe").single().getValue("requestId").jsonPrimitive.content
+            onMain {
+                repeat(8) {
+                    voice.leave()
+                    voice.open("conversation-$it", "")
+                }
+            }
+            // 模拟旧版调用方重复请求，拒绝事件也只能交给语音模块。
+            val duplicate = com.clarklevis.dsh.shared.facade.SharedVoiceInputStore()
+                .connectionChanged(true, true).requests.single { it.requestType == "speech-subscribe" }
+            assertTrue(!graph.gatewayRuntime.sendRequest(duplicate.copy(
+                lanePolicy = com.clarklevis.dsh.shared.gateway.GatewayRequestLanePolicy.REJECT_IF_BUSY)))
+            transport.receive("""{"kind":"speech-subscribed","requestId":"$id"}""")
+            transport.receive("""{"kind":"speech-state","requestId":"$id","available":true,"selection":{"providerId":"p"},"providers":[{"id":"p","preparation":{"phase":"ready"}}]}""")
+            waitUntil { voice.state.ready }
+            assertEquals(1, transport.payloadsOfType("speech-subscribe").size)
+            assertEquals(null, holder.platformError)
+            assertEquals("CONNECTED", holder.gatewayState.connection.name)
+        } finally { onMain { holder.close() } }
+    }
+
+    @Test
     fun voiceReleaseSendsOnceThroughComposer() = runBlocking<Unit> {
         withFilePreview(showConversation = true, systemCamera = true) { holder, transport ->
             compose.waitForIdle()
@@ -704,9 +742,70 @@ class AndroidAppGraphFakeIntegrationDeviceTest {
         }
     }
 
+    @Test
+    fun openDraftTracksAutomaticTitleWithoutRefreshingSessionList() = runBlocking<Unit> {
+        withFilePreview(showConversation = true, systemCamera = true, historyFormat = 4) { holder, transport ->
+            waitUntil { transport.payloadsOfType("history").isNotEmpty() }
+            transport.receive("""{"kind":"history","sessionId":"android-demo","historyFormatVersion":4,"events":[],"hasMore":false,"bytes":0}""")
+            fun assertTitle(text: String) {
+                compose.waitUntil(10_000) {
+                    compose.onAllNodes(hasTestTag("conversation-title-text") and hasText(text),
+                        useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+                }
+                assertEquals("android-demo", holder.snapshot.selectedSessionId)
+            }
+            transport.receive("""{"kind":"event","sessionId":"android-demo","seq":1,"time":1,"event":{"type":"user/message","text":"生成标题"}}""")
+            transport.receive("""{"kind":"event","sessionId":"android-demo","seq":2,"time":2,"event":{"type":"session/title","title":"自动标题","source":{"kind":"fallback"}}}""")
+            assertTitle("自动标题")
+            transport.receive("""{"kind":"session-title-changed","sessionId":"android-demo","title":"新标题","seq":5}""")
+            assertTitle("新标题")
+            transport.receive("""{"kind":"session-renamed","sessionId":"android-demo","title":"旧回执","seq":4}""")
+            transport.receive("""{"kind":"session-title-changed","sessionId":"other","title":"其他标题","seq":6}""")
+            waitUntil { holder.snapshot.sessions.any { it.title == "其他标题" } }
+            assertTitle("新标题")
+        }
+    }
+
+    @Test
+    fun forkFromReplyOpensOnlyReturnedSession() = runBlocking<Unit> {
+        withFilePreview(showConversation = true, systemCamera = true, historyFormat = 4) { holder, transport ->
+            waitUntil { transport.payloadsOfType("history").isNotEmpty() }
+            transport.receive("""{"kind":"history","sessionId":"android-demo","historyFormatVersion":4,"events":[
+                {"type":"user/message","seq":1,"time":1,"data":{"content":[{"type":"text","text":"测试分支"}],"source":{"kind":"user"}}},
+                {"type":"assistant/message","seq":3,"time":3,"data":{"turn":1,"step":1,"message":{"content":[{"type":"text","text":"这是一段用于检查大字号和横竖屏下操作栏位置的长回复。测试从该回复创建分支，保留原始会话并自动切换到新会话。"}]}}},
+                {"type":"session/end-seed","seq":4,"time":4,"data":{"inherited":true}}
+            ],"hasMore":false,"bytes":512}""")
+            val tag = "message-fork-android-demo-3"
+            compose.waitUntil(15_000) { compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
+            val button = compose.onNodeWithTag(tag)
+            compose.onNodeWithTag("inherited-history-boundary").assertIsDisplayed()
+            val instrumentation = InstrumentationRegistry.getInstrumentation()
+            instrumentation.targetContext.cacheDir.resolve("fork-ui.png").outputStream().use { stream ->
+                instrumentation.uiAutomation.takeScreenshot()?.compress(Bitmap.CompressFormat.PNG, 100, stream)
+            }
+            button.assertIsDisplayed().performClick()
+            button.performClick()
+            waitUntil { transport.payloadsOfType("fork").isNotEmpty() }
+            val payload = transport.payloadsOfType("fork").single()
+            assertEquals("3", payload.getValue("atSeq").jsonPrimitive.content)
+            assertEquals("4", payload.getValue("historyFormatVersion").jsonPrimitive.content)
+            transport.receive("""{"kind":"error","requestType":"fork","code":"session/fork-unavailable"}""")
+            waitUntil { holder.platformError != null }
+            assertEquals("android-demo", holder.snapshot.selectedSessionId)
+            onMain { holder.clearPlatformError() }
+            button.performClick()
+            waitUntil { transport.payloadsOfType("fork").size == 2 }
+            transport.receive("""{"kind":"fork","sessionId":"new-child"}""")
+            waitUntil { holder.snapshot.selectedSessionId == "new-child" }
+            waitUntil { transport.payloadsOfType("session-rename").isNotEmpty() }
+            assertEquals("new-child", transport.payloadsOfType("session-rename").single().getValue("sessionId").jsonPrimitive.content)
+        }
+    }
+
     private suspend fun withFilePreview(
         showConversation: Boolean = false,
         systemCamera: Boolean = false,
+        historyFormat: Int? = null,
         block: suspend (AndroidSharedStateHolder, FakeTransport) -> Unit
     ) {
         val originalLocale = Locale.getDefault()
@@ -724,7 +823,8 @@ class AndroidAppGraphFakeIntegrationDeviceTest {
             waitUntil("transport.specs.isNotEmpty()") { transport.specs.isNotEmpty() }
             transport.open()
             val imagesCapability = if (systemCamera) ",\"images\"" else ""
-            transport.receive("""{"kind":"hello","authenticated":true,"protocol":3,"capabilities":["file-downloads","file-references-v1"$imagesCapability]}""")
+            val format = historyFormat?.let { ",\"historyFormatVersion\":$it" }.orEmpty()
+            transport.receive("""{"kind":"hello","authenticated":true,"protocol":3$format,"capabilities":["file-downloads","file-references-v1"$imagesCapability]}""")
             waitUntil("holder.gatewayState.connection.name == \"CONNECTED\"") { holder.gatewayState.connection.name == "CONNECTED" }
             if (systemCamera) {
                 // 普通会话用于拍照，默认预览样例里的待回答问题会替换输入框。

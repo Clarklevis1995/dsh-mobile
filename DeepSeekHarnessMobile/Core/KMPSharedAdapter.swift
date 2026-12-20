@@ -20,6 +20,7 @@ private struct KMPConversationItemSnapshot: Decodable {
     let textParts: [GatewayTextPart]?
     let segments: [ConversationSegment]?
     let sourceEventId: String?
+    let inheritedHistoryBoundary: Bool?
 
     var item: ConversationItem? {
         guard !id.isEmpty,
@@ -52,7 +53,8 @@ private struct KMPConversationItemSnapshot: Decodable {
             knownFiles: knownFiles ?? [],
             textParts: textParts,
             segments: mappedSegments,
-            sourceEventId: sourceEventId
+            sourceEventId: sourceEventId,
+            inheritedHistoryBoundary: inheritedHistoryBoundary ?? false
         )
     }
 }
@@ -699,7 +701,8 @@ final class KMPConversationStoreAdapter {
                         knownFiles: old.knownFiles,
                         textParts: old.textParts,
                         segments: updatedSegments,
-                        sourceEventId: old.sourceEventId
+                        sourceEventId: old.sourceEventId,
+                        inheritedHistoryBoundary: old.inheritedHistoryBoundary
                     )
                 case "replace":
                     guard let item = operation.item?.item,

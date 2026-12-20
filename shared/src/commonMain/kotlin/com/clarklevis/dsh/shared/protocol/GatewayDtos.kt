@@ -651,7 +651,9 @@ data class GatewayEvent(
     val failure: JsonValue? = null,
     val files: List<PresentedFile>? = null,
     val textParts: List<GatewayTextPart>? = null,
-    val requestId: String? = null
+    val requestId: String? = null,
+    // 实时 session/title 使用 title，旧事件及本地规范化历史使用 text。
+    val title: String? = null
 ) {
     override fun toString(): String =
         "GatewayEvent(type=$type, turn=$turn, step=$step, text=<redacted>, tool=<redacted>, " +

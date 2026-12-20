@@ -250,10 +250,13 @@ internal fun DshMarkdownText(
 
 /** 气泡复用实际 Markdown 的文本度量，宽度由父容器约束。 */
 @Composable
-private fun Modifier.wrapMarkdownContent(rendered: Spanned, textSizeSp: Float): Modifier {
+private fun Modifier.wrapMarkdownContent(rendered: Spanned, textSizeSp: Float, expandTables: Boolean = false): Modifier {
     val density = LocalDensity.current
-    val naturalWidth = remember(rendered, textSizeSp, density) {
-        val hasBlock = rendered.getSpans(0, rendered.length, DshTableMarker::class.java).isNotEmpty() ||
+    val naturalWidth = remember(rendered, textSizeSp, density, expandTables) {
+        val hasTable = rendered.getSpans(0, rendered.length, DshTableMarker::class.java).isNotEmpty()
+        // 助手表格使用气泡可用宽度，平板上不再按普通富文本块的 360 dp 截断。
+        if (expandTables && hasTable) return@remember null
+        val hasBlock = hasTable ||
             rendered.getSpans(0, rendered.length, DshCodeBlockMarker::class.java).isNotEmpty() ||
             rendered.getSpans(0, rendered.length, DshMarkdownImageMarker::class.java).isNotEmpty() ||
             rendered.getSpans(0, rendered.length, DshMathFormula::class.java).isNotEmpty() ||
@@ -263,7 +266,7 @@ private fun Modifier.wrapMarkdownContent(rendered: Spanned, textSizeSp: Float): 
             (kotlin.math.ceil(Layout.getDesiredWidth(rendered, paint)) + 1f).toDp().coerceAtLeast(1.dp)
         }
     }
-    return width(naturalWidth)
+    return if (naturalWidth == null) fillMaxWidth() else width(naturalWidth)
 }
 
 private data class PresentedMarkdown(
@@ -321,7 +324,7 @@ internal fun DshLazyMarkdownText(
         palette = palette,
         textSizeSp = textSizeSp,
         lineSpacingExtra = with(density) { 4.dp.toPx() },
-        modifier = if (wrapContent) modifier.wrapMarkdownContent(presented.rendered, textSizeSp) else modifier
+        modifier = if (wrapContent) modifier.wrapMarkdownContent(presented.rendered, textSizeSp, expandTables = true) else modifier
     )
 }
 

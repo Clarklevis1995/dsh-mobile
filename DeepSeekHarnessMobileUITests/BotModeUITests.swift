@@ -523,6 +523,70 @@ final class BotDesignUITests: XCTestCase {
     }
 
     @MainActor
+    func testRoomProfile() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let live = ProcessInfo.processInfo.environment["DSH_ROOM_PROBE_URL"] == "http://127.0.0.1:3098"
+        if live {
+            app.launchEnvironment["DSH_BOT_UI_TEST"] = "1"
+            app.launchEnvironment["DSH_BOT_UI_TEST_URL"] = "http://127.0.0.1:3098"
+        } else {
+            app.launchEnvironment["DSH_BOT_DESIGN_UI_TEST"] = "1"
+            app.launchEnvironment["DSH_BOT_DESIGN_STATE"] = "conversation-room"
+        }
+        let landscape = ProcessInfo.processInfo.environment["DSH_ROOM_LANDSCAPE"] == "1"
+        if landscape { XCUIDevice.shared.orientation = .landscapeLeft }
+        defer { if landscape { XCUIDevice.shared.orientation = .portrait } }
+        app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN", "-appearance.fontScale", "1.5"]
+        app.launch()
+        if app.alerts.firstMatch.waitForExistence(timeout: 1) { app.alerts.firstMatch.buttons.firstMatch.tap() }
+        func rename(_ suffix: String) {
+            let alert = app.alerts["修改群名称"]
+            XCTAssertTrue(alert.waitForExistence(timeout: 5))
+            let field = alert.textFields.firstMatch
+            XCTAssertFalse(alert.buttons["保存"].isEnabled)
+            field.tap()
+            field.typeText(suffix)
+            let save = alert.buttons["保存"]
+            XCTAssertTrue(save.wait(for: \.isEnabled, toEqual: true, timeout: 3))
+            capture(app, "群名称 " + suffix)
+            save.tap()
+            XCTAssertTrue(alert.waitForNonExistence(timeout: 5))
+        }
+        let room = live ? app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label BEGINSWITH %@", "bot.chat.", "QA-")).firstMatch : app.buttons["bot.chat.room"]
+        XCTAssertTrue(room.waitForExistence(timeout: 15))
+        let identifier = room.identifier
+        if !room.isHittable { app.swipeUp() }
+        room.press(forDuration: 1)
+        XCTAssertTrue(app.buttons["重命名"].waitForExistence(timeout: 4))
+        capture(app, "群聊长按")
+        app.buttons["重命名"].tap()
+        rename("123")
+        let renamed = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label CONTAINS %@", identifier, "123")).firstMatch
+        XCTAssertTrue(renamed.waitForExistence(timeout: 5))
+        renamed.tap()
+        let identity = app.buttons["bot.chat-identity"]
+        XCTAssertTrue(identity.waitForExistence(timeout: 5))
+        identity.tap()
+        let name = app.buttons["bot.room.name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.tap()
+        rename("456")
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier == %@ AND label CONTAINS %@", "bot.room.name", "456")).firstMatch.waitForExistence(timeout: 5))
+        capture(app, "群聊设置")
+        app.buttons["bot.room.avatar"].tap()
+        XCTAssertTrue(app.buttons["从相册选择"].waitForExistence(timeout: 5))
+        capture(app, "群头像菜单")
+        if live {
+            app.buttons["恢复默认头像"].tap()
+            XCTAssertTrue(app.buttons["bot.room.avatar"].wait(for: \.isEnabled, toEqual: true, timeout: 5))
+            app.buttons["bot.room.avatar"].tap()
+            XCTAssertTrue(app.buttons["从相册选择"].waitForExistence(timeout: 4))
+            XCTAssertFalse(app.buttons["恢复默认头像"].exists)
+        }
+    }
+
+    @MainActor
     func testHiddenBotRemainsInGroupMembers() {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -654,7 +718,7 @@ final class BotDesignUITests: XCTestCase {
         XCTAssertTrue(app.buttons["角色设置"].waitForExistence(timeout: 5))
         app.buttons.matching(identifier: "关闭").allElementsBoundByIndex.last?.tap()
         XCTAssertTrue(member.isHittable)
-        app.navigationBars["群成员"].buttons["关闭"].tap()
+        app.navigationBars["群聊设置"].buttons["关闭"].tap()
         let more = app.buttons["bot.chat-more"]
         more.tap()
         XCTAssertTrue(app.buttons["重新同步"].waitForExistence(timeout: 5))
@@ -1529,6 +1593,57 @@ final class BotDesignUITests: XCTestCase {
         room.tap()
         XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Bot 接入讨论")).firstMatch.waitForExistence(timeout: 3))
         capture(app, "07-Bot-群聊")
+    }
+
+    @MainActor
+    func testLastTableInLongReply() {
+        verifyLongReplyTable(large: false)
+    }
+
+    @MainActor
+    func testLongReplyTableWithLargeTypeAfterRotation() {
+        verifyLongReplyTable(large: true)
+    }
+
+    @MainActor
+    private func verifyLongReplyTable(large: Bool) {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["DSH_BOT_DESIGN_UI_TEST"] = "1"
+        app.launchEnvironment["DSH_BOT_DESIGN_STATE"] = "tables"
+        app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launchArguments += ["-appearance.fontScale", large ? "1.5" : "1.0", "-appearance.fontFollowsSystem", "NO"]
+        XCUIDevice.shared.orientation = .portrait
+        defer { XCUIDevice.shared.orientation = .portrait }
+        app.launch()
+        XCTAssertTrue(app.buttons["bot.start-chat"].waitForExistence(timeout: 10))
+        app.buttons["bot.start-chat"].tap()
+        let header = app.staticTexts["第6表第1列"].firstMatch
+        XCTAssertTrue(header.waitForExistence(timeout: 10))
+        if large {
+            XCUIDevice.shared.orientation = .landscapeLeft
+            XCTAssertTrue(waitForWindow(app, landscape: true))
+        }
+        let origin = app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
+        let expand = app.buttons.matching(NSPredicate(format: "label == %@", "全屏浏览表格"))
+        let lastExpand = expand.element(boundBy: 5)
+        XCTAssertTrue(lastExpand.isHittable)
+        capture(app, "末表")
+        let y = header.frame.midY
+        let left = header.frame.minX
+        origin.withOffset(CGVector(dx: lastExpand.frame.midX, dy: y))
+            .press(forDuration: 0.1, thenDragTo: origin.withOffset(CGVector(dx: left + 10, dy: y)))
+        capture(app, "横滑")
+        XCTAssertTrue(!header.exists || header.frame.minX < left - 30)
+        let copies = app.buttons.matching(NSPredicate(format: "label == %@", "复制表格"))
+        copies.element(boundBy: 5).tap()
+        XCTAssertTrue(app.staticTexts["已复制"].firstMatch.waitForExistence(timeout: 2))
+        lastExpand.tap()
+        let close = app.buttons["关闭"].firstMatch
+        XCTAssertTrue(close.waitForExistence(timeout: 4))
+        capture(app, "全屏")
+        close.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 4))
     }
 
     @MainActor

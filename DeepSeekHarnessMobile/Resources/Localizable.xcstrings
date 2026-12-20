@@ -18,6 +18,46 @@
         }
       }
     },
+    "以上为继承的历史消息" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Messages above were inherited from the original chat"
+          }
+        }
+      }
+    },
+    "在新对话中分支" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Branch in new chat"
+          }
+        }
+      }
+    },
+    "无法创建分支，请检查会话列表后重试" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Could not create a branch. Check the conversation list before trying again."
+          }
+        }
+      }
+    },
+    "请刷新会话后再创建分支" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Refresh the conversation before branching."
+          }
+        }
+      }
+    },
     "，" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -393,7 +433,14 @@
       }
     },
     "%@ 项" : {
-
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ items"
+          }
+        }
+      }
     },
     "%@，%@" : {
       "localizations" : {
@@ -31819,6 +31866,118 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "ピン留め"
+          }
+        }
+      }
+    },
+    "群名称" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Group name"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "群名称"
+          }
+        }
+      }
+    },
+    "修改群名称" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rename group"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "修改群名称"
+          }
+        }
+      }
+    },
+    "群名称最多 60 个字符" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use up to 60 characters for the group name."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "群名称最多 60 个字符"
+          }
+        }
+      }
+    },
+    "群头像" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Group photo"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "群头像"
+          }
+        }
+      }
+    },
+    "从相册选择" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose from photos"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "从相册选择"
+          }
+        }
+      }
+    },
+    "恢复默认头像" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Restore default photo"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "恢复默认头像"
+          }
+        }
+      }
+    },
+    "群聊设置" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Group settings"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "群聊设置"
           }
         }
       }

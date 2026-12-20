@@ -13,6 +13,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
+import androidx.core.view.descendants
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -35,6 +36,10 @@ class BotDesignDeviceTest {
         verifyDesignScenario(InstrumentationRegistry.getArguments().getString("botDesignState") ?: "normal")
 
     @Test fun sentPhotoBubbleFitsDecodedImage() = verifyDesignScenario("sent-photo")
+
+    @Test fun lastTableInLongReply() = verifyDesignScenario("tables")
+
+    @Test fun groupProfile() = verifyDesignScenario("conversation-room")
 
     private fun verifyDesignScenario(scenario: String) {
         val args = InstrumentationRegistry.getArguments()
@@ -110,6 +115,18 @@ class BotDesignDeviceTest {
                     .put("text", body))
             }
             org.json.JSONObject(baseFixture).put("histories", org.json.JSONObject().put("chief", messages)).toString()
+        } else if (scenario == "tables") {
+            val source = (1..6).joinToString("\n\n") { index ->
+                val columns = (1..8).joinToString("|") { "第${index}表第${it}列" }
+                val rows = (1..(if (index == 6) 2 else 18)).joinToString("\n") { row ->
+                    "|任务$row|长文本检查与验证，确认不同字号和宽度下都可横向浏览|进行中|待确认|准备中|已完成|等待|备注|"
+                }
+                "## 第${index}项\n\n|$columns|\n|---|---|---|---|---|---|---|---|\n$rows"
+            }
+            fun reply(id: String, text: String) = org.json.JSONObject().put("id", id).put("kind", "bot")
+                .put("botId", "chief").put("sessionId", "chief").put("turn", 1).put("text", text)
+            val messages = org.json.JSONArray().put(reply("intro", "以下是各项进展")).put(reply("tables", source))
+            org.json.JSONObject(baseFixture).put("histories", org.json.JSONObject().put("chief", messages)).toString()
         } else if (scenario == "sent-photo") {
             org.json.JSONObject(baseFixture).apply {
                 val encoded = android.util.Base64.decode(getString("previewImageBase64"), android.util.Base64.DEFAULT)
@@ -137,6 +154,9 @@ class BotDesignDeviceTest {
                 put("conversationTest", scenario)
                 val chats = getJSONObject("snapshot").getJSONArray("chats")
                 for (index in 0 until chats.length()) {
+                    if (chats.getJSONObject(index).optString("id") == "room") {
+                        chats.getJSONObject(index).put("memberIds", org.json.JSONArray(listOf("chief", "researcher")))
+                    }
                     if (chats.getJSONObject(index).optString("id") == "researcher") chats.getJSONObject(index).put("hidden", true)
                 }
                 repeat(24) { index -> chats.put(org.json.JSONObject().put("id", "extra-${index + 1}")
@@ -185,6 +205,19 @@ class BotDesignDeviceTest {
                     holder.submitWirePayload()
                 }
             }
+            // 群头像测试使用应用自带图片代替相册选择结果，仍走真实解码、缩放和编码。
+            val pickerOwner = if (scenario != "conversation-room") compose.activity else
+                object : androidx.activity.result.ActivityResultRegistryOwner {
+                    override val activityResultRegistry = object : androidx.activity.result.ActivityResultRegistry() {
+                        override fun <I, O> onLaunch(requestCode: Int,
+                            contract: androidx.activity.result.contract.ActivityResultContract<I, O>,
+                            input: I, options: androidx.core.app.ActivityOptionsCompat?) {
+                            check(contract is androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia)
+                            val uri = android.net.Uri.parse("android.resource://${application.packageName}/${R.drawable.launcher_icon_artwork_image}")
+                            dispatchResult(requestCode, Activity.RESULT_OK, android.content.Intent().setData(uri))
+                        }
+                    }
+                }
             compose.setContent {
                 val view = LocalView.current
                 val configuration = android.content.res.Configuration(LocalConfiguration.current).apply { setLocale(java.util.Locale.SIMPLIFIED_CHINESE) }
@@ -201,7 +234,7 @@ class BotDesignDeviceTest {
                 var showAlert by remember { mutableStateOf(scenario == "alert") }
                 CompositionLocalProvider(LocalContext provides context, LocalConfiguration provides configuration,
                     LocalDshCardGlassApi provides glassApi,
-                    androidx.activity.compose.LocalActivityResultRegistryOwner provides compose.activity) {
+                    androidx.activity.compose.LocalActivityResultRegistryOwner provides pickerOwner) {
                     DshTheme(appearance = appearance) {
                         WorkspaceScreen(holder, {}, {}, {}, {}, {}, {}, { bot = true }, bot, { bot = false })
                         if (showAlert) BotModeTheme {
@@ -251,6 +284,47 @@ class BotDesignDeviceTest {
                     }
                     capture("scrolled-under-status")
                 }
+                return
+            }
+            if (scenario == "tables") {
+                val landscape = largeDevice && args.getString("botTabletPortrait") != "1"
+                device.setRotation(if (landscape) landscapeRotation else portraitRotation)
+                compose.waitUntil(5_000) {
+                    val config = compose.activity.resources.configuration
+                    (config.screenWidthDp > config.screenHeightDp) == landscape
+                }
+                compose.onNodeWithTag("bot.start-chat").performScrollTo().performClick()
+                val grids = compose.onAllNodesWithTag("markdown-table-grid")
+                compose.waitUntil(10_000) { grids.fetchSemanticsNodes().size == 6 }
+                check(holder.botSnapshot.replyDecorations["tables"]?.joinsPrevious == true)
+                capture("last-table")
+                fun horizontalOffset(number: Int): Int = compose.runOnIdle {
+                    val cell = (compose.activity.window.decorView as android.view.ViewGroup).descendants
+                        .filterIsInstance<android.widget.TextView>().single { it.text.toString() == "第${number}表第1列" }
+                    generateSequence(cell.parent) { it.parent }.filterIsInstance<android.widget.HorizontalScrollView>().first().scrollX
+                }
+                // 必须走实际坐标命中；语义 performClick 会绕过整条气泡的圆角裁剪。
+                val initial = horizontalOffset(6)
+                grids[5].assertIsDisplayed().performTouchInput { swipeLeft() }
+                capture("after-swipe")
+                check(horizontalOffset(6) > initial + 30) { "第六张表未响应横滑" }
+                val copies = compose.onAllNodesWithContentDescription("复制表格")
+                fun verifyCopy(number: Int) {
+                    copies[number - 1].performTouchInput { click() }
+                    val clipboard = application.getSystemService(android.content.ClipboardManager::class.java)
+                    check(clipboard.primaryClip?.getItemAt(0)?.text?.startsWith("第${number}表第1列") == true) {
+                        "点击后未复制第${number}张表"
+                    }
+                }
+                verifyCopy(6)
+                compose.onAllNodesWithContentDescription("全屏浏览表格")[5].performTouchInput { click() }
+                compose.waitUntil(10_000) { compose.onAllNodesWithTag("markdown-table-fullscreen").fetchSemanticsNodes().isNotEmpty() }
+                capture("fullscreen")
+                androidx.test.espresso.Espresso.pressBack()
+                compose.onNodeWithTag("markdown-table-fullscreen").assertDoesNotExist()
+                copies[4].performScrollTo()
+                capture("previous-table")
+                verifyCopy(5)
                 return
             }
             if (scenario == "navigation") {
@@ -376,6 +450,40 @@ class BotDesignDeviceTest {
                     }
                     capture("group-outside-clears-focus")
                 }
+                return
+            }
+            if (scenario == "conversation-room") {
+                val room = compose.onNodeWithTag("bot.chat.room").performScrollTo()
+                room.performTouchInput { longClick() }
+                capture("room-menu")
+                compose.onNodeWithTag("bot.room.rename").performClick()
+                fun rename(name: String) {
+                    compose.onNodeWithText("保存").assertIsNotEnabled()
+                    compose.onNodeWithTag("rename-session-title").performTextReplacement(name)
+                    capture("room-edit")
+                    compose.onNodeWithText("保存").performClick()
+                    compose.waitUntil(5_000) { holder.botSnapshot.chats.any { it.id == "room" && it.name == name } }
+                }
+                rename("项目讨论")
+                room.assertTextContains("项目讨论").performClick()
+                val identity = compose.onNodeWithTag("bot.chat-identity")
+                identity.performClick()
+                compose.onNodeWithTag("bot.room.name").performClick()
+                val longName = "移动端项目讨论与发布安排".repeat(4)
+                rename(longName)
+                compose.onNodeWithTag("bot.room.name").assertTextContains(longName)
+                capture("room-panel")
+                compose.onNodeWithTag("bot.room.avatar").performClick()
+                compose.onNodeWithTag("bot.room.pick").assertIsDisplayed()
+                capture("room-avatar")
+                compose.onNodeWithTag("bot.room.pick").performClick()
+                compose.waitUntil(10_000) { holder.botSnapshot.chats.any { it.id == "room" && it.image != null } }
+                capture("room-custom")
+                compose.onNodeWithTag("bot.room.avatar").performClick()
+                compose.onNodeWithTag("bot.room.reset").performClick()
+                compose.waitUntil(5_000) { holder.botSnapshot.chats.any { it.id == "room" && it.image == null } }
+                compose.onNodeWithTag("bot.members-close").performClick()
+                identity.assertTextContains(longName)
                 return
             }
             if (scenario.startsWith("conversation")) {

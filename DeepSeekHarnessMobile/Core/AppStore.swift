@@ -1814,6 +1814,40 @@ final class AppStore: ObservableObject {
         return selectedSessionId == sessionID
     }
 
+    private var creatingFork = false
+
+    func forkConversation(sessionID: String, sequence: Int32, open: (SessionSummary) -> Void) async {
+        guard !creatingFork, selectedSessionId == sessionID, !isViewingTeamMember,
+              let source = selectedSession else { return }
+        guard gateway.state.isConnected else {
+            lastError = String(localized: "请先在设置中连接 DeepSeek Harness")
+            return
+        }
+        guard let format = assistantStreamState.formatVersion(sessionId: sessionID)?.intValue,
+              format > 0, format == chatCacheHelloFormat else {
+            lastError = String(localized: "请刷新会话后再创建分支")
+            return
+        }
+        creatingFork = true
+        defer { creatingFork = false }
+        let request = GatewayRequests.shared.forkSession(sessionId: sessionID, atSeq: sequence, historyFormatVersion: Int32(format))
+        do {
+            let returned = try await gateway.forkSession(request.payload)
+            guard let child = SessionFork.shared.childId(sourceId: sessionID, returnedId: returned) else {
+                throw URLError(.badServerResponse)
+            }
+            let title = SessionFork.shared.nextTitle(source: source.title, existing: sessions.map(\.title))
+            addKnownSession(child)
+            gateway.renameSession(sessionId: child, title: title)
+            gateway.requestSessions()
+            guard !Task.isCancelled, selectedSessionId == sessionID, preparedConversationActivationKey == sessionID else { return }
+            open(SessionSummary(id: child, title: title, lastActivity: Date(), isRunning: false, hasUnread: false,
+                                agentPreset: source.agentPreset, hasConversation: true, parentSessionId: sessionID, cwd: source.cwd))
+        } catch {
+            if selectedSessionId == sessionID { lastError = String(localized: "无法创建分支，请检查会话列表后重试") }
+        }
+    }
+
     func prepareConversation(for session: SessionSummary, teamLeadID: String? = nil) async -> Bool {
         newConversationWorkspaceStore.clear()
         newConversationWorkspace = newConversationWorkspaceStore.snapshot()
@@ -3781,6 +3815,9 @@ final class AppStore: ObservableObject {
                     let records = (frame.events ?? []).map { $0.normalized(sessionId: id) }
                     if assistantStreamState.activeAttemptId() == nil {
                         dispatchSessionListIntent(.historyReceived(sessionID: id, events: records))
+                    } else if let title = records.last(where: { $0.event.type == "session/title" }) {
+                        // 活跃生成期间只恢复标题，不能让上一轮的 turn/end 停止当前生成。
+                        dispatchSessionListIntent(.eventReceived(title))
                     }
                     let replaced = try kmpHistoryStore.installSnapshot(sessionID: id,
                         events: records,
@@ -4917,6 +4954,13 @@ final class AppStore: ObservableObject {
     }
     private func applyHistoryProjections(_ projections: JSONValue?, sessionId: String) {
         guard let values = projections?["values"] else { return }
+        if let title = values["title"]?.stringValue,
+           let version = projections?["asOfSeq"]?.doubleValue, let seq = Int32(exactly: version), seq >= 0 {
+            dispatchSessionListIntent(.eventReceived(SessionEvent(
+                sessionId: sessionId, seq: Int(seq), time: 0,
+                event: GatewayEvent(type: "session/title", text: title)
+            )))
+        }
         dispatchSessionControlProjection(.contextReceived(
             sessionID: sessionId,
             asOfSequence: projections?["asOfSeq"]?.doubleValue.map(Int.init),

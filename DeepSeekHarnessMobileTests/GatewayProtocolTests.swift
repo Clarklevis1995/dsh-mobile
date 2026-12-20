@@ -38,6 +38,36 @@ import class DeepSeekHarnessShared.WorkspaceCodePreviewSupport
 @testable import DeepSeekHarnessMobile
 
 @MainActor
+final class SessionForkTests: XCTestCase {
+    func testOnlyOnePendingForkAndNoReuseAfterFailure() async throws {
+        let client = GatewayClient()
+        defer { client.disconnect() }
+        var sends = 0
+        client.installConnectedTransportForTesting { _ in sends += 1 }
+        let payload = #"{"type":"fork","sessionId":"parent","atSeq":3,"historyFormatVersion":4}"#
+        let first = Task { try await client.forkSession(payload) }
+        for _ in 0..<100 where sends == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(sends, 1)
+        do {
+            _ = try await client.forkSession(payload)
+            XCTFail("并发请求不应通过")
+        } catch { XCTAssertEqual((error as? URLError)?.code, .resourceUnavailable) }
+        XCTAssertTrue(client.acceptSessionCreationFrame(GatewayFrame(kind: "error", requestType: "fork")))
+        do {
+            _ = try await first.value
+            XCTFail("网关已拒绝分支")
+        } catch { XCTAssertEqual((error as? URLError)?.code, .badServerResponse) }
+        XCTAssertTrue(client.acceptSessionCreationFrame(GatewayFrame(kind: "fork", sessionId: "late")))
+        let next = Task { try await client.forkSession(payload) }
+        for _ in 0..<100 where sends < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(sends, 2)
+        XCTAssertTrue(client.acceptSessionCreationFrame(GatewayFrame(kind: "fork", sessionId: "child")))
+        let child = try await next.value
+        XCTAssertEqual(child, "child")
+    }
+}
+
+@MainActor
 final class ImagePreprocessorTests: XCTestCase {
     // 系统编码器生成的 32 × 16 纯红 HEIC，无用户照片或隐私元数据。
     private let heic = Data(base64Encoded: """

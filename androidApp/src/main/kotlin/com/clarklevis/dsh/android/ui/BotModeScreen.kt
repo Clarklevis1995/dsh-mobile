@@ -21,6 +21,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -241,6 +242,14 @@ internal fun BotModeScreen(holder: AndroidSharedStateHolder, onStandardMode: () 
     var chatSearch by rememberSaveable { mutableStateOf("") }
     var schedules by rememberSaveable { mutableStateOf(false) }
     var roleId by rememberSaveable { mutableStateOf<String?>(null) }
+    var renameRoomId by rememberSaveable { mutableStateOf<String?>(null) }
+    val roomContext = LocalContext.current
+    LaunchedEffect(state.roomErrorId) {
+        if (state.roomErrorId != null) {
+            android.widget.Toast.makeText(roomContext, appText("保存失败，请重试"), android.widget.Toast.LENGTH_SHORT).show()
+            holder.clearBotRoomError()
+        }
+    }
     var memberRoomId by rememberSaveable { mutableStateOf<String?>(null) }
     val role = state.chats.firstOrNull { it.id == roleId && !it.room }
     LaunchedEffect(state.conversation.openedId) {
@@ -371,7 +380,7 @@ internal fun BotModeScreen(holder: AndroidSharedStateHolder, onStandardMode: () 
                                             contentPadding = PaddingValues(bottom = 24.dp),
                                         ) {
                                             item(key = "bot-chat-heading", contentType = "heading") { chatHeader() }
-                                            botChatItems(chats, state, searching, select)
+                                            botChatItems(chats, state, searching, select) { renameRoomId = it }
                                         }
                                     }
                                 }
@@ -397,7 +406,7 @@ internal fun BotModeScreen(holder: AndroidSharedStateHolder, onStandardMode: () 
                                         assistant(Modifier.fillMaxWidth().padding(bottom = 16.dp))
                                     }
                                     item(key = "bot-chat-heading", contentType = "heading") { chatHeader() }
-                                    botChatItems(chats, state, searching, select)
+                                    botChatItems(chats, state, searching, select) { renameRoomId = it }
                                 }
                             }
                         }
@@ -408,10 +417,18 @@ internal fun BotModeScreen(holder: AndroidSharedStateHolder, onStandardMode: () 
                     ConversationImagePreviewDialog(ConversationImagePreviewRequest(listOf(attachment), 0),
                         mapOf(attachment.attachmentId to image.image), { imagePreview = null }, { image.bytes }, markdownStyle = true)
                 }
-                memberRoomId?.let { roomId ->
-                    val members = state.chats.firstOrNull { it.id == roomId }?.memberIds.orEmpty()
-                        .mapNotNull { memberId -> state.chats.firstOrNull { it.id == memberId } }
-                    BotGroupMembersPanel(members, showProfile) { memberRoomId = null }
+                state.chats.firstOrNull { it.room && it.id == memberRoomId }?.let { room ->
+                    BotGroupMembersPanel(holder, room, showProfile, { renameRoomId = room.id }) { memberRoomId = null }
+                }
+                state.chats.firstOrNull { it.room && it.id == renameRoomId }?.let { room ->
+                    var name by rememberSaveable(room.id) { mutableStateOf(room.name) }
+                    RenameSessionDialog(name, { name = it }, { renameRoomId = null }, onSave = {
+                        holder.renameBotRoom(room.id, name)
+                        renameRoomId = null
+                    }, heading = appText("修改群名称"), fieldLabel = appText("群名称"),
+                        hint = appText("群名称最多 60 个字符"),
+                        canSave = state.canRenameRoom && state.roomSavingId == null &&
+                            state.validRoomName(name) && name.trim() != room.name)
                 }
                 role?.let { BotRolePanel(holder, it, colors) { roleId = null } }
                 if (schedules) BotSchedulesPanel(state, holder::refreshBotMode) { schedules = false }
@@ -542,7 +559,7 @@ private fun BotNewConversationMenu(holder: AndroidSharedStateHolder, colors: Bot
 }
 
 private fun LazyListScope.botChatItems(
-    chats: List<BotChat>, state: SharedBotSnapshot, searching: Boolean, select: (String) -> Unit,
+    chats: List<BotChat>, state: SharedBotSnapshot, searching: Boolean, select: (String) -> Unit, rename: (String) -> Unit,
 ) {
     if (chats.isEmpty()) {
         item(key = "bot-chat-empty", contentType = "empty") {
@@ -583,7 +600,19 @@ private fun LazyListScope.botChatItems(
         Column(Modifier.fillMaxWidth().then(segmentBounds).dshWorkspaceGlass(shape, DshGlassStyle.SUBTLE)
             .padding(top = extraTop, bottom = extraBottom)) {
             section.forEachIndexed { row, chat ->
-                key(chat.id) { BotChatRow(chat, state, colors, select) }
+                key(chat.id) {
+                    var menu by remember { mutableStateOf(false) }
+                    val canRename = chat.room && state.canRenameRoom
+                    Box {
+                        BotChatRow(chat, state, colors, select, if (canRename) ({ menu = true }) else null)
+                        if (canRename) BotRoomMenu(menu, { menu = false }) {
+                            DshMenuItem({ Text(appText("重命名"), fontSize = 17.sp) },
+                                { menu = false; rename(chat.id) }, enabled = state.roomSavingId == null,
+                                leadingIcon = { Icon(painterResource(R.drawable.ic_session_rename), null, Modifier.size(20.dp)) },
+                                modifier = Modifier.testTag("bot.room.rename"), minHeight = 44.dp)
+                        }
+                    }
+                }
                 if (index < sections.lastIndex || row < section.lastIndex) {
                     HorizontalDivider(Modifier.padding(start = 76.dp), thickness = .5.dp,
                         color = if (isSystemInDarkTheme()) colors.line else colors.text.copy(alpha = 0.13f))
@@ -594,8 +623,24 @@ private fun LazyListScope.botChatItems(
 }
 
 @Composable
-private fun BotChatRow(chat: BotChat, state: SharedBotSnapshot, colors: BotColors, select: (String) -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable(role = Role.Button) { select(chat.id) }.testTag("bot.chat.${chat.id}")
+private fun BoxScope.BotRoomMenu(
+    expanded: Boolean, dismiss: () -> Unit, overlayItems: Int = 0, content: @Composable ColumnScope.() -> Unit,
+) {
+    // 长按菜单紧邻群聊行，头像菜单覆盖在行中心。每项最小高度 44dp，上下各留 8dp。
+    val anchorHeight = if (overlayItems == 0) Modifier.fillMaxHeight() else Modifier
+    val offsetY = if (overlayItems == 0) 8.dp else -(22.dp * overlayItems + 8.dp)
+    Box(Modifier.matchParentSize(), contentAlignment = Alignment.Center) {
+        Box(Modifier.width(248.dp).then(anchorHeight)) {
+            DshMenu(expanded, dismiss, Modifier.width(248.dp), offset = DpOffset(0.dp, offsetY), content = content)
+        }
+    }
+}
+
+@Composable
+private fun BotChatRow(chat: BotChat, state: SharedBotSnapshot, colors: BotColors, select: (String) -> Unit,
+    onRename: (() -> Unit)?) {
+    Row(Modifier.fillMaxWidth().combinedClickable(role = Role.Button, onLongClick = onRename,
+        onLongClickLabel = if (onRename != null) appText("重命名") else null, onClick = { select(chat.id) }).testTag("bot.chat.${chat.id}")
         .padding(horizontal = 14.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         BotAvatar(chat, 48.dp, main = chat.id == state.mainBotId, roster = state.chats)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -673,7 +718,7 @@ internal fun BotAvatar(
     roster: List<BotChat> = emptyList(),
 ) {
     val colors = botColors()
-    val members = if (chat?.room == true) chat.memberIds.mapNotNull { id -> roster.firstOrNull { it.id == id } } else emptyList()
+    val members = if (chat?.room == true && chat.image == null) chat.memberIds.mapNotNull { id -> roster.firstOrNull { it.id == id } } else emptyList()
     val seats = BotAvatarLayout.seats(members.size)
     if (seats.isNotEmpty()) {
         val outline = if (isSystemInDarkTheme()) colors.line else Color.White
@@ -699,12 +744,12 @@ private fun BotFace(chat: BotChat?, size: Dp, main: Boolean) {
     val colors = botColors()
     val cache = PluginIconImageCache.shared(LocalContext.current)
     val data = chat?.image
-    val bitmap by key(chat?.id) {
+    val bitmap by key(chat?.id, data) {
         produceState(cache.peekDataUrl(data), data) { value = cache.loadDataUrl(data) }
     }
     Box(Modifier.size(size).clip(RoundedCornerShape(size / 3)), contentAlignment = Alignment.Center) {
         when {
-            bitmap != null -> Image(requireNotNull(bitmap).asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+            bitmap != null -> Image(requireNotNull(bitmap).asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = if (chat?.room == true) ContentScale.Crop else ContentScale.Fit)
             main || chat?.id == "chief" -> WhalenessOrcaIcon(Modifier.size(size * .58f), tint = colors.text)
             chat?.room == true -> Image(painterResource(R.drawable.bot_group_avatar), null, Modifier.size(size))
             else -> {
@@ -1200,7 +1245,10 @@ private fun BotBubbleSurface(
         night -> Modifier.background(botNightUserBubble, shape)
         else -> Modifier.userMessageBubbleBackground(shape, isDark = false)
     }
-    Column(modifier.clip(shape).then(surface).padding(horizontal = botBubbleHorizontalPadding, vertical = 12.dp),
+    // 连续回复的非对称圆角会让 Compose 用路径求交判断触摸，长气泡尾部可能误判为区域外。
+    // 助手气泡的圆角由背景绘制，正文已有内边距，避免再用整条消息的圆角路径裁剪交互区域。
+    val bounds = if (user) modifier.clip(shape) else modifier.clipToBounds()
+    Column(bounds.then(surface).padding(horizontal = botBubbleHorizontalPadding, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
 }
 
@@ -1615,17 +1663,67 @@ private fun BotPanelTextButton(
 }
 
 @Composable
-private fun BotGroupMembersPanel(members: List<BotChat>, showProfile: (String) -> Unit, dismiss: () -> Unit) {
+private fun BotGroupMembersPanel(holder: AndroidSharedStateHolder, room: BotChat, showProfile: (String) -> Unit,
+    rename: () -> Unit, dismiss: () -> Unit) {
+    val state = holder.botSnapshot
+    val members = room.memberIds.mapNotNull { id -> state.chats.firstOrNull { it.id == id } }
+    val context = LocalContext.current
+    var processing by remember { mutableStateOf(false) }
+    val pick = rememberManagementPhotoPicker({ processing = it }, {
+        android.widget.Toast.makeText(context, appText("无法处理图片"), android.widget.Toast.LENGTH_SHORT).show()
+    }) { image, _ -> holder.setBotRoomAvatar(room.id, image) }
+    val enabled = state.roomSavingId == null && !processing
     val night = isSystemInDarkTheme()
     val link = if (night) Color(0xFF0A84FF) else Color(0xFF007AFF)
     BotPanel(
-        appText("群成员"), dismiss, roleStyle = true, centerTitle = true, systemGroupedColors = true,
+        appText("群聊设置"), dismiss, roleStyle = true, centerTitle = true, systemGroupedColors = true,
         navigation = { BotPanelTextButton(appText("关闭"), dismiss, Modifier.testTag("bot.members-close")) },
         action = {},
     ) {
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(top = 28.dp, bottom = 12.dp)) {
-            if (members.isNotEmpty()) item {
+            item {
+                val secondary = MaterialTheme.colorScheme.onSurface.copy(alpha = .52f)
                 BotRoleSettingsSection {
+                    if (state.canChangeRoomAvatar) {
+                        var menu by remember { mutableStateOf(false) }
+                        Box {
+                            Row(Modifier.fillMaxWidth().heightIn(min = 68.dp).testTag("bot.room.avatar")
+                                .clickable(enabled, role = Role.Button) { menu = true }.padding(vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(appText("群头像"), Modifier.weight(1f), style = SettingsTypography.item)
+                                if (processing) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                                BotAvatar(room, 44.dp, roster = state.chats)
+                                Icon(painterResource(R.drawable.ic_chevron_right), null, Modifier.size(15.dp), tint = secondary)
+                            }
+                            val customPhoto = room.image != null || room.imageRef != null
+                            BotRoomMenu(menu, { menu = false }, overlayItems = if (customPhoto) 2 else 1) {
+                                DshMenuItem({ Text(appText("从相册选择"), fontSize = 17.sp) }, { menu = false; pick() },
+                                    leadingIcon = { Icon(painterResource(R.drawable.ic_photo_outline), null, Modifier.size(20.dp)) },
+                                    modifier = Modifier.testTag("bot.room.pick"), minHeight = 44.dp)
+                                if (customPhoto) {
+                                    DshMenuItem({ Text(appText("恢复默认头像"), fontSize = 17.sp) },
+                                        { menu = false; holder.setBotRoomAvatar(room.id, null) },
+                                        modifier = Modifier.testTag("bot.room.reset"), minHeight = 44.dp)
+                                }
+                            }
+                        }
+                        SettingsDivider()
+                    }
+                    Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).testTag("bot.room.name")
+                        .clickable(enabled && state.canRenameRoom, role = Role.Button, onClick = rename).padding(vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(appText("群名称"), style = SettingsTypography.item, color = if (state.canRenameRoom) link else secondary)
+                        Text(room.name, Modifier.weight(1f), style = SettingsTypography.item, textAlign = TextAlign.End,
+                            color = if (state.canRenameRoom) link.copy(alpha = .52f) else secondary,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        if (state.canRenameRoom) Icon(painterResource(R.drawable.ic_chevron_right), null,
+                            Modifier.size(15.dp), tint = link.copy(alpha = .28f))
+                    }
+                }
+                Spacer(Modifier.height(24.dp))
+            }
+            if (members.isNotEmpty()) item {
+                BotRoleSettingsSection(appText("群成员")) {
                     members.forEachIndexed { index, member ->
                         if (index != 0) Box(Modifier.padding(start = 52.dp)) { SettingsDivider() }
                         Row(

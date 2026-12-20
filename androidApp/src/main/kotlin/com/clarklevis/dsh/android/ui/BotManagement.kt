@@ -691,7 +691,7 @@ private fun ManagementFace(colors: ManagementColors, image: String?, size: Dp, t
 }
 
 @Composable
-private fun rememberManagementPhotoPicker(onBusy: (Boolean) -> Unit, onError: () -> Unit,
+internal fun rememberManagementPhotoPicker(onBusy: (Boolean) -> Unit, onError: () -> Unit,
     onPhoto: (String, String) -> Unit): () -> Unit {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()

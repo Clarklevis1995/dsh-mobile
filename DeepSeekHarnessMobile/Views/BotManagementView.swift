@@ -576,7 +576,7 @@ private struct BotAppearanceView: View {
     }
 }
 
-private func botPhotoData(_ item: PhotosPickerItem) async throws -> String? {
+func botPhotoData(_ item: PhotosPickerItem) async throws -> String? {
     guard let data = try await item.loadTransferable(type: Data.self) else { throw GatewayImagePreprocessorError.cannotDecode }
     try Task.checkCancellation()
     return try await Task.detached(priority: .userInitiated) {

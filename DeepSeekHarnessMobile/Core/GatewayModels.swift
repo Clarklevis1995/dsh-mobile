@@ -1184,6 +1184,8 @@ struct PresentedFile: Codable, Hashable, Sendable {
 
 struct GatewayEvent: Codable, Hashable, Sendable, Identifiable {
     var type: String
+    // 保留订阅帧的原始标题字段，交由共享层和历史事件一起按序合并。
+    var title: String?
     var turn: Int?
     var step: Int?
     var text: String?

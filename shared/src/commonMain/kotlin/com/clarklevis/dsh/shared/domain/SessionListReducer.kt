@@ -1,6 +1,7 @@
 package com.clarklevis.dsh.shared.domain
 
 import com.clarklevis.dsh.shared.protocol.GatewaySessionSummary
+import com.clarklevis.dsh.shared.protocol.JsonValue
 import com.clarklevis.dsh.shared.protocol.SessionEvent
 
 data class SessionSummary(
@@ -59,7 +60,12 @@ sealed interface SessionListAction {
     data class MarkRead(val sessionId: String) : SessionListAction
 
     /** 仅接收网络快照或已合并实时尾部的历史；磁盘缓存不能决定当前运行状态。 */
-    data class HistoryReceived(val sessionId: String, val events: List<SessionEvent>) : SessionListAction
+    data class HistoryReceived(
+        val sessionId: String,
+        val events: List<SessionEvent>,
+        val projections: JsonValue? = null,
+        val reconcileRunning: Boolean = true
+    ) : SessionListAction
 }
 
 object SessionListReducer {
@@ -109,15 +115,27 @@ object SessionListReducer {
             }
         )
         is SessionListAction.HistoryReceived -> {
-            val boundary = action.events.asSequence().filter { it.sessionId == action.sessionId }
+            val records = action.events.asSequence().filter { it.sessionId == action.sessionId }
+            val latest = records.filter { it.event.type == "session/title" && it.sessionTitle != null }
+                .maxByOrNull { it.seq }
+            val projection = action.projections
+            val projected = projection?.get("values")?.get("title")?.stringValue?.takeIf { it.isNotBlank() }
+            val seq = projection.titleSequence
+            val titled = when {
+                projected != null && seq != null && (latest == null || seq >= latest.seq) ->
+                    applyTitle(state, action.sessionId, projected, seq, labels, 0.0)
+                latest != null -> applyEvent(state, latest, labels, normalizeEpochSeconds(latest.time))
+                else -> state
+            }
+            val boundary = records
                 .filter { it.event.type == "user/message" || it.event.type == "turn/start" || it.event.type == "turn/end" }
                 .maxByOrNull { it.seq }
             // 历史 start 不能证明主机仍在运行（例如主机异常退出）；明确的 end 可以补齐漏收的终态。
-            if (boundary?.event?.type != "turn/end") {
-                state
+            if (!action.reconcileRunning || boundary?.event?.type != "turn/end") {
+                titled
             } else {
-                state.copy(
-                    sessions = state.sessions.map {
+                titled.copy(
+                    sessions = titled.sessions.map {
                         if (it.id == action.sessionId) it.copy(isRunning = false) else it
                     }
                 )
@@ -133,11 +151,25 @@ object SessionListReducer {
         val previous = state.sessions.associateBy(SessionSummary::id)
         // sessions 是 Host 的完整列表，不能将已消失的缓存会话再次并入。
         val sessions = mutableMapOf<String, SessionSummary>()
+        val sequences = mutableMapOf<String, Int>()
         remote.filterNot { it.sessionId in state.archivedSessionIds }.forEach { item ->
             val fallback = item.cwd?.trimEnd('/')?.substringAfterLast('/')?.takeIf(String::isNotEmpty)
-            val title = item.projectedTitle ?: fallback ?: labels.remoteTitle(item.sessionId)
             val timestamp = normalizeEpochSeconds(item.updatedAt)
             val existing = previous[item.sessionId]
+            // 控制通道的列表可能晚于会话通道中的新标题。只比较同一会话的持久序号。
+            val known = state.titleSequences[item.sessionId]
+            val incoming = item.projections.titleSequence
+            val projected = item.projectedTitle?.takeIf { it.isNotBlank() }
+            val title = if (existing != null && known != null &&
+                (projected == null || incoming == null || incoming <= known)
+            ) {
+                sequences[item.sessionId] = known
+                existing.title
+            } else {
+                if (projected != null && incoming != null) sequences[item.sessionId] = incoming
+                projected ?: if (item.blank && existing == null) labels.blankTitle(item.sessionId)
+                    else fallback ?: labels.remoteTitle(item.sessionId)
+            }
             sessions[item.sessionId] = existing?.copy(
                 title = title,
                 lastActivityEpochSeconds = timestamp,
@@ -149,7 +181,7 @@ object SessionListReducer {
                 cwd = item.cwd ?: existing.cwd
             ) ?: SessionSummary(
                 id = item.sessionId,
-                title = if (item.blank) labels.blankTitle(item.sessionId) else title,
+                title = title,
                 lastActivityEpochSeconds = timestamp,
                 isRunning = item.running,
                 hasUnread = false,
@@ -160,9 +192,27 @@ object SessionListReducer {
                 cwd = item.cwd
             )
         }
-        return state.copy(sessions = sessions.values
+        return state.copy(titleSequences = sequences, sessions = sessions.values
             .filterNot { it.id in state.archivedSessionIds }
             .sortedByDescending(SessionSummary::lastActivityEpochSeconds))
+    }
+
+    private val JsonValue?.titleSequence: Int?
+        get() = this?.get("asOfSeq")?.doubleValue?.let { value ->
+            value.toInt().takeIf { it >= 0 && it.toDouble() == value }
+        }
+
+    private val SessionEvent.sessionTitle: String?
+        get() = (event.title ?: event.text)?.takeIf(String::isNotBlank)
+
+    private fun applyTitle(
+        state: SessionListState, id: String, title: String, seq: Int,
+        labels: SessionListLabels, insertedAt: Double
+    ): SessionListState {
+        if (seq <= (state.titleSequences[id] ?: -1)) return state
+        val sessions = upsert(state.sessions, id, title, labels, insertedAt)
+            .map { if (it.id == id) it.copy(title = title) else it }
+        return state.copy(sessions = sessions, titleSequences = state.titleSequences + (id to seq))
     }
 
     private fun applyEvent(
@@ -173,24 +223,16 @@ object SessionListReducer {
     ): SessionListState {
         val event = record.event
         if (event.type == "session/title") {
-            val title = event.text?.takeIf(String::isNotBlank) ?: return state
-            val previousSequence = state.titleSequences[record.sessionId]
-            if (previousSequence != null && record.seq <= previousSequence) return state
-            val sessions = upsert(state.sessions, record.sessionId, title, labels, insertedAtEpochSeconds)
-                .map { if (it.id == record.sessionId) it.copy(title = title) else it }
-            return state.copy(
-                sessions = sessions,
-                titleSequences = state.titleSequences + (record.sessionId to record.seq)
-            )
+            return applyTitle(state, record.sessionId, record.sessionTitle ?: return state,
+                record.seq, labels, insertedAtEpochSeconds)
         }
         val title = when (event.type) {
             "user/message" -> event.text?.take(28)
-            "session/title" -> event.text
             else -> null
         }
         var sessions = upsert(state.sessions, record.sessionId, title, labels, insertedAtEpochSeconds)
         val updatesMetadata = event.type in setOf(
-            "user/message", "session/title", "turn/start", "turn/end", "assistant/message"
+            "user/message", "turn/start", "turn/end", "assistant/message"
         )
         if (!updatesMetadata) return state.copy(sessions = sessions)
         sessions = sessions.map { session ->

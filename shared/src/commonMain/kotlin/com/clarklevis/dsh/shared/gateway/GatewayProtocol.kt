@@ -247,6 +247,16 @@ object GatewayRequests {
         agentPreset?.takeIf(String::isNotBlank)?.let { put("agentPreset", it) }
     }
 
+    // fork 成功回显的是新会话 ID，不能按源会话 ID 匹配回执。网关不回传 requestId。
+    fun forkSession(sessionId: String, atSeq: Int, historyFormatVersion: Int): GatewayRequest = request(
+        "fork", "fork", lanePolicy = GatewayRequestLanePolicy.REJECT_IF_BUSY
+    ) {
+        require(sessionId.isNotBlank() && atSeq >= 0 && historyFormatVersion > 0)
+        put("sessionId", sessionId)
+        put("atSeq", atSeq)
+        put("historyFormatVersion", historyFormatVersion)
+    }
+
     fun archiveSession(sessionId: String): GatewayRequest = request(
         "session-archive", "session-archived", targetSessionId = sessionId,
         lanePolicy = GatewayRequestLanePolicy.FIFO

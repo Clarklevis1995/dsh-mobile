@@ -178,6 +178,9 @@ internal class AndroidGatewayProjection(
         return historyArguments ?: controlSnapshot.approvalDetails[request.rpcId]
     }
 
+    fun forkHistoryFormat(sessionId: String): Int? =
+        assistantStream.formatVersion(sessionId)?.takeIf { helloReceived && it > 0 && it == helloHistoryFormat }
+
     fun selectSession(sessionId: String?, offline: Boolean = false): SharedMobileSnapshot {
         searchFragment = null
         sessionId?.let { recentSessions[it] = Unit }
@@ -525,8 +528,19 @@ internal class AndroidGatewayProjection(
             val removed = previouslyVisible - controlSnapshot.sessions.map { it.id }.toSet()
             (removed + frame.archivedSessionIds.orEmpty()).forEach { sessionId ->
                 onCacheInvalidated(sessionId)
-                historyStore.clearSession(sessionId)
-                conversationStore.clearSession(sessionId)
+                // 网关会下发完整归档列表。未加载过的会话只需失效磁盘缓存，逐个派发空补丁
+                // 会反复复制整个投影，阻塞同一调度器上的心跳和语音回执。
+                if (sessionId in historyEvents || sessionId in historySessionStates || sessionId == historyPendingSessionId) {
+                    historyStore.clearSession(sessionId)
+                    historyEvents.remove(sessionId)
+                    historyLastSequences.remove(sessionId)
+                    historySessionStates.remove(sessionId)
+                }
+                if (sessionId in conversationItems || conversationStore.hasProjection(sessionId)) {
+                    conversationStore.clearSession(sessionId)
+                    conversationItems.remove(sessionId)
+                    conversationLastSequences.remove(sessionId)
+                }
             }
         }
         if (id != null && update.attemptId != null && update.chunksJson != "[]") {
@@ -645,9 +659,8 @@ internal class AndroidGatewayProjection(
         }
         historyHasMore[sessionId] = frame.hasMore == true
         updateTurnTimingHistory(sessionId, historyEvents[sessionId].orEmpty())
-        if (assistantStream.activeAttemptId() == null) {
-            controlSnapshot = mobileStore.reconcileHistory(sessionId, historyEvents[sessionId].orEmpty())
-        }
+        controlSnapshot = mobileStore.reconcileHistory(sessionId, historyEvents[sessionId].orEmpty(),
+            frame.projections, reconcileRunning = assistantStream.activeAttemptId() == null)
         conversationStore.replaceTypedSession(sessionId, historyEvents[sessionId].orEmpty())
         assistantStream.activeAttemptId()?.takeIf { assistantStream.hasBaseline(sessionId) }?.let {
             conversationStore.assistantChunks(sessionId, it, assistantStream.replayChunksJson())

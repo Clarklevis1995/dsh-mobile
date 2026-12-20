@@ -217,9 +217,12 @@ class SharedMobileStore(
         return makeSnapshot()
     }
 
-    fun reconcileHistory(sessionId: String, records: List<SessionEvent>): SharedMobileSnapshot {
+    fun reconcileHistory(
+        sessionId: String, records: List<SessionEvent>, projections: JsonValue? = null,
+        reconcileRunning: Boolean = true
+    ): SharedMobileSnapshot {
         sessionListState = SessionListReducer.reduce(
-            sessionListState, SessionListAction.HistoryReceived(sessionId, records)
+            sessionListState, SessionListAction.HistoryReceived(sessionId, records, projections, reconcileRunning)
         )
         return makeSnapshot()
     }
@@ -289,12 +292,11 @@ class SharedMobileStore(
                 "session-snapshot" -> frame.sessionId?.let { id ->
                     sessionCatalogInitialized = true
                     installTaskGoalProjection(id, frame.projections)
-                    if (frame.assistantStream?.get("activeAttempt")?.objectValue == null) {
-                        sessionListState = SessionListReducer.reduce(
-                            sessionListState,
-                            SessionListAction.HistoryReceived(id, frame.events.orEmpty().map { it.normalized(id) })
-                        )
-                    }
+                    sessionListState = SessionListReducer.reduce(
+                        sessionListState,
+                        SessionListAction.HistoryReceived(id, frame.events.orEmpty().map { it.normalized(id) },
+                            frame.projections, reconcileRunning = frame.assistantStream?.get("activeAttempt")?.objectValue == null)
+                    )
                 }
                 "session-archives", "session-archived" -> frame.archivedSessionIds?.let { ids ->
                     archiveCatalogInitialized = true
@@ -462,6 +464,10 @@ class SharedMobileStore(
                                     it.event.type in setOf("user/message", "assistant/message", "turn/start", "turn/end")
                                 }
                             )
+                        )
+                        sessionListState = SessionListReducer.reduce(
+                            sessionListState,
+                            SessionListAction.HistoryReceived(sessionId, normalized, frame.projections, reconcileRunning = false)
                         )
                     }
                 }

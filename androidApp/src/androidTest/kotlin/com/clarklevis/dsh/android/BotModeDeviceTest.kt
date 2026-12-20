@@ -22,6 +22,8 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
@@ -74,6 +76,39 @@ class BotModeDeviceTest {
     @Test
     fun realHostHomeScheduleChatSendAndReconnect() = withHost { holder, capture, args ->
         verifyConversation(holder, capture, args)
+    }
+
+    @Test
+    fun realHostRoomProfile() = withHost(animatedHome = false) { holder, capture, _ ->
+        val original = holder.botSnapshot.chats.single { it.room && it.name.startsWith("QA-") && it.image == null }
+        val id = original.id
+        val name = "QA-" + UUID.randomUUID().toString().take(8)
+        val room = compose.onNode(hasTestTag("bot.chat.$id"))
+        room.assertIsDisplayed()
+        room.performTouchInput { longClick() }
+        compose.onNode(hasTestTag("bot.room.rename")).performClick()
+        fun edit(title: String) {
+            compose.onNode(hasTestTag("rename-session-title")).performTextReplacement(title)
+            compose.onNode(hasText("保存")).performClick()
+            compose.waitUntil(10_000) {
+                !holder.botSnapshot.loading && holder.botSnapshot.chats.any { it.id == id && it.name == title }
+            }
+        }
+        edit(name)
+        room.assertTextContains(name).performClick()
+        compose.onNode(hasTestTag("bot.chat-identity")).performClick()
+        val photo = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        compose.runOnIdle { holder.setBotRoomAvatar(id, photo) }
+        compose.waitUntil(10_000) { holder.botSnapshot.chats.any { it.id == id && it.imageRef != null && it.image != null } }
+        capture("custom")
+        compose.onNode(hasTestTag("bot.room.avatar")).performClick()
+        compose.onNode(hasTestTag("bot.room.reset")).performClick()
+        compose.waitUntil(10_000) { !holder.botSnapshot.loading && holder.botSnapshot.chats.any { it.id == id && it.image == null } }
+        compose.onNode(hasTestTag("bot.room.name")).performClick()
+        edit(original.name)
+        capture("restored")
+        compose.onNode(hasTestTag("bot.members-close")).performClick()
+        compose.onNode(hasTestTag("bot.chat-identity")).assertTextContains(original.name)
     }
 
     @Test

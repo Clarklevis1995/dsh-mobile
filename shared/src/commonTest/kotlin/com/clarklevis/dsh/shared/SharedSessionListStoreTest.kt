@@ -17,6 +17,45 @@ import kotlin.test.assertTrue
 
 class SharedSessionListStoreTest {
     @Test
+    fun liveTitleSurvivesOlderCatalogAndDuplicateControlFrame() {
+        val store = makeStore()
+        store.addKnownSession("draft", 100.0)
+        store.selectSession("draft")
+        store.messageSent("draft", null, 101.0)
+        fun title() = decode(store.snapshot().snapshotJson).sessions.single().title
+        fun catalog(seq: Int, name: String) = store.receiveRemoteSessions(
+            """[{"sessionId":"draft","updatedAt":102,"running":true,"blank":false,"projections":{"asOfSeq":$seq,"values":{"title":"$name"}}}]""")
+        store.receiveEvent("""{"sessionId":"draft","seq":7,"time":102,"event":{"type":"session/title","title":"自动标题","source":{"kind":"provider"}}}""", 102.0)
+        assertEquals("自动标题", title())
+        catalog(6, "旧标题")
+        store.receiveRemoteSessions("""[{"sessionId":"draft","updatedAt":103,"running":true,"blank":false,"cwd":"/repo"}]""")
+        assertEquals("自动标题", title())
+        catalog(9, "手动改名")
+        store.receiveEvent("""{"sessionId":"draft","seq":8,"time":103,"event":{"type":"session/title","text":"迟到的改名"}}""", 103.0)
+        assertEquals("手动改名", title())
+        assertEquals("draft", decode(store.snapshot().snapshotJson).selectedSessionId)
+    }
+
+    @Test
+    fun conversationTitleRecoversFromSnapshotsEvenDuringActiveStream() {
+        val store = com.clarklevis.dsh.shared.facade.SharedMobileStore()
+        store.acceptFrame("""{"kind":"sessions","items":[{"sessionId":"s","updatedAt":1,"running":true,"blank":false}]}""")
+        store.selectSession("s")
+        fun receive(json: String) = store.acceptFrame(json).sessions.single()
+        val live = receive("""{"kind":"event","sessionId":"s","seq":4,"time":2,"event":{"type":"session/title","title":"首轮标题","source":{"kind":"fallback"}}}""")
+        assertEquals("首轮标题", live.title)
+        val recovered = receive("""{"kind":"session-snapshot","sessionId":"s","assistantStream":{"activeAttempt":{}},"events":[
+            {"type":"session/title","seq":5,"time":3,"data":{"title":"历史标题"}},
+            {"type":"turn/end","seq":6,"time":4,"data":{}}
+        ],"projections":{"asOfSeq":9,"values":{"title":"重连标题"}}}""")
+        assertEquals("重连标题", recovered.title)
+        assertTrue(recovered.isRunning)
+        assertEquals("重连标题", receive("""{"kind":"session-title-changed","sessionId":"s","seq":8,"title":"旧广播"}""").title)
+        assertEquals("新标题", receive("""{"kind":"session-snapshot","sessionId":"s","events":[{"type":"session/title","seq":10,"time":5,"data":{"title":"新标题"}}]}""").title)
+        assertEquals("s", store.snapshot().selectedSessionId)
+    }
+
+    @Test
     fun workspaceDirectorySurvivesOfflineRestore() {
         val store = makeStore()
         store.receiveRemoteSessions("""[{"sessionId":"review","updatedAt":3,"running":false,"blank":false,"cwd":"/repo/Whaleness"}]""")

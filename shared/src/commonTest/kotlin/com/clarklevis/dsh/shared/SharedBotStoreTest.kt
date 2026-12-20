@@ -277,6 +277,47 @@ class SharedBotStoreTest {
         assertFalse(olderHost.chats.first().running)
     }
 
+    @Test
+    fun roomProfileWritesOneFieldAndReconcilesAvatarRefs() {
+        val store = SharedBotStore()
+        val start = store.activate(true, true)
+        val sub = start.requests.first { it.payload.contains("bot-subscribe") }.correlationId
+        val team = """{"revision":1,"bots":[{"id":"a","name":"A"}],"rooms":[{"id":"r","name":"R","avatar":{"imageRef":"old"}}]}"""
+        val before = response(store, start, "state", team)
+        assertTrue(before.requests.any { it.payload.contains("\"roomId\":\"r\"") })
+        assertTrue(store.renameRoom("r", "Room").requests.isEmpty())
+        store.acceptJson("""{"kind":"bot-subscribed","requestId":"$sub","hello":{"capabilities":["bot-room-rename","bot-room-avatar"]}}""")
+        assertTrue(store.renameRoom("a", "Bot").requests.isEmpty())
+        for (invalid in listOf(" ", "a\nb", "a".repeat(61))) assertTrue(store.renameRoom("r", invalid).requests.isEmpty())
+        assertTrue(store.setRoomAvatar("r", "bad").requests.isEmpty())
+        val rename = store.renameRoom("r", "  New  ")
+        assertTrue(rename.requests.single().payload.contains("""{"id":"r","name":"New"}"""))
+        assertTrue(store.setRoomAvatar("r", null).requests.isEmpty())
+        val renamed = response(store, rename, "update-room", """{"id":"r","name":"New"}""")
+        assertEquals("New", renamed.snapshot.chats.last().name)
+        val photo = "data:image/png;base64,QQ=="
+        val upload = store.setRoomAvatar("r", photo)
+        assertTrue(upload.requests.single().payload.contains(""""avatar":{"image":"$photo"}"""))
+        val saved = response(store, upload, "update-room", """{"id":"r","name":"New"}""")
+        assertEquals(photo, saved.snapshot.chats.last().image)
+        response(store, saved, "state", team.replace("old", "new"))
+        val newer = response(store, before, "avatar", """{"roomId":"r","ref":"old","image":"$photo"}""")
+        assertNull(store.snapshot().chats.last().image)
+        response(store, newer, "avatar", """{"roomId":"r","ref":"new","image":"$photo"}""")
+        assertEquals(photo, store.snapshot().chats.last().image)
+        val reset = store.setRoomAvatar("r", null)
+        assertTrue(reset.requests.single().payload.contains("\"avatar\":null"))
+        val cleared = response(store, reset, "update-room", """{"id":"r"}""")
+        assertNull(cleared.snapshot.chats.last().image)
+        val bad = store.renameRoom("r", "Retry").requests.single()
+        val failure = store.requestFailed(bad.correlationId!!, "bot/stale")
+        assertEquals("r", failure.snapshot.roomErrorId)
+        assertNull(failure.snapshot.roomSavingId)
+        response(store, failure, "state", team.replace("\"revision\"", "\"readOnly\":true,\"revision\""))
+        assertTrue(store.renameRoom("r", "No").requests.isEmpty())
+        assertTrue(store.setRoomAvatar("r", photo).requests.isEmpty())
+    }
+
     private fun conversationStore(readOnly: Boolean = false): SharedBotStore {
         val store = SharedBotStore()
         val start = store.activate(true, true)

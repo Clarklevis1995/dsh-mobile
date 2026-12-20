@@ -1304,6 +1304,91 @@ private extension NSPredicate {
 
 /// 手机和平板共用返回按钮旁的侧边栏入口，保留原会话视口和菜单操作。
 final class ConversationSidebarToolbarUITests: XCTestCase {
+    @MainActor
+    func testLiveTitleChangesWithoutLeavingConversation() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let id = env["DSH_TITLE_SESSION"], let expected = env["DSH_EXPECT_TITLE"] else {
+            throw XCTSkip("需指定已配对会话及另一端将设置的标题")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let tablet = UIDevice.current.userInterfaceIdiom == .pad
+        if tablet { app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXXXL"] }
+        defer { if tablet { XCUIDevice.shared.orientation = .portrait } }
+        app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launch()
+        let row = app.buttons["workspace-session-" + id]
+        XCTAssertTrue(row.waitForExistence(timeout: 25))
+        row.tap()
+        let title = app.staticTexts["conversation-page-title"].firstMatch
+        let viewport = app.collectionViews["conversation-history-viewport"]
+        XCTAssertTrue(viewport.waitForExistence(timeout: 15))
+        let original = title.label
+        XCTAssertNotEqual(original, expected)
+        for value in [expected, original] {
+            XCTAssertTrue(NSPredicate { _, _ in
+                viewport.exists && title.exists && title.label == value
+            }.evaluateAfterWaiting(timeout: 75))
+            let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            shot.name = value == expected ? "收到改名" : "恢复原标题"
+            shot.lifetime = .keepAlways
+            add(shot)
+            if tablet && value == expected {
+                XCUIDevice.shared.orientation = .landscapeLeft
+                XCTAssertTrue(NSPredicate { _, _ in app.frame.width > app.frame.height }.evaluateAfterWaiting(timeout: 8))
+            }
+        }
+    }
+
+    @MainActor
+    func testLiveSessionFork() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let sourceID = env["DSH_FORK_SESSION"], !sourceID.isEmpty else { throw XCTSkip("需指定已配对的分支测试会话") }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        if env["DSH_FORK_LARGE"] == "1" {
+            app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXXXL"]
+        }
+        app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launch()
+        let row = app.buttons["workspace-session-" + sourceID]
+        if app.buttons["bot.start-chat"].waitForExistence(timeout: 3) {
+            app.buttons["打开侧边栏"].firstMatch.tap()
+            app.buttons["切换到工作模式"].tap()
+        }
+        XCTAssertTrue(row.waitForExistence(timeout: 20))
+        row.tap()
+        XCTAssertTrue(app.collectionViews["conversation-history-viewport"].waitForExistence(timeout: 10))
+        func capture(_ name: String) {
+            let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            shot.name = name
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+        let button = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'message-fork-'")).firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout: 20))
+        let boundary = app.descendants(matching: .any)["inherited-history-boundary"].firstMatch
+        if env["DSH_FORK_INHERITED"] == "1" { XCTAssertTrue(boundary.waitForExistence(timeout: 8)) }
+        capture("操作栏")
+        if env["DSH_FORK_ROTATE"] == "1", UIDevice.current.userInterfaceIdiom == .pad {
+            defer { XCUIDevice.shared.orientation = .portrait }
+            XCUIDevice.shared.orientation = .landscapeLeft
+            XCTAssertTrue(NSPredicate { _, _ in app.frame.width > app.frame.height }.evaluateAfterWaiting(timeout: 8))
+            XCTAssertTrue(button.waitForExistence(timeout: 8))
+            capture("横屏操作栏")
+        }
+        guard env["DSH_CREATE_FORK"] == "1" else { return }
+        let title = app.staticTexts["conversation-page-title"].firstMatch
+        let original = title.label
+        let anchor = button.identifier
+        button.tap()
+        XCTAssertTrue(NSPredicate { _, _ in
+            title.exists && title.label != original && button.exists && button.identifier != anchor
+        }.evaluateAfterWaiting(timeout: 30))
+        XCTAssertTrue(boundary.waitForExistence(timeout: 8))
+        capture("新分支")
+    }
+
     func testAdaptiveToolbarEntryPreservesConversation() throws {
         continueAfterFailure = false
         let app = XCUIApplication()

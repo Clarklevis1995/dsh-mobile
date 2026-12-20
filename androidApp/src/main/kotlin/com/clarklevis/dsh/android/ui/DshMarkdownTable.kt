@@ -342,8 +342,10 @@ private fun DshTableGrid(table: DshTableData, sizeSp: Float, onOpenFile: ((Strin
                 }
             }
         },
-        // 轮廓属于整张表格；弧形描边补齐底部封边，表头和正文之间保持直线。
-        modifier = Modifier.fillMaxWidth().clip(outline).border(0.5.dp, colors.border, outline)
+        // 聊天气泡内由外层卡片统一裁圆角，避免超长表格再用非对称路径做触摸命中测试。
+        modifier = Modifier.fillMaxWidth()
+            .then(if (roundTopCorners) Modifier.clip(outline) else Modifier.clipToBounds())
+            .border(0.5.dp, colors.border, outline)
             .testTag("markdown-table-grid")
     )
 }

@@ -58,7 +58,8 @@ data class ConversationItem(
     val textParts: List<com.clarklevis.dsh.shared.protocol.GatewayTextPart>? = null,
     val requestId: String? = null,
     val segments: List<ConversationSegment>? = null,
-    val sourceEventId: String? = null
+    val sourceEventId: String? = null,
+    val inheritedHistoryBoundary: Boolean = false
 )
 
 /** 单个分段的变化；稳定分段不会出现在高频 token patch 中。 */
@@ -711,6 +712,14 @@ class ConversationProjector(
             }
             event.type == "tool/ptc-dispatch" || event.type == "tool/code-dispatch" ->
                 insertToolImages(record, operations)
+            event.type == "session/end-seed" && event.raw?.get("inherited")?.booleanValue == true -> {
+                // 再次分支时，历史里可能有多个标记。只保留当前会话的最后一个。
+                val marker = "inherited-history-${record.sessionId}"
+                removeStream(marker, operations)
+                streamIndexes[marker] = mutableItems.size
+                insert(ConversationItem(eventId(record), ConversationItemKind.SYSTEM, "", "",
+                    epochSeconds = date, inheritedHistoryBoundary = true), operations)
+            }
             event.type == "command/run" -> commandStarted(record, date, operations)
             event.type == "compaction/start" -> compactionStarted(record, date, operations)
             event.type == "compaction/summary" -> compactionSummarized(record, date, operations)
