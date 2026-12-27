@@ -28,6 +28,7 @@
         android:required="false" />
 
     <queries>
+        <package android:name="com.netease.uuremote" />
         <package android:name="com.autonavi.minimap" />
         <package android:name="com.baidu.BaiduMap" />
         <package android:name="com.google.android.apps.maps" />
@@ -47,6 +48,11 @@
         android:usesCleartextTraffic="true"
         android:supportsRtl="true"
         android:theme="@style/Theme.DeepSeekHarness">
+        <activity
+            android:name=".ui.ComputerVideoPipActivity"
+            android:exported="false"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation"
+            android:supportsPictureInPicture="true" />
         <activity
             android:name=".MainActivity"
             android:launchMode="singleTask"

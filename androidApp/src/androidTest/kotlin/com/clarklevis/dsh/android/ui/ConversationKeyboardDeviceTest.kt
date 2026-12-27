@@ -513,6 +513,87 @@ class ConversationKeyboardDeviceTest {
     }
 
     @Test
+    fun previewGlassGrowsWithoutHidingConversationOrLosingWords() {
+        val shared = SharedVoiceInputStore()
+        shared.open("keyboard-session", "")
+        shared.setVoiceMode(true)
+        val catalog = shared.connectionChanged(true, true).requests.first { it.requestType == "speech-catalog" }.correlationId
+        shared.acceptJson("""{"kind":"speech-catalog","requestId":"$catalog","available":true,"selection":{"providerId":"p"},"providers":[{"id":"p","preparation":{"phase":"ready"}}]}""")
+        val id = shared.press(1000).effects.first { it.action == "permission" }.recordingId
+        shared.permissionResult(id, true, 1001)
+        shared.captureStarted(id, 1002)
+        val fixture = showConversation(shared)
+        val voice = fixture.holder.voiceInput
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val window = compose.onNodeWithTag("voice-live-window")
+        fun capture(label: String) {
+            compose.waitForIdle()
+            // 等待系统合成器提交这一帧，避免截到上一次转写结果。
+            android.os.SystemClock.sleep(300)
+            val screen = instrumentation.uiAutomation.takeScreenshot()
+            instrumentation.targetContext.cacheDir.resolve("glass-$label.png").outputStream().use {
+                screen.compress(Bitmap.CompressFormat.PNG, 100, it)
+            }
+            screen.recycle()
+        }
+        fun preview(now: Long, bytes: Int, text: String) {
+            compose.runOnIdle {
+                shared.level(id, 0.1f, now)
+                val read = shared.tick(now).effects.single()
+                assertTrue(read.previewBytes >= bytes)
+                val pcm = Base64.encodeToString(ByteArray(bytes) { 1 }, Base64.NO_WRAP)
+                val request = shared.previewCaptured(id, pcm).requests.single().correlationId
+                voice.accept("""{"kind":"speech-transcript","requestId":"$request","text":"$text"}""")
+            }
+            if (!compose.mainClock.autoAdvance) compose.mainClock.advanceTimeBy(220)
+            window.assertIsDisplayed()
+        }
+        try {
+            compose.mainClock.autoAdvance = false
+            val first = "你可以听到。"
+            preview(2500, 48000, first)
+            val partial = compose.onNodeWithTag("voice-live-transcript").fetchSemanticsNode()
+                .config[SemanticsProperties.Text].single().text
+            assertTrue(partial.isNotEmpty() && first.startsWith(partial) && partial != first)
+            val opening = window.fetchSemanticsNode().boundsInRoot
+            capture("typing")
+            compose.mainClock.advanceTimeBy(900)
+            compose.onNodeWithTag("voice-live-transcript").assertTextContains(first)
+            val short = window.fetchSemanticsNode().boundsInRoot
+            assertTrue(short.width > opening.width)
+            capture("short")
+            val revised = "你可以听到我说话吗？我想说。"
+            preview(7100, 192000, revised)
+            compose.onNodeWithTag("voice-live-transcript").assertTextContains("你可以听到我", substring = true)
+            compose.mainClock.advanceTimeBy(1200)
+            compose.onNodeWithTag("voice-live-transcript").assertTextContains(revised)
+            capture("corrected")
+            val medium = window.fetchSemanticsNode().boundsInRoot
+            assertTrue(medium.width > short.width)
+            preview(13100, 384000, "你能听见我说话吗？" + "开会时请带上之前讨论过的资料。".repeat(12) + "最后一行")
+            capture("growing")
+            compose.mainClock.advanceTimeBy(9800)
+            compose.mainClock.autoAdvance = true
+            val long = window.fetchSemanticsNode().boundsInRoot
+            assertTrue(long.height > short.height && long.height <= fixture.view.height * 0.42f + 2f)
+            assertTrue(long.bottom < compose.onNodeWithTag("voice-recording-overlay").fetchSemanticsNode().boundsInRoot.top + 2f)
+            capture("long")
+            compose.onNodeWithTag("voice-live-transcript").assertTextContains("你能听见", substring = true)
+                .assertTextContains("最后一行", substring = true)
+            preview(14600, 432000, "能听到吗？")
+            compose.runOnIdle { voice.move(0f, -90f) }
+            window.assertIsDisplayed()
+            compose.onNodeWithTag("voice-live-transcript").assertTextContains("能听到吗？")
+            capture("cancel")
+            compose.runOnIdle { voice.release() }
+            window.assertDoesNotExist()
+        } finally {
+            compose.mainClock.autoAdvance = true
+            fixture.holder.close()
+        }
+    }
+
+    @Test
     fun particleMaskCoversComposerAndSwitchesToLightRedForCancellation() {
         val shared = SharedVoiceInputStore()
         shared.open("keyboard-session", "")

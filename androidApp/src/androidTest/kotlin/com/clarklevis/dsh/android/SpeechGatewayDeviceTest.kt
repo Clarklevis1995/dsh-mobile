@@ -4,6 +4,8 @@ import android.media.AudioManager
 import android.util.Base64
 import androidx.compose.ui.test.*
 import com.clarklevis.dsh.android.localization.appText
+import com.clarklevis.dsh.android.platform.VoicePcmBuffer
+import com.clarklevis.dsh.shared.facade.VoiceAudioFormat
 import com.clarklevis.dsh.shared.gateway.GatewayConnectionState
 import com.clarklevis.dsh.shared.gateway.GatewayIdentity
 import kotlinx.coroutines.runBlocking
@@ -17,6 +19,83 @@ import java.io.File
 /** 真实网关联调按参数显式启用。仅转写测试支持从应用私有缓存读取一次性配对码。 */
 class SpeechGatewayDeviceTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+
+    /** 使用固定 PCM 验证预览、取消在途请求以及最终整段转写，不触发消息发送或硬件录音。 */
+    @Test
+    fun pairedGatewayPreviewsThenEditsTranscript() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("liveSpeechPreview") == "true")
+        val hosts = (compose.activity.application as DshAndroidApplication).hosts
+        compose.waitUntil(20_000) { hosts.ready }
+        check(hosts.activeProfile != null)
+        val graph = hosts.activeGraph
+        val holder = graph.stateHolder
+        val voice = holder.voiceInput
+        val shared = holder.voiceStore
+        val sample = File(compose.activity.cacheDir, "speech-qa.pcm")
+        val audio = sample.readBytes()
+        sample.delete()
+        compose.waitUntil(60_000) { voice.state.connected }
+        compose.runOnUiThread { voice.open("speech-preview-qa", "") }
+        try {
+            compose.waitUntil(30_000) { voice.state.ready }
+            var draft = ""
+            val token = compose.runOnUiThread {
+                voice.onDraftUpdate = { draft = it }
+                voice.onSubmitTranscript = { _, _ -> error("不能发送联调消息") }
+                shared.setVoiceMode(true)
+                val token = shared.press(1000).effects.first { it.action == "permission" }.recordingId
+                shared.permissionResult(token, true, 1001)
+                shared.captureStarted(token, 1002)
+                token
+            }
+            val recording = VoicePcmBuffer()
+            fun preview(now: Long, end: Int, rms: Float) {
+                while (recording.size() < end) {
+                    val offset = recording.size()
+                    val window = audio.copyOfRange(offset, minOf(offset + 640, end))
+                    recording.appendWindow(window, window.size)
+                }
+                val read = compose.runOnUiThread {
+                    shared.level(token, rms, now)
+                    shared.tick(now).effects.single()
+                }
+                val bytes = recording.snapshot(read.previewBytes)
+                check(bytes.contentEquals(audio.copyOf(end)))
+                val prepared = VoiceAudioFormat.previewPcm(bytes, read.previewBytes)
+                val request = compose.runOnUiThread { shared.previewReady(token, prepared).requests.single() }
+                check(runBlocking { graph.gatewayRuntime.sendRequest(request) })
+            }
+            preview(7100, minOf(192000, audio.size), 0.1f)
+            compose.waitUntil(30_000) { voice.state.liveTranscript.isNotBlank() }
+            check(draft.isEmpty() && voice.state.liveTranscript.contains("语音测试"))
+            val second = audio.size > 192000
+            if (second) {
+                preview(9900, audio.size, 0.0007f)
+                compose.waitUntil(30_000) { voice.state.liveTranscript.contains("喜欢") }
+                for (phrase in listOf("语音测试", "我想说", "喜欢")) {
+                    check(voice.state.liveTranscript.split(phrase).size == 2) { "预览缺字或重复：$phrase" }
+                }
+            }
+            preview(11500, audio.size, 0.1f)
+            val requests = compose.runOnUiThread {
+                shared.drag(-90f, 0f)
+                val pcm = Base64.encodeToString(recording.toByteArray(), Base64.NO_WRAP)
+                shared.release(11600).requests + shared.captureFinished(token, pcm, 11800).requests
+            }
+            requests.forEach { check(runBlocking { graph.gatewayRuntime.sendRequest(it) }) }
+            compose.waitUntil(35_000) { !voice.state.active }
+            compose.runOnUiThread {
+                check(draft.contains("语音测试") && (!second || draft.contains("喜欢")))
+                check(voice.state.liveTranscript.isEmpty() && voice.state.error == null)
+            }
+        } finally {
+            compose.runOnUiThread {
+                voice.leave()
+                voice.onDraftUpdate = null
+                voice.onSubmitTranscript = null
+            }
+        }
+    }
 
     /** 复用已有配对，只切换输入栏上下文和重建连接，不请求麦克风、不发送消息。 */
     @Test

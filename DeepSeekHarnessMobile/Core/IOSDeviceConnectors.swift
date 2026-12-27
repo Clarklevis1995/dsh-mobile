@@ -40,6 +40,10 @@ final class IOSDeviceConnectors: NSObject, ObservableObject, CLLocationManagerDe
             PhoneConnectorModule(id: "alarms", title: String(localized: "闹钟"))
         ]
     }
+    @Published private var previewPolicy: ComputerPreviewPolicy = .unsupported
+    var allowsComputerPreview: Bool {
+        previewPolicy.allowsPreview(reported: permissions["computerPreview"] != nil, granted: permissions["computerPreview"] == true)
+    }
     @Published private(set) var enabled: [String: Bool]
     @Published private(set) var permissions: [String: Bool] = [:]
     @Published private(set) var authorizing = false
@@ -146,6 +150,7 @@ final class IOSDeviceConnectors: NSObject, ObservableObject, CLLocationManagerDe
     }
     func connected(_ capabilities: [String]) {
         disconnected()
+        previewPolicy = shared.computerPreviewPolicy(capabilities: capabilities)
         supported = capabilities.contains("device-tools-v1")
         if !supported { registrationState = .unsupported }
         register()
@@ -156,6 +161,7 @@ final class IOSDeviceConnectors: NSObject, ObservableObject, CLLocationManagerDe
         registrationTimeout?.cancel(); registrationTimeout = nil
         registrationChanges = [:]; syncing = false; permissionSyncSupported = nil
         if discardPendingChanges { queuedPermissionChanges = [:] }
+        previewPolicy = .unsupported
         supported = false; lease = nil; registration = nil; permissions = [:]; seen.removeAll(); seenOrder.removeAll()
         clearRegistrationSnapshot()
         cancelStatusCheck()

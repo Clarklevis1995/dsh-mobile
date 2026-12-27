@@ -103,7 +103,8 @@ class DshAndroidApplication :
         val gatewayId = intent?.getStringExtra(EXTRA_NOTIFICATION_GATEWAY_ID)?.takeIf(String::isNotBlank)
         val sessionId = intent?.getStringExtra(EXTRA_NOTIFICATION_SESSION_ID)?.takeIf(String::isNotBlank)
         if (gatewayId != null && sessionId != null) {
-            pendingNotificationSession = AndroidNotificationSessionRoute(gatewayId, sessionId)
+            pendingNotificationSession = AndroidNotificationSessionRoute(gatewayId, sessionId,
+                isBot = intent.getBooleanExtra(EXTRA_NOTIFICATION_BOT, false))
         } else if (intent?.action == Intent.ACTION_VIEW) {
             intent.dataString?.let { pendingSessionLink = it }
         }

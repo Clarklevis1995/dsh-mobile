@@ -24,7 +24,34 @@ final class BotModeModel: ObservableObject {
         designFixture = true
         let scenario = ProcessInfo.processInfo.environment["DSH_BOT_DESIGN_STATE"] ?? "normal"
         let fixture = ["loading", "error"].contains(scenario) ? "empty" : scenario
-        var json = Self.designFixtures[fixture] ?? Self.designFixtures["normal"]!
+        var json = Self.designFixtures[["sent-stack", "image-voice", "sent-caption"].contains(fixture) ? "images" : fixture] ?? Self.designFixtures["normal"]!
+        if scenario == "image-voice",
+           var object = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] {
+            let image = ["attachmentId": "single", "sessionId": "chief"]
+            object["histories"] = ["chief": [["id": "single", "kind": "user", "text": "", "images": [image]]]]
+            if let data = try? JSONSerialization.data(withJSONObject: object) { json = String(decoding: data, as: UTF8.self) }
+        }
+        if scenario == "sent-caption",
+           var object = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] {
+            let items: [[String: Any]] = [
+                ["id": "quoted", "kind": "user", "text": "> 之前的回复\n\n请看这里", // i18n-ignore: 引用配图验收
+                 "images": [["attachmentId": "quoted", "sessionId": "chief"]]],
+                ["id": "caption", "kind": "user", "text": "请看看这张图片，按顺序列出图中值得注意的细节。", // i18n-ignore: 长说明配图验收
+                 "images": [["attachmentId": "caption", "sessionId": "chief"]]]
+            ]
+            object["histories"] = ["chief": items]
+            if let data = try? JSONSerialization.data(withJSONObject: object) { json = String(decoding: data, as: UTF8.self) }
+        }
+        if scenario == "sent-stack",
+           var object = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] {
+            let photos = (1...4).map { ["attachmentId": "stack-\($0)", "sessionId": "chief", "name": "\($0).png"] }
+            let items: [[String: Any]] = [
+                ["id": "pair", "kind": "user", "text": "", "images": Array(photos.prefix(2))],
+                ["id": "many", "kind": "user", "text": "看看这组图片", "images": photos] // i18n-ignore: 多图验收样本
+            ]
+            object["histories"] = ["chief": items, "room": items]
+            if let data = try? JSONSerialization.data(withJSONObject: object) { json = String(decoding: data, as: UTF8.self) }
+        }
         if scenario == "hidden-member" || scenario == "camera" || scenario.hasPrefix("conversation"),
            var object = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
            var cached = object["snapshot"] as? [String: Any],
@@ -103,10 +130,11 @@ final class BotModeModel: ObservableObject {
            ]) {
             snapshot = core.acceptJson(json: String(decoding: data, as: UTF8.self)).snapshot
         }
-        if scenario.hasPrefix("conversation") || scenario == "camera",
+        if scenario.hasPrefix("conversation") || scenario == "camera" || scenario == "hidden-member",
            let request = activation.requests.first(where: { $0.payload.contains("bot-subscribe") }),
            let id = request.correlationId {
-            let capabilities = scenario == "camera" ? #""bot-attachments""# : #""bot-conversations","bot-creation","bot-room-rename","bot-room-avatar""#
+            let capabilities = scenario == "hidden-member" ? #""write-state","bot-conversations","room-avatars""# :
+                scenario == "camera" ? #""bot-attachments""# : #""bot-conversations","bot-creation","bot-room-rename","bot-room-avatar""#
             snapshot = core.acceptJson(json: "{\"kind\":\"bot-subscribed\",\"requestId\":\"\(id)\",\"hello\":{\"capabilities\":[\(capabilities)]}}").snapshot
         }
         if scenario == "error" {
@@ -132,6 +160,9 @@ final class BotModeModel: ObservableObject {
     ]
     #endif
     private let core = SharedBotStore()
+    private let profileID: String
+    private let notifications: AgentUserNotificationManager?
+    private let background: AgentBackgroundExecutionController?
     private let gateway: GatewayClient
     private let images: MarkdownImageLoader
     private var observation: AnyCancellable?
@@ -142,7 +173,11 @@ final class BotModeModel: ObservableObject {
     private let cacheQueue = DispatchQueue(label: "ai.dsh.bot-cache", qos: .utility)
     private let cacheURL: URL
 
-    init(gateway: GatewayClient, profileID: String = "bot-ui-test", images: MarkdownImageLoader? = nil) {
+    init(gateway: GatewayClient, profileID: String = "bot-ui-test", images: MarkdownImageLoader? = nil,
+         notifications: AgentUserNotificationManager? = nil, background: AgentBackgroundExecutionController? = nil) {
+        self.profileID = profileID
+        self.notifications = notifications
+        self.background = background
         uploads = FileUploadController(gatewayID: profileID)
         self.gateway = gateway
         self.images = images ?? MarkdownImageLoader()
@@ -187,6 +222,10 @@ final class BotModeModel: ObservableObject {
         if designFixture { snapshot = core.selectChat(id: id).snapshot; return }
         #endif
         apply(core.selectChat(id: id))
+    }
+    func openNotification(_ id: String) { apply(core.openNotification(chatId: id)) }
+    func notifyPendingRequests() {
+        for event in core.pendingNotifications() { notifications?.notifyBot(gatewayID: profileID, event: event) }
     }
     func setForeground(_ active: Bool) { apply(core.setForeground(active: active)) }
     func loadEarlier() { apply(core.loadEarlier()) }
@@ -319,7 +358,9 @@ final class BotModeModel: ObservableObject {
     private let imageNamespace = UUID().uuidString
     var viewportCacheScope: String { "bot:" + imageNamespace }
     func imageContext(chatID: String, message: BotChatMessage) -> WorkspaceMarkdownImageContext {
-        let refs = Dictionary(message.images.map { ("/__bot_image__/" + $0.attachmentId, $0) }, uniquingKeysWith: { first, _ in first })
+        let refs = Dictionary(message.images.map {
+            ("/__bot_image__/" + (message.stacksImages ? $0.galleryKey : $0.attachmentId), $0)
+        }, uniquingKeysWith: { first, _ in first })
         let sessionID = message.sessionId.isEmpty ? chatID : message.sessionId
         let load: @MainActor @Sendable (String, Bool) async throws -> Data = { [weak self] path, preview in
             guard let self else { throw CancellationError() }
@@ -407,6 +448,8 @@ final class BotModeModel: ObservableObject {
             return
         }
         #endif
+        for event in transition.notifications { notifications?.notifyBot(gatewayID: profileID, event: event) }
+        background?.updateBotWork(transition.hasActiveWork)
         saveTask?.cancel()
         saveTask = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(600)) } catch { return }
@@ -425,7 +468,7 @@ final class BotModeModel: ObservableObject {
             guard let id = request.correlationId else { continue }
             guard gateway.sendBotRequest(request.payload) else {
                 submittedFileIDs.removeValue(forKey: id)
-                snapshot = core.requestFailed(requestId: id, code: "not-connected").snapshot
+                apply(core.requestFailed(requestId: id, code: "not-connected"))
                 continue
             }
             timeouts[id]?.cancel()
@@ -508,7 +551,10 @@ struct BotModeView: View {
                 model.select(nil)
             }
         })) {
-            if let id = openedChat { BotPrivateChatView(model: model, chatID: id, filePreviewStore: filePreviewStore) }
+            if let id = openedChat { BotPrivateChatView(model: model, chatID: id, filePreviewStore: filePreviewStore).id(id) }
+        }
+        .onChangeCompat(of: model.snapshot.notificationChatId) { _, id in
+            if let id { openNotification(id) }
         }
         .onChangeCompat(of: openedChatExists) { _, exists in
             if !exists { openedChat = nil; model.select(nil) }
@@ -535,8 +581,18 @@ struct BotModeView: View {
         .task {
             model.setForeground(scenePhase == .active)
             model.activate()
+            if let id = model.snapshot.notificationChatId { openNotification(id) }
         }
         .onChangeCompat(of: scenePhase) { _, phase in model.setForeground(phase == .active) }
+    }
+
+    private func openNotification(_ id: String) {
+        showsSchedules = false
+        selectedRole = nil
+        showsRoster = false
+        newBot = false
+        conversationPicker = nil
+        open(id)
     }
 
     private func open(_ id: String) {
@@ -1048,14 +1104,25 @@ private struct BotPrivateChatView: View {
     private var voice: VoiceInputAdapter? { filePreviewStore?.voiceInput }
     private var draft: String { mentionDraft.text }
 
+    private var showsImageVoice: Bool { !pickedImages.isEmpty && voiceState?.supported == true }
+    private var canSubmit: Bool {
+        model.snapshot.connected && model.snapshot.writable && !model.snapshot.attachmentSending &&
+            !importingPhotos && !model.uploads.preparing && (model.uploads.drafts.isEmpty || model.uploads.canSend)
+    }
+
+    private func submitDraft() {
+        guard canSubmit, let requestID = model.send(mentionDraft.wireText(), displayText: mentionDraft.displayText(),
+                                                   images: pickedImages) else { return }
+        if !pickedImages.isEmpty || !model.uploads.drafts.isEmpty { submittedAttachment = requestID }
+        else { mentionDraft = BotMentions.shared.emptyDraft() }
+        focused = false
+    }
+
     private func submitVoiceTranscript(context: String, text: String) {
-        guard context == "bot-" + chatID, model.snapshot.selectedChatId == chatID, draft.isEmpty else { return }
-        if !hasDraft, !importingPhotos, model.snapshot.connected, model.snapshot.writable,
-           !model.snapshot.attachmentSending, model.send(text) != nil {
-            focused = false
-        } else {
-            mentionDraft = mentionDraft.replacingText(value: text)
-        }
+        guard context == "bot-" + chatID, model.snapshot.selectedChatId == chatID else { return }
+        let shouldSubmit = !hasDraft || !pickedImages.isEmpty
+        mentionDraft = mentionDraft.replacingText(value: text)
+        if shouldSubmit { submitDraft() }
     }
 
     private var mentionTrigger: BotMentionTrigger? {
@@ -1080,11 +1147,20 @@ private struct BotPrivateChatView: View {
 
     var body: some View {
         conversationNavigation
-            .onAppear { if model.snapshot.selectedChatId != chatID { model.select(chatID) } }
+            .onAppear {
+                if model.snapshot.selectedChatId != chatID { model.select(chatID) }
+                #if DEBUG
+                if ProcessInfo.processInfo.environment["DSH_BOT_DESIGN_STATE"] == "image-voice",
+                   let data = model.designImageData, pickedImages.isEmpty {
+                    appendPreparedImages([GatewayOutgoingImage(mediaType: "image/png", data: data)])
+                }
+                #endif
+            }
             .background {
                 if let voice {
                     BotVoiceBinding(voice: voice, chatID: chatID, focused: focused, draft: draft,
-                        snapshot: $voiceState, toast: $voiceToast, submit: submitVoiceTranscript) { mentionDraft = mentionDraft.replacingText(value: $0) }
+                        snapshot: $voiceState, toast: $voiceToast, submit: submitVoiceTranscript,
+                        focusEditor: { focused = true }) { mentionDraft = mentionDraft.replacingText(value: $0) }
                 }
             }
             .onChangeCompat(of: chatID) { _, id in
@@ -1093,6 +1169,8 @@ private struct BotPrivateChatView: View {
                 genuiDetail = nil
                 model.select(id)
             }
+            .onChangeCompat(of: pickedImages.map(\.id)) { _, _ in voice?.attachmentsChanged() }
+            .onChangeCompat(of: model.uploads.drafts.map(\.id)) { _, _ in voice?.attachmentsChanged() }
             .onChangeCompat(of: hasDraft) { _, filled in if filled { voice?.setVoiceMode(false) } }
             .onChangeCompat(of: model.snapshot.lastAttachmentAck) { _, ack in
                 if let ack, ack == submittedAttachment {
@@ -1170,6 +1248,7 @@ private struct BotPrivateChatView: View {
                         .allowsHitTesting(false).zIndex(3)
                 }
                 if let voiceState, voiceState.overlayVisible {
+                    VoiceTranscriptBackdrop(state: voiceState).allowsHitTesting(false).zIndex(2.5)
                     VoiceRipplePanel(state: voiceState)
                         .frame(height: geometry.size.height * VoiceInputInteraction.shared.OVERLAY_HEIGHT_FRACTION)
                         .allowsHitTesting(false).zIndex(3)
@@ -1456,6 +1535,43 @@ private struct BotPrivateChatView: View {
             .padding(.bottom, ConversationComposerChromeMetrics.bottomPadding(safeAreaInset: bottomSafeAreaInset))
     }
 
+    private var composerActions: some View {
+        HStack(spacing: 8) {
+            if showsImageVoice, let voice, let voiceState {
+                VoiceHoldInput(state: voiceState, voice: voice, onImageHold: { focused = false })
+                    .frame(width: 42, height: 42)
+                    .background {
+                        Image(systemName: "waveform").appFont(.system(size: 17, weight: .bold))
+                            .foregroundStyle(Color.primary).accessibilityHidden(true)
+                    }
+                    .background(Color.primary.opacity(0.07), in: Circle())
+                    .allowsHitTesting(canSubmit && (!voiceState.active || voiceState.inputBlocked))
+                    .opacity(canSubmit ? 1 : 0.45)
+            }
+            if let voice, let voiceState, voiceState.supported, !hasDraft {
+                Button {
+                    focused = voiceState.voiceMode
+                    voice.setVoiceMode(!voiceState.voiceMode)
+                } label: {
+                    Image(systemName: voiceState.voiceMode ? "keyboard" : "waveform")
+                        .appFont(.system(size: 17, weight: .bold)).foregroundStyle(.white)
+                        .frame(width: 42, height: 42)
+                        .background(colorScheme == .dark ? Color("BotSend") : DSHColor.ocean, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!model.snapshot.connected || !model.snapshot.writable || model.snapshot.attachmentSending)
+                .accessibilityLabel(voiceState.voiceMode ? String(localized: "切换到文字输入") : String(localized: "切换到语音输入"))
+            } else if hasDraft || colorScheme == .dark {
+                Button(action: submitDraft) {
+                    ConversationComposerSendIcon(fill: colorScheme == .dark ? Color("BotSend") : DSHColor.ocean)
+                }
+                .buttonStyle(.plain)
+                .disabled(!hasDraft || !canSubmit || voiceState?.active == true)
+                .accessibilityLabel("发送消息")
+            }
+        }.frame(height: 42)
+    }
+
     private var composerInput: some View {
         ComposerAttachmentStack(shown: focused || hasDraft,
             hasContent: !pickedImages.isEmpty || !model.uploads.drafts.isEmpty || model.uploads.preparing || importingPhotos) {
@@ -1483,7 +1599,7 @@ private struct BotPrivateChatView: View {
             }
         } content: {
             ComposerMorphLayout(expansion: focused ? 1 : 0, keepActionWhenCollapsed: hasDraft || voiceState?.supported == true || colorScheme == .dark,
-                                centerEditor: voiceState?.voiceMode == true) {
+                                centerEditor: voiceState?.voiceMode == true, actionWidth: showsImageVoice ? 92 : 42) {
                 Menu {
                     Button { requestCameraCapture() } label: {
                         Label { Text("相机") } icon: { Image("ComposerCamera") }
@@ -1522,36 +1638,7 @@ private struct BotPrivateChatView: View {
                     }
                 }
                 Spacer(minLength: 0)
-                ZStack {
-                    if let voice, let voiceState, voiceState.supported, !hasDraft {
-                        Button {
-                            focused = voiceState.voiceMode
-                            voice.setVoiceMode(!voiceState.voiceMode)
-                        } label: {
-                            Image(systemName: voiceState.voiceMode ? "keyboard" : "waveform")
-                                .appFont(.system(size: 17, weight: .bold)).foregroundStyle(.white)
-                                .frame(width: 42, height: 42)
-                                .background(colorScheme == .dark ? Color("BotSend") : DSHColor.ocean, in: Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(!model.snapshot.connected || !model.snapshot.writable || model.snapshot.attachmentSending)
-                        .accessibilityLabel(voiceState.voiceMode ? String(localized: "切换到文字输入") : String(localized: "切换到语音输入"))
-                    } else if hasDraft || colorScheme == .dark {
-                        Button {
-                            let includesAttachments = !pickedImages.isEmpty || !model.uploads.drafts.isEmpty
-                            guard let requestID = model.send(mentionDraft.wireText(), displayText: mentionDraft.displayText(),
-                                images: pickedImages) else { return }
-                            if includesAttachments { submittedAttachment = requestID }
-                            else { mentionDraft = BotMentions.shared.emptyDraft() }
-                            focused = false
-                        } label: { ConversationComposerSendIcon(fill: colorScheme == .dark ? Color("BotSend") : DSHColor.ocean) }
-                            .buttonStyle(.plain)
-                            .disabled(!hasDraft || !model.snapshot.connected || !model.snapshot.writable || importingPhotos ||
-                                model.uploads.preparing || model.snapshot.attachmentSending ||
-                                (!model.uploads.drafts.isEmpty && !model.uploads.canSend))
-                            .accessibilityLabel("发送消息")
-                    }
-                }.frame(width: 42, height: 42)
+                composerActions
             }.animation(.easeOut(duration: 0.22), value: focused)
         }
         .onChange(of: photos) { items in
@@ -1649,6 +1736,7 @@ private struct BotVoiceBinding: View {
     @Binding var snapshot: SharedVoiceInputSnapshot?
     @Binding var toast: String?
     let submit: (String, String) -> Void
+    let focusEditor: () -> Void
     let update: (String) -> Void
 
     var body: some View {
@@ -1673,6 +1761,7 @@ private struct BotVoiceBinding: View {
     private func open() {
         voice.output.stop()
         voice.onDraftUpdate = update
+        voice.onFocusEditor = focusEditor
         voice.onSubmitTranscript = submit
         voice.open(context: "bot-" + chatID, draft: draft)
         voice.keyboardChanged(focused)
@@ -1834,7 +1923,7 @@ private struct BotMessageRow: View {
                 VStack(alignment: user ? .trailing : .leading, spacing: 4) {
                     if room && !user && !message.name.isEmpty { Text(message.name).appFont(.system(size: 12)).foregroundStyle(.secondary) }
                     let parts = message.quoteParts
-                    if !parts.isEmpty {
+                    if !parts.isEmpty && !message.hasSentImageCaption {
                         SentReplyBubble(textParts: parts.map { GatewayTextPart(type: $0.type, text: $0.text) },
                             knownFiles: knownFiles, onOpenFile: onOpenFile,
                             fill: colorScheme == .dark ? Color("BotUserBubble") : nil,
@@ -1848,7 +1937,7 @@ private struct BotMessageRow: View {
                     } else if !message.genuiSegments.isEmpty {
                         genuiContent(imageContext: imageContext)
                     } else if parts.isEmpty || !images.isEmpty {
-                        chatBubble(user: user, text: parts.isEmpty ? message.text : nil, images: images, imageContext: imageContext)
+                        chatBubble(user: user, text: message.text, images: images, imageContext: imageContext)
                     }
                     if user, let time { timeLabel(time) }
                     if let delivery = message.delivery {
@@ -1893,38 +1982,111 @@ private struct BotMessageRow: View {
         }
     }
 
-    private func chatBubble(user: Bool, text: String?, images: [BotChatImage],
-                            imageContext: WorkspaceMarkdownImageContext?) -> some View {
+    @ViewBuilder private func chatBubble(user: Bool, text: String?, images: [BotChatImage],
+                                         imageContext: WorkspaceMarkdownImageContext?) -> some View {
         let isDark = colorScheme == .dark
         let bubble = bubbleShape
-        return VStack(alignment: .leading, spacing: 8) {
-            if let text {
-                if user {
+        let combined = message.hasSentImageCaption
+        if let text, images.isEmpty || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let layout = combined ? AnyLayout(SentMessageContentLayout(fitCaptionToImage: true))
+                                  : AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            layout {
+                if combined && !message.quoteParts.isEmpty {
+                    SentReplyContent(textParts: message.quoteParts.map { GatewayTextPart(type: $0.type, text: $0.text) },
+                        knownFiles: knownFiles, onOpenFile: onOpenFile,
+                        quoteFill: isDark ? Color("BotGlassTint") : nil)
+                } else if user {
                     Text(text).appFont(.system(size: 17)).lineSpacing(4).textSelection(.enabled)
-                } else if !text.isEmpty || images.isEmpty {
+                } else {
                     MarkdownContent(text.isEmpty ? String(localized: "交互卡片") : text,
                         knownFiles: knownFiles, onOpenFile: onOpenFile, textColor: Color("BotInk"))
                         .environment(\.workspaceMarkdownImageContext, imageContext)
                         .environment(\.messageQuoteAction, canQuoteText ? onReply : nil)
                 }
+                if combined { attachmentImages(images, context: imageContext) }
             }
-            if let imageContext {
-                ForEach(images, id: \.attachmentId) { ref in
-                    MarkdownAttachmentImage(url: URL(fileURLWithPath: "/__bot_image__/" + ref.attachmentId), context: imageContext)
-                        .accessibilityIdentifier("bot.image." + ref.attachmentId)
-                }
+            .padding(.horizontal, 14).padding(.vertical, 12)
+            .background(user ? (isDark ? Color("BotUserBubble") : DSHColor.userBubbleFill(isDark: false)) : agentFill, in: bubble)
+            .overlay {
+                if user && !isDark { bubble.strokeBorder(DSHColor.userBubbleEdge(isDark: false), lineWidth: 0.7) }
+            }
+            .foregroundStyle(user ? Color.primary : Color("BotInk"))
+        }
+        if !combined { attachmentImages(images, context: imageContext) }
+    }
+
+    @ViewBuilder private func attachmentImages(_ images: [BotChatImage], context imageContext: WorkspaceMarkdownImageContext?) -> some View {
+        if let imageContext, message.stacksImages {
+            BotSentImageStack(attachments: images.map {
+                GatewayImageAttachment(attachmentId: $0.galleryKey, mediaType: $0.mediaType, bytes: 0,
+                    width: Int($0.width), height: Int($0.height), name: $0.name)
+            }, context: imageContext)
+            .id(images.map(\.galleryKey))
+        } else if let imageContext {
+            ForEach(images, id: \.attachmentId) { ref in
+                MarkdownAttachmentImage(url: URL(fileURLWithPath: "/__bot_image__/" + ref.attachmentId), context: imageContext, previewLimit: 240)
+                    .accessibilityIdentifier("bot.image." + ref.attachmentId)
             }
         }
-        .padding(.horizontal, 14).padding(.vertical, 12)
-        .background(user ? (isDark ? Color("BotUserBubble") : DSHColor.userBubbleFill(isDark: false)) : agentFill, in: bubble)
-        .overlay {
-            if user && !isDark { bubble.strokeBorder(DSHColor.userBubbleEdge(isDark: false), lineWidth: 0.7) }
-        }
-        .foregroundStyle(user ? Color.primary : Color("BotInk"))
     }
 
     private var agentFill: Color {
         botPaletteColor(bubbleRGB)
+    }
+}
+
+private struct BotSentImageStack: View {
+    let attachments: [GatewayImageAttachment]
+    let context: WorkspaceMarkdownImageContext
+    @State private var thumbnails: [String: UIImage] = [:]
+    @State private var showingGallery = false
+
+    var body: some View {
+        SentImageStack(attachments: attachments, thumbnails: thumbnails) { showingGallery = true }
+            .background {
+                ForEach(attachments.prefix(3)) { image in
+                    Color.clear.task(id: image.id) {
+                        let url = URL(fileURLWithPath: "/__bot_image__/" + image.id)
+                        if let entry = try? await MarkdownImageRenderCache.shared.load(url: url, context: context),
+                           !Task.isCancelled { thumbnails[image.id] = entry.image }
+                    }
+                }
+            }
+            .fullScreenCover(isPresented: $showingGallery) {
+                BotSentImageGallery(attachments: attachments, context: context)
+            }
+    }
+}
+
+private struct BotSentImageGallery: View {
+    let attachments: [GatewayImageAttachment]
+    let context: WorkspaceMarkdownImageContext
+    @State private var selected = ""
+    @State private var originals: [String: MarkdownImageAsset] = [:]
+    @State private var failed: Set<String> = []
+    @State private var retry = 0
+
+    var body: some View {
+        AttachmentGallery(attachments: attachments, initialID: attachments[0].id,
+            imageData: { originals[$0]?.data },
+            imageError: { failed.contains($0) ? String(localized: "图片加载失败") : nil },
+            onRetry: { failed.remove($0.id); retry += 1 },
+            exportDocument: originals[selected], onVisibleImageChanged: { selected = $0 }, showsImageCount: true)
+            .task(id: "\(retry):\(selected)") {
+                guard let index = attachments.firstIndex(where: { $0.id == selected }) else { return }
+                // 优先取当前原图，只保留相邻页，避免一次下载整组大图。
+                let ids = [index, index + 1, index - 1].filter { attachments.indices.contains($0) }.map { attachments[$0].id }
+                originals = originals.filter { ids.contains($0.key) }
+                for id in ids where originals[id] == nil && !failed.contains(id) {
+                    guard !Task.isCancelled else { return }
+                    let path = "/__bot_image__/" + id
+                    do {
+                        let data = try await (context.loadOriginal ?? context.load)(path)
+                        try Task.checkCancellation()
+                        originals[id] = try MarkdownImageAsset(data: data, url: URL(fileURLWithPath: path))
+                    } catch { if !Task.isCancelled { failed.insert(id) } }
+                }
+            }
     }
 }
 
@@ -2226,7 +2388,7 @@ struct BotDesignPreviewHarness: View {
     init() {
         let domain = "bot-design-preview-\(UUID().uuidString)"
         let isolated = UserDefaults(suiteName: domain)!
-        isolated.set(true, forKey: "app.bot-mode")
+        isolated.set(ProcessInfo.processInfo.environment["DSH_BOT_NOTIFICATION_TEST"] != "1", forKey: "app.bot-mode")
         defaults = isolated
         _hosts = StateObject(wrappedValue: MultiGatewayStore(defaults: isolated, credentials: BotTestCredentials()))
     }
@@ -2239,13 +2401,30 @@ struct BotDesignPreviewHarness: View {
             .task {
                 await hosts.waitUntilReady()
                 hosts.activeStore.botMode.loadDesignFixture()
+                if ProcessInfo.processInfo.environment["DSH_BOT_DESIGN_STATE"] == "image-voice" {
+                    hosts.activeStore.gateway.installConnectedTransportForTesting()
+                    hosts.activeStore.voiceInput.hello(["speech-input-v1"])
+                }
                 if ProcessInfo.processInfo.environment["DSH_BOT_DESIGN_STATE"] == "bubble-widths" {
                     // 在无网络的气泡样例中验证朗读和暂停状态，不发送真实语音请求。
                     hosts.activeStore.gateway.installConnectedTransportForTesting()
                     hosts.activeStore.voiceInput.output.connection(true)
                 }
+                if ProcessInfo.processInfo.environment["DSH_BOT_NOTIFICATION_TEST"] == "1" {
+                    simulateNotification("chief")
+                }
                 ready = true
             }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
+            if ProcessInfo.processInfo.environment["DSH_BOT_NOTIFICATION_TEST"] == "1" {
+                simulateNotification("room")
+            }
+        }
+    }
+
+    private func simulateNotification(_ chat: String) {
+        AgentUserNotificationManager.shared.requestSessionRoute(
+            AgentNotificationSessionRoute(gatewayID: hosts.activeStore.gatewayLocalID, sessionID: chat, isBot: true))
     }
 }
 
@@ -2270,6 +2449,14 @@ struct BotModeUITestHarness: View {
                 guard ProcessInfo.processInfo.environment["DSH_BOT_UI_TEST_URL"] == "http://127.0.0.1:3098",
                       let url = URL(string: "http://127.0.0.1:3098/mgw/pair") else { return }
                 do {
+                    // 需要网页登录的隔离主机由测试端预先生成一次性配对响应，不把网页登录凭据交给应用。
+                    let cached = URL.cachesDirectory.appendingPathComponent("bot-qa-pair.json")
+                    if let data = try? Data(contentsOf: cached) {
+                        try FileManager.default.removeItem(at: cached)
+                        let response = try JSONDecoder().decode(BotTestPairing.self, from: data)
+                        try model.pairForUITest(response.qrPayload)
+                        return
+                    }
                     var request = URLRequest(url: url)
                     request.httpMethod = "POST"
                     request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -2736,28 +2923,48 @@ private struct BotMemberSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var role: BotRoleSelection?
 
+    @ViewBuilder
+    private func groupAvatar(_ room: BotChat) -> some View {
+        let avatar = BotAvatar(chat: room, roster: model.snapshot.chats, size: 80)
+        if model.snapshot.canChangeRoomAvatar {
+            let saving = photo != nil || (model.snapshot.roomAvatarSaving && model.snapshot.roomSavingId == roomID)
+            Menu {
+                Button { picking = true } label: { Label("从相册选择", systemImage: "photo") }
+                if room.image != nil || room.imageRef != nil {
+                    Button("恢复默认头像") { model.setRoomAvatar(roomID, image: nil) }
+                }
+            } label: {
+                avatar.overlay(alignment: .bottomTrailing) {
+                    ZStack {
+                        Circle().fill(Color.accentColor)
+                        if saving {
+                            ProgressView().controlSize(.small).tint(.white)
+                        } else {
+                            Image(systemName: "camera.fill").font(.system(size: 13)).foregroundStyle(.white)
+                        }
+                    }
+                    .frame(width: 26, height: 26)
+                    .overlay(Circle().stroke(Color(uiColor: .systemGroupedBackground), lineWidth: 2))
+                    .offset(x: 3, y: 3)
+                }
+                .contentShape(Rectangle())
+            }
+            .menuStyle(.button).buttonStyle(.plain)
+            .disabled(saving || model.snapshot.roomSavingId != nil)
+            .accessibilityLabel("群头像")
+            .accessibilityIdentifier("bot.room.avatar")
+        } else {
+            avatar.accessibilityHidden(false).accessibilityElement(children: .ignore)
+                .accessibilityLabel("群头像")
+                .accessibilityIdentifier("bot.room.avatar.static")
+        }
+    }
+
     var body: some View {
         NavigationStack {
             List {
                 if let room {
                     Section {
-                        if model.snapshot.canChangeRoomAvatar {
-                            Menu {
-                                Button { picking = true } label: { Label("从相册选择", systemImage: "photo") }
-                                if room.image != nil || room.imageRef != nil {
-                                    Button("恢复默认头像") { model.setRoomAvatar(roomID, image: nil) }
-                                }
-                            } label: {
-                                HStack {
-                                    Text("群头像")
-                                    Spacer()
-                                    if photo != nil { ProgressView() }
-                                    BotAvatar(chat: room, roster: model.snapshot.chats, size: 44)
-                                    Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
-                                }.foregroundStyle(.primary).contentShape(Rectangle())
-                            }.menuStyle(.button).buttonStyle(.plain)
-                                .accessibilityIdentifier("bot.room.avatar")
-                        }
                         Button { renamingRoom = room } label: {
                             HStack {
                                 Text("群名称").fixedSize(horizontal: true, vertical: false)
@@ -2768,7 +2975,15 @@ private struct BotMemberSheet: View {
                                 }
                             }.foregroundStyle(.primary).contentShape(Rectangle())
                         }.disabled(!model.snapshot.canRenameRoom).accessibilityIdentifier("bot.room.name")
-                    }.disabled(model.snapshot.roomSavingId != nil || photo != nil)
+                    } header: {
+                        groupAvatar(room).frame(maxWidth: .infinity).padding(.bottom, 12)
+                    } footer: {
+                        if model.snapshot.roomRenameNeedsUpdate {
+                            Text("请更新并重启主机端网关，然后重新连接。")
+                                .accessibilityIdentifier("bot.room.gateway-update")
+                        }
+                    }
+                    .disabled(model.snapshot.roomSavingId != nil || photo != nil)
                 }
                 Section("群成员") {
                     ForEach((room?.memberIds ?? []).compactMap { id in model.snapshot.chats.first { $0.id == id } }, id: \.id) { member in

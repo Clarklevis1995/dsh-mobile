@@ -8,14 +8,18 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlin.io.encoding.Base64
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.ln
 import kotlin.random.Random
 
 private const val WAVEFORM_HISTORY_SIZE = 45
 private const val WAVEFORM_TRIGGER_LEVEL = 0.08f
-private const val RECORDING_WARNING_SECONDS = 10
 private const val SECONDS_PER_MINUTE = 60
+private const val SWIPE_DISTANCE = 64f
+private const val PREVIEW_INTERVAL_MS = 1_300L
+private const val PREVIEW_TIMEOUT_MS = 8_000L
+private const val MAX_PREVIEW_INTERVAL_MS = 5_000L
 
 /** 两端只渲染此状态；识别流程、音量归一化与草稿冲突策略只有一份。 */
 data class SharedVoiceInputSnapshot(
@@ -35,6 +39,8 @@ data class SharedVoiceInputSnapshot(
     val recordingSeconds: Double = 0.0,
     val recordingLimitSeconds: Double = VoiceAudioFormat.MAX_DURATION_SECONDS,
     val cancelArmed: Boolean = false,
+    val editArmed: Boolean = false,
+    val liveTranscript: String = "",
     val error: UiMessage? = null,
     val pendingTranscript: String? = null,
 ) {
@@ -47,21 +53,15 @@ data class SharedVoiceInputSnapshot(
     val inputBlocked: Boolean get() = phase in setOf("authorizing", "starting", "recording")
     val touchPending: Boolean get() = phase == "priming"
     val recording: Boolean get() = phase in setOf("authorizing", "starting", "recording", "stopping")
-    val remainingRecordingSeconds: Double get() = (recordingLimitSeconds - recordingSeconds).coerceAtLeast(0.0)
-    val recordingLimitApproaching: Boolean get() = phase == "recording" && remainingRecordingSeconds <= RECORDING_WARNING_SECONDS
-    val recordingTimeLabel: String get() = "${clock(recordingSeconds.toInt())} / ${clock(ceil(recordingLimitSeconds).toInt())}"
-
-    private fun clock(seconds: Int): String =
-        "${seconds / SECONDS_PER_MINUTE}:${(seconds % SECONDS_PER_MINUTE).toString().padStart(2, '0')}"
 
     /** 蒙层外不显示状态行；为 null 时平台不渲染。 */
     val status: UiMessage? get() =
         when {
             !overlayVisible -> null
             cancelArmed -> UiMessage("voice.status.releaseToCancel")
+            editArmed -> UiMessage("voice.status.releaseToEdit")
             phase == "authorizing" -> UiMessage("voice.status.authorizing")
             phase == "starting" -> UiMessage("voice.status.starting")
-            recordingLimitApproaching -> UiMessage("voice.status.limitApproaching")
             phase == "recording" -> UiMessage("voice.status.recording")
             preparing -> UiMessage("voice.status.preparing")
             else -> error
@@ -74,6 +74,7 @@ data class VoiceHardwareEffect(
     val discard: Boolean = false,
     val message: UiMessage? = null,
     val delayMilliseconds: Long = 0,
+    val previewBytes: Int = 0,
 )
 
 data class SharedVoiceInputTransition(
@@ -109,6 +110,13 @@ class SharedVoiceInputStore {
     private var phaseStartedAt = 0L
     private var stopWhenCaptureStarts = false
     private var captureReady = false
+    private var sendOnRelease = false
+    private var holdingWithImages = false
+    private var lastPreviewAt = 0L
+    private var previewDirty = false
+    private var readingPreview = false
+    private var previewId: String? = null
+    private var pendingFinal: GatewayRequest? = null
     private var maxAudioBytes = VoiceAudioFormat.MAX_CAPTURE_BYTES
     private var maxDurationSeconds = VoiceAudioFormat.MAX_DURATION_SECONDS
 
@@ -169,6 +177,11 @@ class SharedVoiceInputStore {
         )
     }
 
+    // 附件与文字同属一份草稿。识别期间增删附件时，结果只能由用户手动插入。
+    fun attachmentsChanged() {
+        if (state.active) draftRevision++
+    }
+
     fun draftChanged(value: String): SharedVoiceInputTransition {
         if (draft != value) {
             draft = value
@@ -180,6 +193,7 @@ class SharedVoiceInputStore {
 
     /** 输入方式由共享层持有；退出语音态只取消持有中的录音，后台转写仍可回填草稿。 */
     fun setVoiceMode(enabled: Boolean): SharedVoiceInputTransition {
+        if (!enabled) sendOnRelease = false
         if (state.voiceMode == enabled) return result()
         val cancelled = if (!enabled && (state.inputBlocked || state.touchPending)) cancel() else result()
         state = state.copy(voiceMode = enabled, keyboardVisible = if (enabled) false else state.keyboardVisible)
@@ -236,6 +250,10 @@ class SharedVoiceInputStore {
         stopWhenCaptureStarts = false
         captureReady = false
         recordingId = id()
+        holdingWithImages = false
+        sendOnRelease = false
+        lastPreviewAt = nowMilliseconds
+        resetPreview()
         phaseStartedAt = nowMilliseconds
         originalDraft = draft
         originalRevision = draftRevision
@@ -251,6 +269,8 @@ class SharedVoiceInputStore {
                 waveformActive = false,
                 recordingSeconds = 0.0,
                 cancelArmed = false,
+                editArmed = false,
+                liveTranscript = "",
                 pendingTranscript = null,
             )
     }
@@ -277,8 +297,22 @@ class SharedVoiceInputStore {
     /** 短按或原生手势失败只丢弃预采集，不影响已经确认的长按或后台转写。 */
     fun touchFinished(): SharedVoiceInputTransition = if (state.touchPending) cancel() else result()
 
-    fun press(nowMilliseconds: Long): SharedVoiceInputTransition {
-        if (!state.voiceMode) return result()
+    fun shortImagePress(): SharedVoiceInputTransition =
+        if (state.active) result() else result(
+            effects = listOf(VoiceHardwareEffect("showToast", message = UiMessage("voice.tooShort"))),
+        )
+
+    /** 图片旁的长按属于一次性录音，保留文字编辑器和已有的说明、引用。 */
+    fun pressWithImages(nowMilliseconds: Long): SharedVoiceInputTransition {
+        if (state.active) return result()
+        state = state.copy(keyboardVisible = false)
+        return startHold(nowMilliseconds, withImages = true)
+    }
+
+    fun press(nowMilliseconds: Long): SharedVoiceInputTransition =
+        if (state.voiceMode) startHold(nowMilliseconds, withImages = false) else result()
+
+    private fun startHold(nowMilliseconds: Long, withImages: Boolean): SharedVoiceInputTransition {
         if (state.touchPending) {
             state = state.copy(phase = if (captureReady) "recording" else "starting")
             phaseStartedAt = nowMilliseconds
@@ -299,6 +333,7 @@ class SharedVoiceInputStore {
             return result()
         }
         beginCapture("authorizing", nowMilliseconds)
+        holdingWithImages = withImages
         return result(
             effects =
                 listOf(
@@ -375,6 +410,8 @@ class SharedVoiceInputStore {
             } else {
                 0f
             }
+        // 波形阈值只控制动画。低音量、停顿后的新音频和慢请求期间的尾音都标记为待预览。
+        if (rms.isFinite() && rms > 0f) previewDirty = true
         val weight = if (normalized > state.level) 0.55f else 0.18f
         val smoothed = state.level + (normalized - state.level) * weight
         // 首次有效声音后保持波形到本次录音结束；停顿只降低振幅，不再退回自由粒子。
@@ -387,33 +424,42 @@ class SharedVoiceInputStore {
         return result()
     }
 
-    fun pointerMoved(verticalDistance: Float): SharedVoiceInputTransition {
-        if (state.phase !in setOf("authorizing", "starting", "recording")) return result()
-        val armed = verticalDistance < -64f
-        if (armed == state.cancelArmed) return result()
-        state = state.copy(cancelArmed = armed)
-        return result(effects = if (armed) listOf(VoiceHardwareEffect("hapticCancel")) else emptyList())
+    fun pointerMoved(verticalDistance: Float) = drag(0f, verticalDistance)
+
+    fun drag(horizontal: Float, vertical: Float): SharedVoiceInputTransition {
+        if (!state.overlayVisible) return result()
+        // 斜向上滑时优先取消；回到原位可撤销选择。
+        val cancel = vertical < -SWIPE_DISTANCE && -vertical >= abs(horizontal)
+        val edit = !cancel && abs(horizontal) >= SWIPE_DISTANCE
+        if (cancel == state.cancelArmed && edit == state.editArmed) return result()
+        state = state.copy(cancelArmed = cancel, editArmed = edit)
+        return result(effects = if (cancel || edit) listOf(VoiceHardwareEffect("hapticCancel")) else emptyList())
     }
 
     fun release(nowMilliseconds: Long): SharedVoiceInputTransition {
         if (state.phase !in setOf("authorizing", "starting", "recording")) return result()
         val finished = finishHold(nowMilliseconds)
+        sendOnRelease = state.phase == "stopping" && !state.editArmed &&
+            (holdingWithImages || (state.voiceMode && originalDraft.isEmpty()))
         return finished.copy(effects = listOf(VoiceHardwareEffect("hapticRelease")) + finished.effects)
     }
 
     // 自动达到录音上限也结束录音，但不伪造一次用户松手的触感。
     private fun finishHold(nowMilliseconds: Long): SharedVoiceInputTransition {
         if (state.phase == "authorizing" || state.cancelArmed) return cancel()
+        resetPreview()
+        state = state.copy(liveTranscript = "")
+        val stopPreview = cancelPreview()
         if (state.phase == "starting") {
             stopWhenCaptureStarts = true
             state = state.copy(phase = "stopping", level = 0f, waveformActive = false)
             phaseStartedAt = nowMilliseconds
-            return result()
+            return result(requests = stopPreview)
         }
         if (state.phase != "recording") return result()
         state = state.copy(phase = "stopping", level = 0f, waveformActive = false)
         phaseStartedAt = nowMilliseconds
-        return result(effects = listOf(stopCapture(requireNotNull(recordingId))))
+        return result(requests = stopPreview, effects = listOf(stopCapture(requireNotNull(recordingId))))
     }
 
     private fun stopCapture(id: String) =
@@ -437,14 +483,10 @@ class SharedVoiceInputStore {
             return fail(UiMessage("voice.recordingInvalid"))
         }
         // 到达上限的硬件回调可能多出一个采样窗口，统一裁到公布的限制。
-        val allowedBytes =
-            minOf(
-                maxAudioBytes - VoiceAudioFormat.WAV_HEADER_BYTES,
-                (maxDurationSeconds * VoiceAudioFormat.BYTES_PER_SECOND).toInt(),
-            ).coerceAtLeast(0) / 2 * 2
+        val allowedBytes = allowedPcmBytes()
         val pcm = capturedPcm.copyOf(minOf(capturedPcm.size, allowedBytes))
         if (pcm.size < VoiceAudioFormat.MIN_PCM_BYTES) return fail(UiMessage("voice.recordingLimitTooSmall"))
-        val wav = VoiceAudioFormat.wav(VoiceAudioFormat.prepareRecognitionPcm(pcm, allowedBytes))
+        val finalRequest = transcribe(id, VoiceAudioFormat.recognitionAudio(pcm, allowedBytes))
         phaseStartedAt = nowMilliseconds
         state =
             state.copy(
@@ -452,16 +494,54 @@ class SharedVoiceInputStore {
                 recordingSeconds =
                     pcm.size / VoiceAudioFormat.BYTES_PER_SECOND.toDouble(),
             )
-        return result(
-            listOf(
-                request("speech-transcribe", id) {
-                    put("audioBase64", Base64.encode(wav))
-                    recordedProvider?.let { put("providerId", it) }
-                    recordedLanguage?.let { put("language", it) }
-                },
-            ),
-            effects = listOf(VoiceHardwareEffect("releaseCapture"))
-        )
+        // 每个连接只允许一个转写请求。取消回执可能先于预览任务退出，等原请求结束再发整段。
+        if (previewId != null) pendingFinal = finalRequest
+        return result(requests = if (pendingFinal == null) listOf(finalRequest) else emptyList(),
+            effects = listOf(VoiceHardwareEffect("releaseCapture")))
+    }
+
+    private fun allowedPcmBytes() = minOf(
+        maxAudioBytes - VoiceAudioFormat.WAV_HEADER_BYTES,
+        (maxDurationSeconds * VoiceAudioFormat.BYTES_PER_SECOND).toInt(),
+    ).coerceAtLeast(0) / 2 * 2
+
+    private fun transcribe(token: String, audio: String) = request("speech-transcribe", token) {
+        put("audioBase64", audio)
+        recordedProvider?.let { put("providerId", it) }
+        recordedLanguage?.let { put("language", it) }
+    }
+
+    private fun cancelPreview() = listOfNotNull(previewId?.let { target ->
+        request("speech-cancel") { put("targetRequestId", target) }
+    })
+
+    private fun resetPreview() {
+        readingPreview = false
+        previewDirty = false
+    }
+
+    fun previewCaptured(id: String, pcmBase64: String): SharedVoiceInputTransition =
+        previewReady(id, VoiceAudioFormat.previewAudio(pcmBase64, allowedPcmBytes()))
+
+    /** 录音从起点到快照时刻，整段共用同一个上下文。平台在后台准备音频，回主线程后再验证录音归属。 */
+    fun previewReady(id: String, audio: String?): SharedVoiceInputTransition {
+        if (!readingPreview || id != recordingId || state.phase != "recording") return result()
+        readingPreview = false
+        if (state.cancelArmed || audio == null) return result()
+        val token = id()
+        previewId = token
+        return result(listOf(transcribe(token, audio).copy(timeoutMilliseconds = PREVIEW_TIMEOUT_MS)))
+    }
+
+    private fun finishPreview(text: String?): SharedVoiceInputTransition {
+        previewId = null
+        // 每次回包都是完整假设，允许改写开头、缩短文本或纠正标点。空回包和超时保留上次有效预览。
+        if (state.phase == "recording" && !text.isNullOrBlank()) {
+            state = state.copy(liveTranscript = text.trim())
+        }
+        val finalRequest = pendingFinal
+        pendingFinal = null
+        return result(requests = listOfNotNull(finalRequest))
     }
 
     fun tick(nowMilliseconds: Long): SharedVoiceInputTransition {
@@ -473,11 +553,28 @@ class SharedVoiceInputStore {
             if (state.recordingSeconds >= state.recordingLimitSeconds) {
                 val finished = finishHold(nowMilliseconds)
                 if (finished.snapshot.phase != "stopping") return finished
+                val seconds = ceil(state.recordingLimitSeconds).toInt()
+                val limit = "${seconds / SECONDS_PER_MINUTE}:${(seconds % SECONDS_PER_MINUTE).toString().padStart(2, '0')}"
                 return finished.copy(
                     effects = finished.effects +
-                        VoiceHardwareEffect("showToast", message = UiMessage("voice.limitReached"))
+                        VoiceHardwareEffect("showToast", message = UiMessage("voice.limitReached", listOf(limit)))
                 )
             }
+            // 长录音逐渐降低整段上传频率。最多一个在途请求和一个待更新标记，不排队重放中间快照。
+            val interval = ((nowMilliseconds - startedAt) / 10).coerceIn(PREVIEW_INTERVAL_MS, MAX_PREVIEW_INTERVAL_MS)
+            if (previewDirty && !state.cancelArmed && !readingPreview && previewId == null &&
+                nowMilliseconds - lastPreviewAt >= interval) {
+                lastPreviewAt = nowMilliseconds
+                readingPreview = true
+                previewDirty = false
+                return result(effects = listOf(VoiceHardwareEffect("preview", requireNotNull(recordingId),
+                    previewBytes = allowedPcmBytes())))
+            }
+        }
+        if (previewId != null && nowMilliseconds - lastPreviewAt >= PREVIEW_TIMEOUT_MS + 500) {
+            val stop = if (state.phase == "recording") cancelPreview() else emptyList()
+            val finished = finishPreview(null)
+            return finished.copy(requests = stop + finished.requests)
         }
         val timeout = if (state.phase == "transcribing") 180_000 else 30_000
         if (state.active && state.phase != "recording" &&
@@ -543,11 +640,16 @@ class SharedVoiceInputStore {
     }
 
     private fun acceptTranscript(frame: JsonObject): SharedVoiceInputTransition {
-        if (frame.voiceString("requestId") != recordingId || state.phase != "transcribing") return result()
+        val requestId = frame.voiceString("requestId") ?: return result()
+        if (requestId == previewId) return finishPreview(frame.voiceString("text"))
+        if (requestId != recordingId || state.phase != "transcribing" || pendingFinal != null) return result()
         val text = frame.voiceString("text")?.trim().orEmpty()
         recordingId = null // 终态帧已结束远程任务，无需再向主机发送取消。
         if (text.isEmpty()) return noSpeech()
         val update = if (originalRevision == draftRevision) appendToDraft(originalDraft, text) else null
+        val target = contextId?.takeIf { sendOnRelease && update != null && !state.keyboardVisible }
+        val edit = state.editArmed && update != null
+        sendOnRelease = false
         state =
             state.copy(
                 phase = "idle",
@@ -555,14 +657,16 @@ class SharedVoiceInputStore {
                 level = 0f,
                 waveformActive = false,
                 cancelArmed = false,
+                editArmed = false,
                 pendingTranscript = text.takeIf { update == null },
             )
-        // 识别结果只回填草稿，由用户确认或编辑后再发送。
-        if (update != null) draftChanged(update)
+        if (update != null && target == null) draftChanged(update)
         return SharedVoiceInputTransition(
             snapshot = state,
-            effects = listOf(VoiceHardwareEffect("stopTicker"), VoiceHardwareEffect("releaseCapture")),
+            effects = listOfNotNull(VoiceHardwareEffect("stopTicker"), VoiceHardwareEffect("releaseCapture"),
+                if (edit) VoiceHardwareEffect("focusEditor") else null),
             draftUpdate = update,
+            submitContext = target,
         )
     }
 
@@ -571,6 +675,7 @@ class SharedVoiceInputStore {
         message: UiMessage?,
     ): SharedVoiceInputTransition {
         if (requestId == null) return result()
+        if (requestId == previewId) return finishPreview(null)
         if (requestId == recordingId) {
             recordingId = null
             return fail(message ?: UiMessage("voice.recognitionFailed"))
@@ -625,7 +730,9 @@ class SharedVoiceInputStore {
     fun cancel(): SharedVoiceInputTransition {
         val token = recordingId
         val requests =
-            if (token != null && state.phase == "transcribing" &&
+            if (previewId != null) {
+                if (state.phase == "recording") cancelPreview() else emptyList()
+            } else if (token != null && state.phase == "transcribing" &&
                 state.connected
             ) {
                 listOf(request("speech-cancel") { put("targetRequestId", token) })
@@ -633,9 +740,14 @@ class SharedVoiceInputStore {
                 emptyList()
             }
         recordingId = null
+        resetPreview()
+        previewId = null
+        pendingFinal = null
+        sendOnRelease = false
         stopWhenCaptureStarts = false
         captureReady = false
-        state = state.copy(phase = "idle", level = 0f, waveformActive = false, cancelArmed = false)
+        state = state.copy(phase = "idle", level = 0f, waveformActive = false, cancelArmed = false,
+            editArmed = false, liveTranscript = "")
         val effects =
             listOfNotNull(
                 token?.let { VoiceHardwareEffect("stop", it, true) },

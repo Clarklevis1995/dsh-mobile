@@ -72,24 +72,17 @@ internal fun ConnectorsContent(
                 Icon(painterResource(R.drawable.ic_chevron_right), null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        Text(appText("本机能力"), Modifier.padding(start = 16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
-        ConnectorGroup {
-            (connectors?.modules ?: listOf("calendar", "reminders", "location", "photos", "music", "alarms")).forEachIndexed { index, module ->
-                if (index > 0) HorizontalDivider(Modifier.padding(start = 66.dp, end = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    ConnectorIcon(module)
-                    Spacer(Modifier.width(12.dp))
-                    Text(connectorModuleTitle(module), Modifier.weight(1f), style = SettingsTypography.item)
-                    DshSwitch(checked = connectors?.isOn(module) == true, enabled = connectors?.supported(module) == true && !connectors.syncing && enabling == null,
-                        onCheckedChange = { value ->
-                            if (connectors != null) {
-                                val missing = connectors.platform.permissions(module).filter {
-                                    ContextCompat.checkSelfPermission(context, it) != android.content.pm.PackageManager.PERMISSION_GRANTED
-                                }
-                                if (!value || missing.isEmpty()) connectors.setEnabled(module, value)
-                                else { enabling = module; permission.launch(connectors.platform.permissions(module)) }
-                            }
-                        }, modifier = Modifier.testTag("connector-toggle-$module").semantics { contentDescription = connectorModuleTitle(module) })
+        ConnectorSection(appText("本机能力"),
+            connectors?.modules ?: listOf("calendar", "reminders", "location", "photos", "music", "alarms"),
+            connectors, enabling == null
+        ) { module, value ->
+            if (connectors != null) {
+                val permissions = connectors.platform.permissions(module)
+                if (!value || permissions.all { ContextCompat.checkSelfPermission(context, it) == android.content.pm.PackageManager.PERMISSION_GRANTED }) {
+                    connectors.setEnabled(module, value)
+                } else {
+                    enabling = module
+                    permission.launch(permissions)
                 }
             }
         }
@@ -113,6 +106,40 @@ internal fun ConnectorRegistrationPolling(connectors: AndroidDeviceConnectors?) 
     LaunchedEffect(connectors, lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) { connectors?.refreshRegistrationStatus(); delay(10_000) }
+        }
+    }
+}
+
+@Composable
+private fun ConnectorSection(
+    title: String,
+    modules: List<String>,
+    connectors: AndroidDeviceConnectors?,
+    enabled: Boolean,
+    onToggle: (String, Boolean) -> Unit
+) {
+    Text(title, Modifier.padding(start = 16.dp, top = 12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
+        style = MaterialTheme.typography.bodyMedium)
+    ConnectorGroup {
+        modules.forEachIndexed { index, module ->
+            if (index > 0) HorizontalDivider(Modifier.padding(start = 64.dp, end = 16.dp),
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            Row(Modifier.fillMaxWidth().heightIn(min = 76.dp).padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                ConnectorIcon(module, 36.dp)
+                Spacer(Modifier.width(12.dp))
+                val label = connectorModuleTitle(module)
+                Text(label, Modifier.weight(1f).padding(end = 8.dp), style = SettingsTypography.item)
+                DshSwitch(
+                    checked = connectors?.isOn(module) == true,
+                    enabled = connectors?.supported(module) == true && !connectors.syncing && enabled,
+                    wideTrack = true,
+                    activeColor = if (isSystemInDarkTheme()) Color(0xFF30D158) else Color(0xFF34C759),
+                    inactiveColor = if (isSystemInDarkTheme()) Color(0xFF636366) else Color(0xFFC7C7CC),
+                    onCheckedChange = { onToggle(module, it) },
+                    modifier = Modifier.testTag("connector-toggle-$module").semantics { contentDescription = label }
+                )
+            }
         }
     }
 }
@@ -153,7 +180,8 @@ private fun ConnectorGroup(content: @Composable ColumnScope.() -> Unit) {
 
 internal fun connectorModuleTitle(module: String) = appText(when (module) {
     "calendar" -> "日历"; "reminders" -> "提醒事项"; "location" -> "位置"; "photos" -> "照片"
-    "music" -> "音乐"; "alarms" -> "闹钟"; else -> module
+    "music" -> "音乐"; "alarms" -> "闹钟"
+    else -> module
 })
 
 @Composable

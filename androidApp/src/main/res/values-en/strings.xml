@@ -9,6 +9,7 @@
     <string name="gateway_disconnect_action">Disconnect</string>
     <string name="agent_alert_notification_channel">Agent alerts</string>
     <string name="agent_alert_notification_channel_description">Questions, approval requests and task results</string>
+    <string name="bot_message_notification_title">New message</string>
     <string name="agent_question_notification_title">Answer required</string>
     <string name="agent_question_notification_detail">%1$s: %2$s</string>
     <string name="agent_question_notification_generic">%1$s: The agent is waiting for your answer or selection</string>

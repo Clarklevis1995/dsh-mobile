@@ -67,15 +67,15 @@ internal fun ConnectorStatusScreen(connectors: AndroidDeviceConnectors?, onBack:
                     }
                     StatusCard(card, ink) {
                         Row(Modifier.fillMaxWidth().heightIn(min = rowHeight).testTag("connector-registration-status")
-                            .padding(horizontal = 20.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            StatusIndicatorDot(registrationColor(state), Modifier.size(8.dp))
-                            Spacer(Modifier.width(9.dp))
+                            .padding(horizontal = 20.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text(registrationTitle(state), Modifier.weight(1f), style = itemStyle)
                             if (connectors?.checkingRegistration == true || state == ConnectorRegistrationState.REGISTERING) {
                                 CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = secondary)
                             }
+                            StatusIndicatorDot(registrationColor(state), Modifier.size(8.dp))
                         }
-                        HorizontalDivider(Modifier.padding(start = 37.dp, end = 20.dp), thickness = (1f / 3).dp,
+                        HorizontalDivider(Modifier.padding(horizontal = 20.dp), thickness = (1f / 3).dp,
                             color = if (dark) Color(0xFF38383A) else Color(0xFFE5E5EA))
                         if (state == ConnectorRegistrationState.REGISTERED && connectors != null) {
                             Row(Modifier.fillMaxWidth().heightIn(min = rowHeight).testTag("connector-confirmed-count")

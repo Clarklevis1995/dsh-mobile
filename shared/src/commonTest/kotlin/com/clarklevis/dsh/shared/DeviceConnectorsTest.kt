@@ -9,6 +9,23 @@ class DeviceConnectorsTest {
     private val connectors = SharedDeviceConnectors()
 
     @Test
+    fun computerPreviewFollowsGatewayWithoutPhoneRegistration() {
+        val video = "computer-video-v1"
+        for (updates in listOf("computer-video-permissions-v1", "computer-connectors-v1")) {
+            val on = connectors.computerPreviewPolicy(listOf(updates, video))
+            assertEquals(true, on.allowsPreview(reported = false, granted = false))
+            assertEquals(false, on.allowsPreview(reported = true, granted = false))
+            val off = connectors.computerPreviewPolicy(listOf(updates))
+            assertEquals(false, off.allowsPreview(reported = false, granted = false))
+            assertEquals(true, off.allowsPreview(reported = true, granted = true))
+        }
+        assertEquals(true, connectors.computerPreviewPolicy(listOf(video)).allowsPreview(false, false))
+        assertEquals(false, connectors.computerPreviewPolicy(listOf("device-tools-v1")).allowsPreview(true, true))
+        assertNull(connectors.toolModule("computerPreview"))
+        assertNull(connectors.toolModule("computerHandoff"))
+    }
+
+    @Test
     fun deviceFramesWithNumericProtocolVersionReachNativeValidator() {
         for (kind in listOf("device-tools-registered", "device-tools-status", "device-tools-permissions", "device-tool-invoke", "device-tool-cancel")) {
             val frame = com.clarklevis.dsh.shared.protocol.GatewayWireDecoder.decode("""{"kind":"$kind","version":1,"requestId":"reg","modules":[],"connectionLeaseId":"lease","capabilityRevision":1}""")

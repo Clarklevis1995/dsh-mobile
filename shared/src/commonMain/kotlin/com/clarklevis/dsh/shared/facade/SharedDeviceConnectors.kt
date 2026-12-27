@@ -4,6 +4,17 @@ import kotlinx.serialization.json.*
 
 /** 手机能力固定白名单；通讯录不属于连接器能力。 */
 class SharedDeviceConnectors {
+    fun computerPreviewPolicy(capabilities: List<String>): ComputerPreviewPolicy {
+        val video = "computer-video-v1" in capabilities
+        val updates = "computer-video-permissions-v1" in capabilities || "computer-connectors-v1" in capabilities
+        return when {
+            updates && video -> ComputerPreviewPolicy.ENABLED
+            updates -> ComputerPreviewPolicy.DISABLED
+            video -> ComputerPreviewPolicy.LEGACY
+            else -> ComputerPreviewPolicy.UNSUPPORTED
+        }
+    }
+
 
     fun toolModule(tool: String): String? = when (tool) {
         "calendar.busy", "calendar.create" -> "calendar"
@@ -29,4 +40,12 @@ class SharedDeviceConnectors {
         if (value["arguments"] !is JsonObject) return "invalid_request"
         return ""
     }
+}
+
+/** 配对后立即按 hello 订阅。只有支持动态授权的网关才用当前租约的权限更新覆盖初始状态。 */
+enum class ComputerPreviewPolicy(private val initial: Boolean, private val dynamic: Boolean) {
+    UNSUPPORTED(false, false), LEGACY(true, false), ENABLED(true, true), DISABLED(false, true);
+
+    fun allowsPreview(reported: Boolean, granted: Boolean): Boolean =
+        if (dynamic && reported) granted else initial
 }

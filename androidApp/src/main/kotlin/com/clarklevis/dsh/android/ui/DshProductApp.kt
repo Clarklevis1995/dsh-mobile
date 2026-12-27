@@ -156,6 +156,13 @@ internal fun DshProductApp(
     }
     LaunchedEffect(notificationRoute, stateHolder.snapshot.sessions) {
         val route = notificationRoute ?: return@LaunchedEffect
+        if (route.isBot) {
+            navController.popBackStack(ROUTE_WORKSPACE, inclusive = false)
+            setBotMode(true)
+            stateHolder.openBotNotification(route.sessionId)
+            onNotificationRouteOpened(route)
+            return@LaunchedEffect
+        }
         if (stateHolder.snapshot.sessions.none { it.id == route.sessionId }) return@LaunchedEffect
         stateHolder.selectSession(route.sessionId)
         navController.navigate(ROUTE_CONVERSATION) {

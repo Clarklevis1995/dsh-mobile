@@ -31,6 +31,7 @@ final class AgentBackgroundExecutionController {
     private(set) var outstandingTurnsBySessionID: [String: Int] = [:]
     private(set) var unassociatedOutstandingTurns = 0
     private var queuedSessionIDs: Set<String> = []
+    private var botWorkActive = false
     private(set) var questionAllowanceSessionIDs: [String: String] = [:]
 
     var outstandingTurns: Int {
@@ -61,7 +62,7 @@ final class AgentBackgroundExecutionController {
     }
 
     var isAgentWorkActive: Bool {
-        outstandingTurns > 0 || !questionAllowanceSessionIDs.isEmpty || !queuedSessionIDs.isEmpty
+        botWorkActive || outstandingTurns > 0 || !questionAllowanceSessionIDs.isEmpty || !queuedSessionIDs.isEmpty
     }
 
     func isAgentWorkActive(sessionID: String) -> Bool {
@@ -204,6 +205,15 @@ final class AgentBackgroundExecutionController {
         syncLongRunningKeepAlive()
     }
 
+    // Bot 有独立的工作状态，工作会话列表的刷新不能提前释放它的后台额度。
+    func updateBotWork(_ active: Bool) {
+        guard botWorkActive != active else { return }
+        botWorkActive = active
+        syncLongRunningKeepAlive()
+        if active && applicationIsInBackground { beginTaskIfNeeded() }
+        finishIfInactive()
+    }
+
     func updateQueuedSessions(_ sessionIDs: Set<String>) {
         queuedSessionIDs = sessionIDs
         syncLongRunningKeepAlive()
@@ -249,6 +259,7 @@ final class AgentBackgroundExecutionController {
         if isAgentWorkActive { traceBackground("cancel-work") }
         continuedProcessing?.finish(success: false)
         holdsIdleBackgroundAllowance = false
+        botWorkActive = false
         queuedSessionIDs.removeAll()
         outstandingTurnsBySessionID.removeAll()
         unassociatedOutstandingTurns = 0
@@ -274,6 +285,7 @@ final class AgentBackgroundExecutionController {
         guard continuedProcessing?.isRunning != true else { return }
         guard longRunningKeepAlive?.isKeepingAlive != true else { return }
         continuedProcessing?.finish(success: false)
+        botWorkActive = false
         queuedSessionIDs.removeAll()
         // UIKit 已撤销保活额度且长期保活不可用，内部状态也必须原子清空。
         outstandingTurnsBySessionID.removeAll()

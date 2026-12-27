@@ -746,7 +746,14 @@ final class AppStore: ObservableObject {
     @Published var conversationDirectoryPath: String?
     private(set) var conversationDirectorySessionID: String?
 
-    lazy var botMode = BotModeModel(gateway: gateway, profileID: gatewayLocalID, images: workspaceMarkdownImages)
+    private var loadedBotMode: BotModeModel?
+    var botMode: BotModeModel {
+        if let loadedBotMode { return loadedBotMode }
+        let model = BotModeModel(gateway: gateway, profileID: gatewayLocalID, images: workspaceMarkdownImages,
+                                 notifications: agentNotifications, background: backgroundExecutionController)
+        loadedBotMode = model
+        return model
+    }
     let gateway: GatewayClient
     let voiceInput: VoiceInputAdapter
     lazy var connectors = IOSDeviceConnectors(hostID: gatewayLocalID) { [weak self] json in
@@ -1674,6 +1681,7 @@ final class AppStore: ObservableObject {
             if gateway.state.isConnected { gateway.requestSessions() }
         case .background:
             notifyPendingAgentRequests()
+            loadedBotMode?.notifyPendingRequests()
             pauseSessionControlRequests()
             chatPrefetcher.stop(reason: "background")
             backgroundExecutionController.applicationDidEnterBackground()

@@ -2,6 +2,7 @@ import XCTest
 import SQLite3
 import CoreLocation
 import HealthKit
+import class DeepSeekHarnessShared.BotNotification
 import class DeepSeekHarnessShared.ScheduleTimingEditor
 import UserNotifications
 import Network
@@ -291,6 +292,20 @@ private enum GatewayProtocolParityFixtures {
 
 @MainActor
 final class AgentIdleBackgroundAllowanceTests: XCTestCase {
+    func testBotAndWorkSessionsReleaseBackgroundAllowanceIndependently() {
+        let app = BackgroundTaskApplicationSpy()
+        let controller = AgentBackgroundExecutionController(application: app)
+        controller.updateBotWork(true)
+        controller.applicationDidEnterBackground()
+        controller.begin(sessionID: "work", startsNewTurn: true)
+        controller.reconcileSessions(runningBySessionID: ["work": false])
+        XCTAssertTrue(controller.isAgentWorkActive)
+        XCTAssertTrue(app.endedIdentifiers.isEmpty)
+        controller.updateBotWork(false)
+        XCTAssertFalse(controller.isAgentWorkActive)
+        XCTAssertEqual(app.endedIdentifiers.count, 1)
+    }
+
     func testIdleEntryRequestsOneAllowanceWithoutStartingAgentWork() {
         let application = BackgroundTaskApplicationSpy()
         let keepAlive = AgentLongRunningKeepAliveSpy()
@@ -3432,6 +3447,40 @@ final class GatewayProtocolTests: XCTestCase {
         let failure = try GatewayWireDecoder.decode(Data(#"{"kind":"error","requestType":"session-create","requestId":"old-request","message":"failed"}"#.utf8))
         XCTAssertTrue(gateway.acceptSessionCreationFrame(failure))
         XCTAssertFalse(gateway.acceptSessionCreationFrame(GatewayFrame(kind: "sent", sessionId: "s1")))
+    }
+
+    @MainActor
+    func testBotAlertsUseSeparateChatRouteAndOnlyReplayPendingRequests() throws {
+        let suite = "BotNotifications.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var background = false
+        var requests: [UNNotificationRequest] = []
+        func manager() -> AgentUserNotificationManager {
+            AgentUserNotificationManager(defaults: defaults, isInBackground: { background },
+                                         scheduleNotification: { requests.append($0) })
+        }
+        let notifier = manager()
+        func send(_ manager: AgentUserNotificationManager, _ id: String, _ kind: String) {
+            manager.notifyBot(gatewayID: "host", event: BotNotification(
+                id: id, chatId: "r", chatName: "Team", kind: kind, text: "Ready"))
+        }
+        send(notifier, "old", "group")
+        send(notifier, "q", "question")
+        XCTAssertTrue(requests.isEmpty)
+        background = true
+        send(notifier, "old", "group")
+        send(notifier, "q", "question")
+        send(notifier, "new", "group")
+        send(manager(), "new", "group")
+        XCTAssertEqual(requests.count, 2)
+        let content = try XCTUnwrap(requests.last?.content)
+        XCTAssertNotNil(content.sound)
+        XCTAssertTrue(content.body.contains("Team"))
+        XCTAssertTrue(content.body.contains("Ready"))
+        XCTAssertEqual(AgentNotificationSessionRoute.fromNotification(content.userInfo),
+                       AgentNotificationSessionRoute(gatewayID: "host", sessionID: "r", isBot: true))
+        XCTAssertEqual(AgentNotificationSessionRoute.fromNotification(["gatewayID": "host", "sessionID": "r"])?.isBot, false)
     }
 
     @MainActor
@@ -9604,7 +9653,7 @@ private final class RecoveryTestCredentials: GatewayCredentialStoring {
 
 final class GatewayControlRecoveryTests: XCTestCase {
     @MainActor
-    func testVoiceReleaseFillsComposerDraftWithoutSubmitting() async throws {
+    func testVoiceReleaseSendsTranscriptOnceThroughComposer() async throws {
         let server = try LocalRecoveryGateway(repliesToPing: { _ in true }, respondsToControls: true,
                                               subscriptionAckStartingAt: 1)
         let endpoint = try await server.start()
@@ -9644,10 +9693,10 @@ final class GatewayControlRecoveryTests: XCTestCase {
         """
         voice.accept(result)
         voice.accept(result)
-        try await Task.sleep(for: .milliseconds(300))
-        XCTAssertTrue(server.receivedMessageTexts.isEmpty)
-        XCTAssertFalse(store.messageSubmissionPending)
-        XCTAssertEqual(store.composerDraftText(for: store.selectedSessionId), "松手发送")
+        for _ in 0..<60 where server.receivedMessageTexts.isEmpty {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertEqual(server.receivedMessageTexts, ["松手发送"])
     }
 
     @MainActor
@@ -18811,6 +18860,39 @@ final class PhoneConnectorRegistrationTests: XCTestCase {
                          "modules": [["id": "music", "enabled": true, "available": true, "tools": ["music.library"]]]])
         }
     }
+    func testComputerPreviewFollowsGatewayWithoutMobileSwitches() async throws {
+        let f = Fixture(); defer { f.close() }
+        let capabilities = ["device-tools-v1", "computer-video-permissions-v1"]
+        f.model.connected(capabilities + ["computer-video-v1"])
+        XCTAssertTrue(f.model.allowsComputerPreview)
+        XCTAssertNil(f.frames.last?["permissionChanges"])
+        try f.acknowledge()
+        XCTAssertTrue(f.model.allowsComputerPreview)
+        let count = f.frames.count
+        for key in ["computerPreview", "computerHandoff"] {
+            await f.model.setEnabled(key, false)
+            XCTAssertFalse(f.model.isAvailable(key))
+            XCTAssertNil(f.model.enabled[key])
+        }
+        XCTAssertEqual(f.frames.count, count)
+        func update(_ lease: String, _ enabled: Bool) throws {
+            try f.receive(["kind": "device-tools-permissions", "version": 1, "connectionLeaseId": lease,
+                           "permissions": ["computerPreview": enabled, "computerHandoff": true]])
+        }
+        try update("old", false)
+        XCTAssertTrue(f.model.allowsComputerPreview)
+        try update("lease", false)
+        XCTAssertFalse(f.model.allowsComputerPreview)
+        f.model.connected(capabilities)
+        XCTAssertFalse(f.model.allowsComputerPreview)
+        XCTAssertNil(f.frames.last?["permissionChanges"])
+        try f.acknowledge()
+        try update("lease", true)
+        XCTAssertTrue(f.model.allowsComputerPreview)
+        f.model.disconnected()
+        XCTAssertFalse(f.model.allowsComputerPreview)
+    }
+
     func testOnlyGatewayAcceptedToolsAreShownAndPermissionsStaySeparate() throws {
         let f = Fixture(); defer { f.close() }
         XCTAssertEqual(f.model.registrationState, .disconnected)
@@ -20141,6 +20223,16 @@ extension ComposerAttachmentPasteTests {
 
 @MainActor
 final class ComposerKeyboardAvoidanceTests: XCTestCase {
+    func testHomeIndicatorSpaceIsOnlyReservedUntilComposerClearsIt() {
+        for (bottom, extra, expected): (CGFloat, CGFloat, CGFloat) in [
+            (844, 0, 34), (830, 0, 20), (500, 0, 0), (844, 344, 0), (830, 330, 0)
+        ] {
+            XCTAssertEqual(ComposerKeyboardAvoidance.remainingSafeArea(
+                bottomSafeArea: 34, windowBottom: 844, viewBottom: bottom, additionalInset: extra
+            ), expected)
+        }
+    }
+
     func testCompensatesOnlyOcclusionNotAlreadyAvoidedBySwiftUI() {
         let keyboard = CGRect(x: 0, y: 500, width: 390, height: 344)
         for (bottom, expected): (CGFloat, CGFloat) in [(844, 344), (560, 60), (500, 0), (480, 0)] {
@@ -20185,7 +20277,8 @@ final class ComposerKeyboardAvoidanceTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(100))
             host.view.layoutIfNeeded()
             XCTAssertEqual(model.inset, height, accuracy: 1)
-            XCTAssertLessThanOrEqual(action.convert(action.bounds, to: window).maxY, frame.minY + 1)
+            let gap = frame.minY - action.convert(action.bounds, to: window).maxY
+            XCTAssertEqual(gap, 10 + (height == 0 ? window.safeAreaInsets.bottom : 0), accuracy: 1)
         }
     }
 
@@ -20206,7 +20299,7 @@ private struct KeyboardAvoidanceTestHarness: View {
                 Text("发送").frame(height: 42)
                     .background(ComposerFrameProbe(identifier: "keyboard-send-probe"))
             }
-            .padding(.bottom, model.inset)
+            .padding(.bottom, model.inset + ConversationComposerChromeMetrics.bottomPadding(safeAreaInset: bottom))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         // 模拟自动避让不足：探针必须独立识别实际系统键盘区域。

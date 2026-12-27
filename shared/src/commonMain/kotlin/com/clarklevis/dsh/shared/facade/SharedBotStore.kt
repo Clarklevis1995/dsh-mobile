@@ -3,6 +3,7 @@ package com.clarklevis.dsh.shared.facade
 import com.clarklevis.dsh.shared.gateway.GatewayRequest
 import com.clarklevis.dsh.shared.gateway.GatewayRequests
 import com.clarklevis.dsh.shared.gateway.GatewayRequestLanePolicy
+import com.clarklevis.dsh.shared.gateway.gatewayAttachmentCacheKey
 import com.clarklevis.dsh.shared.projection.ConversationSegment
 import com.clarklevis.dsh.shared.projection.GenuiAction
 import com.clarklevis.dsh.shared.projection.GenuiActionCodec
@@ -96,6 +97,9 @@ data class BotChatMessage(
     val confirmation: BotConfirmation? = null,
     val errorCallouts: List<BotErrorCallout> = emptyList(),
 ) {
+    val stacksImages: Boolean get() = kind == "user" && images.size > 1
+    val hasSentImageCaption: Boolean get() = kind == "user" && images.isNotEmpty() && text.isNotBlank()
+
     val quoteParts: List<GatewayTextPart> by lazy {
         if (kind == "user" && text.contains("> ")) GatewayQuoteTextParts.parse(text).orEmpty() else emptyList()
     }
@@ -125,7 +129,10 @@ data class BotChatImage(
     val name: String = "",
     val width: Int = 0,
     val height: Int = 0
-)
+) {
+    // 群聊图片可能来自不同的原始会话，附件 ID 只在各自会话内唯一。
+    val galleryKey: String get() = gatewayAttachmentCacheKey(sessionId, attachmentId)
+}
 
 @Serializable
 data class BotSchedule(val id: String, val title: String, val status: String, val next: String, val botId: String? = null, val sessionId: String? = null)
@@ -212,6 +219,7 @@ data class SharedBotSnapshot(
     val roomRenamingSupported: Boolean = false,
     val roomAvatarSupported: Boolean = false,
     val roomSavingId: String? = null,
+    val roomAvatarSaving: Boolean = false,
     val roomErrorId: String? = null,
     val attachmentsSupported: Boolean = false,
     val referencesSupported: Boolean = false,
@@ -230,8 +238,11 @@ data class SharedBotSnapshot(
     val botDeletionSupported: Boolean = false,
     val liveWork: Map<String, BotLiveWork> = emptyMap(),
     val unreadCounts: Map<String, Int> = emptyMap(),
+    @kotlinx.serialization.Transient val notificationChatId: String? = null,
 ) {
     val canRenameRoom get() = connected && writable && roomRenamingSupported
+    // 等待本次订阅确认，不能把缓存、断线或只读团队误判成网关版本过旧。
+    val roomRenameNeedsUpdate get() = connected && feedActive && writable && !roomRenamingSupported
     val canChangeRoomAvatar get() = connected && writable && roomAvatarSupported
 
     fun validRoomName(value: String): Boolean = value.trim().let { name ->
@@ -270,7 +281,23 @@ data class SharedBotSnapshot(
         get() = connected && writable && creation.supported
 }
 
-data class SharedBotTransition(val snapshot: SharedBotSnapshot, val requests: List<GatewayRequest> = emptyList())
+/** 单次投递事件。私聊、群聊和完成使用通知游标，待处理请求使用稳定的业务 ID。 */
+data class BotNotification(
+    val id: String,
+    val chatId: String,
+    val chatName: String,
+    val kind: String,
+    val text: String,
+) {
+    val requiresResponse: Boolean get() = kind == "approval" || kind == "question" || kind == "view"
+}
+
+data class SharedBotTransition(
+    val snapshot: SharedBotSnapshot,
+    val requests: List<GatewayRequest> = emptyList(),
+    val notifications: List<BotNotification> = emptyList(),
+    val hasActiveWork: Boolean = false,
+)
 
 @Serializable
 private data class BotCache(
@@ -314,13 +341,16 @@ class SharedBotStore {
     private val wantedAvatars = linkedMapOf<String, String>()
     private val attemptedAvatars = mutableMapOf<String, String>()
     private val outgoing = mutableListOf<GatewayRequest>()
+    private val notifications = mutableListOf<BotNotification>()
+    private var notificationTarget: String? = null
+    private var awaitingWorkState = false
 
     private data class ConfirmationReply(val sessionId: String, val card: BotConfirmation, val confirmed: Boolean) {
         val key get() = sessionId to card.id
     }
 
     private data class Pending(val endpoint: String, val chatId: String? = null, val older: Boolean = false, val part: Int = 0,
-        val confirmationReply: ConfirmationReply? = null, val roomPatch: JsonObject? = null)
+        val confirmationReply: ConfirmationReply? = null, val roomPatch: JsonObject? = null, val interaction: BotInteraction? = null)
 
     fun snapshot(): SharedBotSnapshot = state
     fun snapshotJson(): String = wireJson.encodeToString(state)
@@ -345,7 +375,7 @@ class SharedBotStore {
         val cached = state.copy(connected = false, loading = false, historyLoading = false,
             feedActive = false, selectedChatId = null, messages = emptyList(), interactions = emptyList(), error = null,
             roleSaving = false, roleDetails = null, roleError = null, effortModel = null, efforts = emptyList(),
-            roomRenamingSupported = false, roomAvatarSupported = false, roomSavingId = null, roomErrorId = null,
+            roomRenamingSupported = false, roomAvatarSupported = false, roomSavingId = null, roomAvatarSaving = false, roomErrorId = null,
             roleSettingsSupported = false, attachmentsSupported = false, attachmentSending = false, lastAttachmentAck = null,
             referencesSupported = false, referenceSearch = null, botDeletionSupported = false, liveWork = emptyMap(), creation = BotCreationState(), conversation = BotConversationState())
         val uncertain = optimistic.mapValues { (_, messages) -> messages.map { it.copy(delivery = "unknown") } }
@@ -396,6 +426,7 @@ class SharedBotStore {
             openConfirmations = emptyMap()
             confirmationStatuses.entries.removeAll { it.value !in setOf("accepted", "rejected") }
             pending.clear()
+            awaitingWorkState = false
             referenceRequest = null
             attemptedAvatars.clear()
             revision = -1
@@ -421,7 +452,14 @@ class SharedBotStore {
         return result()
     }
 
+    // 冷启动时目录和缓存可能尚未返回。只有存在的聊天才能成为导航目标。
+    fun openNotification(chatId: String): SharedBotTransition {
+        notificationTarget = chatId.takeIf { it.isNotBlank() }
+        return result()
+    }
+
     fun selectChat(id: String?): SharedBotTransition {
+        if (id != null) notificationTarget = null
         if (id != state.selectedChatId) {
             streams.clear()
             state = state.copy(referenceSearch = null)
@@ -838,13 +876,15 @@ class SharedBotStore {
         call("answer-question", buildJsonObject {
             put("sessionId", interaction.sessionId); put("questionId", id)
             put("answer", buildJsonObject { put("selected", selected); if (custom.isNotBlank()) put("custom", custom.trim()) })
-        })
+        }, interaction = interaction)
         return result()
     }
 
     fun answerApproval(id: String, allow: Boolean): SharedBotTransition {
-        if (!state.connected || state.interactions.none { it.id == id && it.kind == "approval" }) return result()
-        call("approval-answer", buildJsonObject { put("id", id); put("choice", if (allow) "allow" else "reject") })
+        if (!state.connected) return result()
+        val interaction = state.interactions.firstOrNull { it.id == id && it.kind == "approval" } ?: return result()
+        call("approval-answer", buildJsonObject { put("id", id); put("choice", if (allow) "allow" else "reject") },
+            interaction = interaction)
         return result()
     }
 
@@ -881,7 +921,7 @@ class SharedBotStore {
             "bot-stream-reset" -> if (frame.text("subscriptionId") == subscription) {
                 subscription = null
                 feedBoot = null
-                state = state.copy(feedActive = false, error = "bot-feed-interrupted")
+                state = state.copy(feedActive = false, liveWork = emptyMap(), error = "bot-feed-interrupted")
                 // 由平台的有界恢复计时器调用 refresh；防止插件停用时忙循环。
             }
             "bot-event" -> if (frame.text("subscriptionId") == subscription) {
@@ -1054,12 +1094,14 @@ class SharedBotStore {
                         (approval["detail"] as? JsonObject)?.text("text").orEmpty())
                 }
                 state = state.copy(interactions = interactions)
+                if (!unchanged && notificationTarget != null && state.chats.none { it.id == notificationTarget }) notificationTarget = null
+                notifications += pendingNotifications()
                 state.selectedChatId?.let { chat ->
                     if (chat !in histories || state.chats.firstOrNull { it.id == chat }?.sessionId?.let {
                             previousConfirmations[it] != openConfirmations[it]
                         } == true) readChat(chat)
                 }
-                if (stateDirty) { stateDirty = false; readState() }
+                if (stateDirty) { stateDirty = false; readState() } else awaitingWorkState = false
             }
             "avatar" -> {
                 val botId = request.chatId ?: return
@@ -1254,12 +1296,17 @@ class SharedBotStore {
                     conversationSend = null
                     state = state.copy(conversation = state.conversation.copy(saving = false, openedId = chat, error = null))
                 }
+                // 发送回执通常早于第一帧工作状态。保留后台额度直到本次发送后的状态查询完成。
+                awaitingWorkState = true
                 if (request.endpoint == "send-attachments") state = state.copy(lastAttachmentAck = id)
                 optimistic[chat] = optimistic[chat].orEmpty().map { if (it.id == id) it.copy(delivery = "sent") else it }
                 readChat(chat)
                 readState()
             }
             "answer-question", "approval-answer" -> {
+                if (value == JsonPrimitive(true)) {
+                    state = state.copy(interactions = state.interactions.filterNot { it == request.interaction })
+                }
                 readState()
                 state.selectedChatId?.let { readChat(it) }
             }
@@ -1403,10 +1450,40 @@ class SharedBotStore {
                 chatId, kind, value.text("name").orEmpty())
             state = state.copy(recent = (listOf(activity) + state.recent).distinctBy { it.id }.take(30))
         }
+        // question / approval / view 的 notice 没有请求 ID，统一等 state 确认仍可操作后再提醒。
+        if (countUnread && chatId != null && seq > (readThrough[chatId] ?: 0) &&
+            kind in setOf("message", "group", "done")) {
+            val name = value.text("title")?.takeIf { it.isNotBlank() }
+                ?: state.chats.firstOrNull { it.id == chatId }?.name ?: value.text("name").orEmpty()
+            notifications += BotNotification("${boot.orEmpty()}:$seq", chatId, name, kind, value.text("text").orEmpty().trim().take(200))
+        }
         if (countUnread && chatId != null && (kind == "group" || kind == "message") &&
             !(foreground && state.selectedChatId == chatId) && seq > (readThrough[chatId] ?: 0)) {
             val count = state.unreadCount(chatId)
             if (count < Int.MAX_VALUE) state = state.copy(unreadCounts = state.unreadCounts + (chatId to count + 1))
+        }
+    }
+
+    /** 后台补发与实时投递使用同一份待办，排除已提交和只读请求。 */
+    fun pendingNotifications(): List<BotNotification> {
+        if (!state.connected || !state.writable || !state.supported) return emptyList()
+        return buildList {
+            fun addRequest(chatId: String, kind: String, id: String, text: String) {
+                if (id.isBlank() || chatId.isBlank()) return
+                val chat = state.chats.firstOrNull { it.id == chatId } ?: return
+                add(BotNotification("$kind:${chatId.length}:$chatId:$id", chatId, chat.name, kind, text.trim().take(200)))
+            }
+            for (item in state.interactions) {
+                if (pending.values.none { it.interaction == item }) {
+                    addRequest(item.chatId, item.kind, item.id, item.title)
+                }
+            }
+            for ((session, card) in openConfirmations) {
+                val chatId = sessionChats[session] ?: continue
+                if (confirmationStatuses[session to card.id] in setOf(null, "failed")) {
+                    addRequest(chatId, "view", card.id, card.title.ifBlank { card.detail })
+                }
+            }
         }
     }
 
@@ -1653,12 +1730,13 @@ class SharedBotStore {
     }
 
     private fun call(endpoint: String, payload: JsonObject = JsonObject(emptyMap()), chat: String? = null,
-        older: Boolean = false, part: Int = 0, confirmationReply: ConfirmationReply? = null): String? {
+        older: Boolean = false, part: Int = 0, confirmationReply: ConfirmationReply? = null,
+        interaction: BotInteraction? = null): String? {
         if (pending.size >= 32 || (endpoint !in setOf("send", "send-attachments") && pending.values.any {
             it.endpoint == endpoint && it.chatId == chat
         })) return null
         val id = nextId()
-        pending[id] = Pending(endpoint, chat, older, part, confirmationReply, payload.takeIf { endpoint == "update-room" })
+        pending[id] = Pending(endpoint, chat, older, part, confirmationReply, payload.takeIf { endpoint == "update-room" }, interaction)
         outgoing += GatewayRequests.botCall(endpoint, payload.toString(), id)
         return id
     }
@@ -1718,8 +1796,18 @@ class SharedBotStore {
         state = state.copy(messages = if (selected == null) emptyList() else
             displayConfirmations(selected, displayHistory(selected)) + optimistic[selected].orEmpty() + streams.values.filter { it.text.isNotEmpty() },
             hasEarlier = selected != null && cursors[selected] != null,
+            roomAvatarSaving = state.roomSavingId != null && pending.values.any { it.roomPatch?.containsKey("avatar") == true },
             attachmentSending = pending.values.any { it.endpoint == "send-attachments" && it.chatId == selected })
-        return SharedBotTransition(state, outgoing.toList()).also { outgoing.clear() }
+        val target = notificationTarget?.takeIf { id -> state.chats.any { it.id == id } }
+        if (state.notificationChatId != target) state = state.copy(notificationChatId = target)
+        if (awaitingWorkState && pending.values.none { it.endpoint == "state" }) awaitingWorkState = false
+        val active = state.connected && state.supported && (awaitingWorkState || state.liveWork.isNotEmpty() || pending.values.any {
+            it.endpoint == "send" || it.endpoint == "send-attachments"
+        })
+        return SharedBotTransition(state, outgoing.toList(), notifications.toList(), active).also {
+            outgoing.clear()
+            notifications.clear()
+        }
     }
 
     private fun confirmationMessageId(session: String, id: String) = "view:${session.length}:$session:$id"

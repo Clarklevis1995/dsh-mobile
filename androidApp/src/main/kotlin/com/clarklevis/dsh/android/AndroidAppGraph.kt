@@ -59,7 +59,7 @@ class AndroidAppGraph(
     val networkMonitor: GatewayNetworkMonitor = networkMonitorOverride ?: AndroidNetworkMonitor(application)
 
     // 连接是否经内嵌节点，由应用层策略决定（节点在跑且已进 tailnet 才走它）；传输层不判断地址属于哪个网段。
-    private val routeClientProvider: () -> okhttp3.OkHttpClient = {
+    internal val routeClientProvider: () -> okhttp3.OkHttpClient = {
         (application as? DshAndroidApplication)?.routeClient() ?: com.clarklevis.dsh.android.platform.OkHttpGatewayTransport.defaultClient()
     }
     val transport: GatewayTransport = transportOverride ?: com.clarklevis.dsh.shared.gateway.SplitGatewayTransport(

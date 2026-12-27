@@ -6,6 +6,7 @@ package com.clarklevis.dsh.android.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.shape.CircleShape
@@ -33,7 +34,11 @@ import androidx.compose.ui.unit.dp
 
 /** 全局操作按钮沿用日志导出页的玻璃、细描边与轻阴影规格。 */
 @Composable
-internal fun Modifier.dshGlassControl(shape: Shape = CircleShape, appearanceDark: Boolean? = null): Modifier {
+internal fun Modifier.dshGlassControl(
+    shape: Shape = CircleShape,
+    appearanceDark: Boolean? = null,
+    shadowStrength: Float = 1f,
+): Modifier {
     val dark = appearanceDark ?: isSystemInDarkTheme()
     val surface = if (dark) Color(0xFF1C1C1E) else Color.White
     if (LocalUiEffectsReduced.current) {
@@ -41,7 +46,7 @@ internal fun Modifier.dshGlassControl(shape: Shape = CircleShape, appearanceDark
             .border(0.5.dp, Color(0xFF8E8E93).copy(alpha = 0.4f), shape)
             .clip(shape)
     }
-    val shadowColor = Color.Black.copy(alpha = if (dark) 0.20f else 0.08f)
+    val shadowColor = Color.Black.copy(alpha = (if (dark) 0.20f else 0.08f) * shadowStrength.coerceIn(0f, 1f))
     return dshOuterShadow(shape, Shadow(radius = 6.dp, color = shadowColor, offset = DpOffset(0.dp, 2.dp)))
         .dshLiquidGlass(shape, DshGlassStyle.CONTROL, shadowsEnabled = false)
         .background(surface.copy(alpha = 0.45f), shape)
@@ -73,14 +78,16 @@ internal fun DshGlassButton(
     shape: Shape = CircleShape,
     appearanceDark: Boolean?,
     workspaceStyle: DshGlassStyle? = null,
+    interactionSource: MutableInteractionSource? = null,
+    shadowStrength: Float = 1f,
     content: @Composable () -> Unit,
 ) {
     CompositionLocalProvider(LocalContentColor provides (appearanceDark?.let { if (it) Color.White else Color.Black } ?: dshGlassForeground()).copy(alpha = if (enabled) 1f else 0.3f)) {
         Box(
             modifier
-                .then(if (workspaceStyle == null) Modifier.dshGlassControl(shape, appearanceDark)
+                .then(if (workspaceStyle == null) Modifier.dshGlassControl(shape, appearanceDark, shadowStrength)
                     else Modifier.dshWorkspaceGlass(shape, workspaceStyle))
-                .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+                .clickable(enabled = enabled, role = Role.Button, interactionSource = interactionSource, onClick = onClick)
                 .semantics { contentDescription = description },
             contentAlignment = Alignment.Center,
         ) { content() }

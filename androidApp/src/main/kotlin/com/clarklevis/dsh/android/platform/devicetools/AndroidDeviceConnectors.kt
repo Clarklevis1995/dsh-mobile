@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.clarklevis.dsh.shared.facade.ComputerPreviewPolicy
 import com.clarklevis.dsh.shared.facade.SharedDeviceConnectors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -70,10 +71,10 @@ class AndroidDeviceConnectors(
     val canCheckRegistration get() = connected && negotiated && statusQuerySupported && registration == null
     private var negotiated = false
     private var statusQuerySupported = false
-    private var lease: String? = null
+    private var lease by mutableStateOf<String?>(null)
     private var revision = 0
     private var registration: String? = null
-    private var registrationChanges = emptyMap<String, Boolean>()
+    private var registrationChanges by mutableStateOf(emptyMap<String, Boolean>())
     private val queuedPermissionChanges = modules.mapNotNull { id ->
         if (preferences.contains("pending:$id")) id to preferences.getBoolean("pending:$id", false) else null
     }.toMap().toMutableMap().apply {
@@ -88,6 +89,11 @@ class AndroidDeviceConnectors(
     private var lastAuthorization = modules.associateWith(platform::authorized)
     private val shared = SharedDeviceConnectors()
     private val completed = linkedSetOf<String>()
+
+    private var previewPolicy by mutableStateOf(ComputerPreviewPolicy.UNSUPPORTED)
+    val allowsComputerPreview get() = previewPolicy.allowsPreview(
+        reported = "computerPreview" in hostPermissions, granted = hostPermissions["computerPreview"] == true
+    )
 
     fun supported(module: String) = module in modules && platform.supported(module)
     fun available(module: String) = supported(module) && platform.authorized(module)
@@ -119,7 +125,9 @@ class AndroidDeviceConnectors(
 
     fun connection(active: Boolean, capabilities: Collection<String> = listOf("device-tools-v1")) {
         val supportsTools = active && "device-tools-v1" in capabilities
-        if (active == connected && supportsTools == negotiated) return
+        val policy = if (active) shared.computerPreviewPolicy(capabilities.toList()) else ComputerPreviewPolicy.UNSUPPORTED
+        if (active == connected && supportsTools == negotiated && policy == previewPolicy) return
+        previewPolicy = policy
         clearPending("device_disconnected")
         registrationTimeout?.cancel()
         cancelStatusCheck()
@@ -273,7 +281,10 @@ class AndroidDeviceConnectors(
 
     private fun permissions(frame: JSONObject) {
         val values = frame.optJSONObject("permissions") ?: JSONObject()
-        hostPermissions = modules.associateWith { values.optBoolean(it, false) }
+        hostPermissions = buildMap {
+            modules.forEach { put(it, values.optBoolean(it, false)) }
+            if (values.has("computerPreview")) put("computerPreview", values.opt("computerPreview") == true)
+        }
         pending?.let { if (hostPermissions[shared.toolModule(it.optString("tool"))] != true) clearPending("tool_disabled") }
     }
 

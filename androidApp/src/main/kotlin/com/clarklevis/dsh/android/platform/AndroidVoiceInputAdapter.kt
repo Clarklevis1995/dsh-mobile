@@ -24,6 +24,7 @@ import com.clarklevis.dsh.shared.gateway.GatewayRequest
 import com.clarklevis.dsh.shared.i18n.UiMessage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
@@ -53,6 +54,7 @@ class AndroidVoiceInputAdapter(
     var state by mutableStateOf(shared.snapshot())
         private set
     var onDraftUpdate: ((String) -> Unit)? = null
+    var onFocusEditor: (() -> Unit)? = null
     var onSubmitTranscript: ((String, String) -> Unit)? = null
     var onPermissionNeeded: (() -> Unit)? = null
     var onHapticFeedback: ((String) -> Unit)? = null
@@ -86,6 +88,15 @@ class AndroidVoiceInputAdapter(
         apply(shared.setVoiceMode(enabled))
     }
 
+    fun attachmentsChanged() = shared.attachmentsChanged()
+
+    fun shortImagePress() = apply(shared.shortImagePress())
+
+    fun pressWithImages() {
+        output.stop()
+        apply(shared.pressWithImages(SystemClock.elapsedRealtime()))
+    }
+
     fun touchDown(uptimeMilliseconds: Long) {
         latency.touchDown(uptimeMilliseconds)
         apply(shared.touchDown(SystemClock.elapsedRealtime(), microphoneGranted()))
@@ -110,6 +121,7 @@ class AndroidVoiceInputAdapter(
     }
 
     fun move(distanceDp: Float) = apply(shared.pointerMoved(distanceDp))
+    fun move(horizontal: Float, vertical: Float) = apply(shared.drag(horizontal, vertical))
 
     fun release() = apply(shared.release(SystemClock.elapsedRealtime()))
 
@@ -180,6 +192,14 @@ class AndroidVoiceInputAdapter(
         transition.requests.forEach(send)
         transition.effects.forEach { effect ->
             when (effect.action) {
+                "focusEditor" -> onFocusEditor?.invoke()
+                "preview" -> scope.launch {
+                    val audio = withContext(Dispatchers.Default) {
+                        val pcm = recorder.preview(effect.recordingId, effect.previewBytes)
+                        VoiceAudioFormat.previewPcm(pcm, effect.previewBytes)
+                    }
+                    apply(shared.previewReady(effect.recordingId, audio))
+                }
                 "hapticStart", "hapticCancel", "hapticRelease" -> {
                     onHapticFeedback?.invoke(effect.action)
                 }
@@ -252,6 +272,8 @@ class AndroidVoiceInputAdapter(
 
 /** 采集接口只执行硬件命令；started 表示设备已进入 RECORDSTATE_RECORDING，不等待首批 PCM 交付。 */
 interface AndroidVoiceAudioCapturing {
+    fun preview(id: String, limit: Int): ByteArray = byteArrayOf()
+
     fun prepare()
 
     fun release()
@@ -270,6 +292,18 @@ interface AndroidVoiceAudioCapturing {
     )
 }
 
+/** 按完整的 PCM16 采样窗口写入。预览只复制快照，不消费后续录音或改变松手时的完整数据。 */
+internal class VoicePcmBuffer : ByteArrayOutputStream() {
+    @Synchronized
+    fun appendWindow(window: ByteArray, length: Int) {
+        val retained = minOf(length, VoiceAudioFormat.MAX_CAPTURE_BYTES - count)
+        if (retained > 0) write(window, 0, retained)
+    }
+
+    @Synchronized
+    fun snapshot(limit: Int): ByteArray = buf.copyOf(minOf(count, limit))
+}
+
 /** 硬件读取不等待 UI；空闲预建 AudioRecord，但不调用 startRecording 或保存音频。 */
 private class AndroidVoiceRecorder : AndroidVoiceAudioCapturing {
     private companion object {
@@ -281,11 +315,15 @@ private class AndroidVoiceRecorder : AndroidVoiceAudioCapturing {
         const val BUFFER_MILLISECONDS = 200
     }
 
+    override fun preview(id: String, limit: Int): ByteArray =
+        capture?.takeIf { it.id == id && !it.stopped }?.bytes?.snapshot(limit) ?: byteArrayOf()
+
     private class Capture(
         val id: String,
         val generation: Long,
     ) {
         @Volatile var stopped = false
+        val bytes = VoicePcmBuffer()
 
         @Volatile var discard = false
     }
@@ -371,7 +409,7 @@ private class AndroidVoiceRecorder : AndroidVoiceAudioCapturing {
                 audio.startRecording()
                 check(audio.recordingState == AudioRecord.RECORDSTATE_RECORDING)
                 scope.launch(Dispatchers.Main.immediate) { started() }
-                val bytes = ByteArrayOutputStream()
+                val bytes = current.bytes
                 val samples =
                     ShortArray(
                         (
@@ -379,6 +417,8 @@ private class AndroidVoiceRecorder : AndroidVoiceAudioCapturing {
                                 MILLISECONDS_PER_SECOND
                         ).toInt(),
                     )
+                val window = ByteArray(samples.size * 2)
+                var peakRms = 0f
                 var first = true
                 var lastLevelAt = 0L
                 while (!current.stopped) {
@@ -386,23 +426,24 @@ private class AndroidVoiceRecorder : AndroidVoiceAudioCapturing {
                     if (count <= 0) {
                         check(current.stopped || count == 0) { "AudioRecord read failed" }
                     } else {
-                        val retainedSamples = minOf(count, (VoiceAudioFormat.MAX_CAPTURE_BYTES - bytes.size()) / 2)
                         var energy = 0.0
                         repeat(count) { index ->
                             val sample = samples[index].toInt()
-                            if (index < retainedSamples) {
-                                bytes.write(sample and BYTE_MASK)
-                                bytes.write((sample ushr BYTE_BITS) and BYTE_MASK)
-                            }
+                            window[index * 2] = (sample and BYTE_MASK).toByte()
+                            window[index * 2 + 1] = (sample ushr BYTE_BITS).toByte()
                             val normalized = sample / PCM_SCALE
                             energy += normalized * normalized
                         }
+                        bytes.appendWindow(window, count * 2)
+                        // UI 降频时也覆盖间隔内每个采样窗口，避免漏掉短促的尾音。
+                        peakRms = maxOf(peakRms, sqrt(energy / count).toFloat())
                         val now = SystemClock.elapsedRealtime()
                         if (first || now - lastLevelAt >= LEVEL_INTERVAL_MILLISECONDS) {
                             if (first) com.clarklevis.dsh.android.platform.LocalAppLog.d("VoiceInputLatency", "stage=first-pcm uptimeMs=$now")
                             first = false
                             lastLevelAt = now
-                            val rms = sqrt(energy / count).toFloat()
+                            val rms = peakRms
+                            peakRms = 0f
                             // 只排队通知 UI，采集线程立即继续读取，避免蒙层首绘阻塞音频输入。
                             scope.launch(Dispatchers.Main.immediate) {
                                 level(rms)

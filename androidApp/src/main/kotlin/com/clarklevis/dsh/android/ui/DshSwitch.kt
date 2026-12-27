@@ -29,6 +29,8 @@ internal fun DshSwitch(
     enabled: Boolean = true,
     preserveDisabledColors: Boolean = false,
     wideTrack: Boolean = false,
+    activeColor: Color = dshSwitchTrackColor(),
+    inactiveColor: Color? = null,
 ) {
     val width = if (wideTrack) 63.dp else 51.dp
     val height = if (wideTrack) 28.dp else 31.dp
@@ -38,10 +40,9 @@ internal fun DshSwitch(
     } else {
         Color(0xFF3C3C43).copy(alpha = 0.6f)
     }
-    val blue = dshSwitchTrackColor()
     val track by animateColorAsState(
-        if (checked) blue.copy(alpha = if (enabled || preserveDisabledColors) 1f else 0.5f)
-        else secondary.copy(alpha = if (wideTrack) 0.15f else 0.3f),
+        if (checked) activeColor.copy(alpha = if (enabled || preserveDisabledColors) 1f else 0.5f)
+        else inactiveColor ?: secondary.copy(alpha = if (wideTrack) 0.15f else 0.3f),
         animationSpec = tween(180),
         label = "dsh-switch-track"
     )

@@ -321,6 +321,17 @@ final class VoiceInputTests: XCTestCase {
         return (shared, token)
     }
 
+    func testOnlyLimitToastDisplaysRecordingDuration() throws {
+        let (shared, _) = try recordingStore()
+        let recording = shared.tick(nowMilliseconds: 121001)
+        XCTAssertEqual(recording.snapshot.status?.key, "voice.status.recording")
+        XCTAssertFalse(recording.effects.contains { $0.action == "showToast" })
+        let stopped = shared.tick(nowMilliseconds: 121002)
+        let toast = try XCTUnwrap(stopped.effects.first { $0.action == "showToast" }?.message)
+        XCTAssertTrue(toast.localized.contains("2:00"))
+        XCTAssertFalse(stopped.snapshot.overlayVisible)
+    }
+
     func testKotlinNativeTransitionFillsDraftWithoutAgentRequest() throws {
         let (shared, token) = try recordingStore()
         _ = shared.release(nowMilliseconds: 1500)
@@ -384,6 +395,66 @@ final class VoiceInputTests: XCTestCase {
             underlayAttachment.lifetime = .keepAlways
             add(underlayAttachment)
         }
+    }
+
+    @MainActor
+    func testVoiceGlassGrowsAndKeepsTranscriptWhileHolding() async throws {
+        let (shared, token) = try recordingStore()
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let controller = UIHostingController(rootView: AnyView(EmptyView()))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        func capture(_ name: String) {
+            let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+                window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+            }
+            let attachment = XCTAttachment(image: image)
+            attachment.name = "voice-glass-\(name)"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+        let portrait = scene.traitCollection.userInterfaceIdiom == .pad
+            ? CGSize(width: 834, height: 1194) : CGSize(width: 390, height: 844)
+        for (index, sample) in ["你可以听到。", "你可以听到我说话吗？我想说。",
+            "你能听见我说话吗？" + String(repeating: "开会时请带上之前讨论过的资料。", count: 12) + "最后一行",
+            "你能听见我说话吗？我想说，我真的很喜欢你。"].enumerated() {
+            let now = Int64([2500, 7100, 13100, 14600][index])
+            _ = shared.level(id: token, rms: 0.1, nowMilliseconds: now)
+            let read = try XCTUnwrap(shared.tick(nowMilliseconds: now).effects.first)
+            let bytes = [48000, 192000, 384000, 432000][index]
+            XCTAssertGreaterThanOrEqual(Int(read.previewBytes), bytes)
+            let pcm = Data(repeating: 1, count: bytes).base64EncodedString()
+            let request = try XCTUnwrap(shared.previewCaptured(id: token, pcmBase64: pcm).requests.first?.correlationId)
+            _ = shared.acceptJson(json: """
+            {"kind":"speech-transcript","requestId":"\(request)","text":"\(sample)"}
+            """)
+            if index == 3 { _ = shared.drag(horizontal: 0, vertical: -90) }
+            let state = shared.snapshot()
+            XCTAssertEqual(state.liveTranscript, sample)
+            let size = index == 3 ? CGSize(width: portrait.height, height: portrait.width) : portrait
+            window.frame = CGRect(origin: .zero, size: size)
+            controller.view.frame = window.bounds
+            controller.rootView = AnyView(ZStack(alignment: .bottom) {
+                VStack(alignment: .leading, spacing: 16) {
+                    ForEach(0..<16, id: \.self) { i in
+                        Text(verbatim: "第 \(i + 1) 条消息，会议时间已经确认。")
+                            .padding(9).background(Color.blue.opacity(0.12), in: Capsule())
+                    }
+                }.frame(width: size.width, height: size.height).clipped()
+                VoiceTranscriptBackdrop(state: state)
+                VoiceRipplePanel(state: state).frame(height: size.height * 0.4)
+            }.frame(width: size.width, height: size.height).ignoresSafeArea().dynamicTypeSize(.accessibility3))
+            controller.view.layoutIfNeeded()
+            if index < 3 {
+                try await Task.sleep(for: .milliseconds(index == 0 ? 220 : 110))
+                capture("during-\(index)")
+            }
+            try await Task.sleep(for: .milliseconds(index == 2 ? 9800 : 900))
+            capture("\(index)")
+        }
+        XCTAssertTrue(shared.release(nowMilliseconds: 14700).snapshot.liveTranscript.isEmpty)
     }
 
     @MainActor
@@ -563,20 +634,48 @@ final class VoiceInputTests: XCTestCase {
         let token = try XCTUnwrap(shared.press(nowMilliseconds: 1000).effects.first { $0.action == "permission" }?.recordingId)
         _ = shared.permissionResult(id: token, granted: true, nowMilliseconds: 1001)
         _ = shared.captureStarted(id: token, nowMilliseconds: 1002)
-        _ = shared.release(nowMilliseconds: 1500)
-        _ = shared.captureFinished(id: token, pcmBase64: Data(repeating: 0, count: 16000).base64EncodedString(), nowMilliseconds: 1501)
+        _ = shared.level(id: token, rms: 0.1, nowMilliseconds: 2400)
+        _ = shared.tick(nowMilliseconds: 2400)
+        let preview = shared.previewCaptured(id: token, pcmBase64: Data(repeating: 1, count: 48000).base64EncodedString())
+        let request = try XCTUnwrap(preview.requests.first?.correlationId)
+        let sample = String(repeating: "这里是录音过程中刚刚识别出来的文字。", count: 5)
+        voice.accept("""
+        {"kind":"speech-transcript","requestId":"\(request)","text":"\(sample)"}
+        """)
+        XCTAssertEqual(voice.state.liveTranscript, sample)
+        for (width, height) in [(390, 844), (844, 390), (834, 1194), (1194, 834)] {
+            window.frame = CGRect(x: 0, y: 0, width: width, height: height)
+            controller.view.frame = window.bounds
+            controller.view.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(width == 390 ? 600 : 200))
+            let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+                window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+            }
+            let attachment = XCTAttachment(image: image)
+            attachment.name = "voice-live-\(width)"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        controller.view.frame = window.bounds
+        controller.view.layoutIfNeeded()
+        voice.move(horizontal: -90, vertical: 0)
+        XCTAssertTrue(voice.state.editArmed)
+        _ = shared.release(nowMilliseconds: 2500)
+        _ = shared.captureFinished(id: token, pcmBase64: Data(repeating: 0, count: 48000).base64EncodedString(), nowMilliseconds: 2501)
         voice.draftChanged("")
         try await Task.sleep(for: .milliseconds(30))
         voice.accept("""
         {"kind":"speech-transcript","requestId":"\(token)","text":"语音转写内容"}
         """)
-        try await Task.sleep(for: .milliseconds(120))
+        for _ in 0..<40 {
+            if voiceTextView(in: controller.view)?.isFirstResponder == true && voice.state.keyboardVisible { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
         let editor = try XCTUnwrap(voiceTextView(in: controller.view))
         XCTAssertEqual(editor.text, "语音转写内容")
-        XCTAssertFalse(editor.isFirstResponder, "ASR 回填不得主动聚焦或弹出键盘")
-        XCTAssertFalse(voice.state.keyboardVisible)
-        // 用户点选后的原生聚焦才开始编辑，不能被后续刷新或隐藏通知打断。
-        XCTAssertTrue(editor.becomeFirstResponder())
+        XCTAssertTrue(editor.isFirstResponder, "侧滑松手后应直接编辑转写草稿")
+        XCTAssertTrue(voice.state.keyboardVisible)
         try await Task.sleep(for: .milliseconds(80))
         XCTAssertTrue(editor.isFirstResponder)
         // 前一轮键盘收起回调晚于新编辑会话；它不能成为新的失焦请求。
@@ -803,6 +902,56 @@ private final class VoiceModeRecorderSpy: VoiceAudioCapturing, @unchecked Sendab
 
 /// 仅使用模拟器私有缓存中的一次性配对码和固定语音样本。凭据保存在测试内存中。
 final class SpeechGatewayTests: XCTestCase {
+    /// 仅在明确放入语音样本时连接已有测试主机。使用真实计时器和协议，不打开麦克风。
+    @MainActor
+    func testStoredGatewayLivePreviewAndSideSwipe() async throws {
+        let cache = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        let sample = cache.appendingPathComponent("speech-preview-qa.pcm")
+        try XCTSkipUnless(FileManager.default.fileExists(atPath: sample.path))
+        let recorder = SpeechSampleRecorder(data: try Data(contentsOf: sample))
+        try FileManager.default.removeItem(at: sample)
+        let data = try XCTUnwrap(UserDefaults.standard.data(forKey: "gateway.profiles.v1"))
+        let profiles = try JSONDecoder().decode([DeepSeekHarnessMobile.GatewayProfile].self, from: data)
+        let active = UserDefaults.standard.string(forKey: "gateway.activeID")
+        let profile = try XCTUnwrap(profiles.first { $0.id == active })
+        let gateway = GatewayClient()
+        gateway.credentialID = profile.id
+        gateway.expectedGatewayID = profile.gatewayId
+        gateway.trustedEndpoints = profile.endpoints
+        gateway.selectedConnectionMethod = profile.selectedConnectionMethod
+        let voice = VoiceInputAdapter(recorder: recorder, permissionGranted: { true }, requestPermission: { $0(true) })
+        voice.bind(gateway)
+        var draft = ""
+        var focused = false
+        voice.onDraftUpdate = { draft = $0 }
+        voice.onFocusEditor = { focused = true }
+        voice.onSubmitTranscript = { _, _ in XCTFail("侧滑不得发送") }
+        gateway.onFrame = { frame in
+            if frame.kind == "hello" { voice.hello(frame.capabilities ?? []) }
+        }
+        defer { voice.leave(); gateway.disconnect() }
+        voice.open(context: "speech-preview-qa", draft: "")
+        gateway.connect(to: profile.startupEndpoint)
+        try await waitFor { voice.state.ready }
+        voice.setVoiceMode(true)
+        voice.press()
+        try await waitFor { voice.state.liveTranscript.contains("语音测试") }
+        if recorder.data.count > 192000 {
+            try await waitFor { voice.state.liveTranscript.contains("喜欢") }
+            for phrase in ["语音测试", "我想说", "喜欢"] {
+                XCTAssertEqual(voice.state.liveTranscript.components(separatedBy: phrase).count, 2)
+            }
+        }
+        XCTAssertTrue(draft.isEmpty)
+        voice.move(horizontal: 90, vertical: 0)
+        voice.release()
+        try await waitFor { !voice.state.active }
+        XCTAssertTrue(focused)
+        XCTAssertTrue(draft.contains("语音测试"))
+        if recorder.data.count > 192000 { XCTAssertTrue(draft.contains("喜欢")) }
+        XCTAssertTrue(voice.state.liveTranscript.isEmpty)
+    }
+
     @MainActor
     func testPairedCloudTranscriptionAndPlayback() async throws {
         let cache = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
@@ -857,7 +1006,18 @@ private final class SpeechSampleRecorder: VoiceAudioCapturing {
     init(data: Data) { self.data = data }
     let data: Data
     func start(id: String, ready: @escaping @Sendable () -> Void, level: @escaping @Sendable (Float) -> Void,
-               failure: @escaping @Sendable () -> Void) throws { ready() }
+               failure: @escaping @Sendable () -> Void) throws {
+        ready()
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.6) { level(0.1) }
+        if data.count > 192000 {
+            DispatchQueue.global().asyncAfter(deadline: .now() + 2.2) { level(0.1) }
+        }
+    }
+    private var previewCount = 0
+    func preview(id: String, limit: Int) -> Data {
+        previewCount += 1
+        return data.prefix(previewCount == 1 ? min(limit, 192000) : limit)
+    }
     func stop(id: String, discard: Bool) throws -> Data? { discard ? nil : data }
 }
 

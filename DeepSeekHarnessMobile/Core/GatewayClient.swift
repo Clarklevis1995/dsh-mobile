@@ -555,6 +555,24 @@ final class GatewayClient: ObservableObject {
         }
     }
 
+    /// 只复用已认证连接的实际地址（含 tsnet 转发），不接收视频端指定的重定向或凭据。
+    func computerVideoSocket() async throws -> URLSessionWebSocketTask {
+        guard state.isConnected, let endpoint, let active = socket, let route = active.originalRequest?.url else {
+            throw URLError(.notConnectedToInternet)
+        }
+        let device = try await credentials.loadOrCreateDeviceID()
+        guard let token = try await credentials.loadToken(for: credentialURL(endpoint)), !token.isEmpty,
+              active === socket, state.isConnected else { throw URLError(.userAuthenticationRequired) }
+        var request = URLRequest(url: route)
+        request.setValue("video", forHTTPHeaderField: "X-DSH-Channel")
+        request.setValue("dsh-mobile-v1", forHTTPHeaderField: "Sec-WebSocket-Protocol")
+        request.setValue(device, forHTTPHeaderField: "X-DSH-Device-ID")
+        request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        let video = transportSession.webSocketTask(with: request)
+        video.maximumMessageSize = 4 * 1024 * 1024
+        return video
+    }
+
     func disconnect(reconnect: Bool = false) {
         cancelSubscriptionRecovery()
         foregroundFastRetryAvailable = false

@@ -189,6 +189,9 @@ struct SlashCommandTextView: UIViewRepresentable {
         textView.onFocusWillChange = { [weak coordinator = context.coordinator] focused in
             coordinator?.nativeFocusWillChange(focused)
         }
+        textView.onAttach = { [weak coordinator = context.coordinator] view in
+            coordinator?.synchronizeFocus(view)
+        }
         textView.backgroundColor = .clear
         textView.isScrollEnabled = false
         textView.textContainerInset = .zero
@@ -237,6 +240,7 @@ struct SlashCommandTextView: UIViewRepresentable {
     static func dismantleUIView(_ uiView: CommandTextView, coordinator: Coordinator) {
         uiView.delegate = nil
         uiView.onFocusWillChange = nil
+        uiView.onAttach = nil
         uiView.onPasteAttachments = nil
     }
 
@@ -264,6 +268,8 @@ struct SlashCommandTextView: UIViewRepresentable {
 
         func synchronizeFocus(_ textView: UITextView) {
             let requestedFocus = parent.isFocused
+            // 从按住说话切换回编辑器时，等原生控件挂到窗口后再消费聚焦请求。
+            if requestedFocus && textView.window == nil { return }
             // 只执行发生变化的显式请求；普通刷新可能仍携带原生编辑前的旧 Binding 值。
             guard lastRenderedFocus != requestedFocus else { return }
             lastRenderedFocus = requestedFocus
@@ -322,7 +328,9 @@ struct ComposerMorphLayout: Layout {
     private let targetExpanded: Bool
     private let textLineHeight: CGFloat
     private let centerEditor: Bool
-    init(expansion: CGFloat, keepActionWhenCollapsed: Bool = false, centerEditor: Bool = false) {
+    private let actionWidth: CGFloat
+    init(expansion: CGFloat, keepActionWhenCollapsed: Bool = false, centerEditor: Bool = false, actionWidth: CGFloat = 42) {
+        self.actionWidth = actionWidth
         self.centerEditor = centerEditor
         self.expansion = expansion
         self.keepActionWhenCollapsed = keepActionWhenCollapsed
@@ -344,7 +352,7 @@ struct ComposerMorphLayout: Layout {
 
     private func metrics(width: CGFloat, subviews: Subviews, cache: inout Cache) -> (CGFloat, CGFloat, CGFloat) {
         let progress = min(1, max(0, expansion))
-        let compactActionSpace: CGFloat = keepActionWhenCollapsed ? 48 : 0
+        let compactActionSpace: CGFloat = keepActionWhenCollapsed ? actionWidth + 6 : 0
         let editorWidth = max(1, width - (44 + compactActionSpace) * (1 - progress))
         // 只在内容、宽度或展开目标变化时测量自然高度；收起时保留展开高度，
         // 防止原生编辑器切回单行后让外框在第一帧直接变小。
@@ -376,9 +384,9 @@ struct ComposerMorphLayout: Layout {
                           anchor: centerEditor ? .leading : .topLeading,
                           proposal: ProposedViewSize(width: editorWidth, height: editorHeight))
         subviews[2].place(at: CGPoint(x: bounds.minX + 39, y: rowY), anchor: .topLeading,
-                          proposal: ProposedViewSize(width: max(1, bounds.width - 88), height: 42))
-        subviews[3].place(at: CGPoint(x: bounds.maxX - 42, y: rowY), anchor: .topLeading,
-                          proposal: ProposedViewSize(width: 42, height: 42))
+                          proposal: ProposedViewSize(width: max(1, bounds.width - 46 - actionWidth), height: 42))
+        subviews[3].place(at: CGPoint(x: bounds.maxX - actionWidth, y: rowY), anchor: .topLeading,
+                          proposal: ProposedViewSize(width: actionWidth, height: 42))
     }
 }
 
@@ -419,6 +427,7 @@ struct VoiceComposerTextInput: View {
 struct VoiceHoldInput: UIViewRepresentable {
     let state: SharedVoiceInputSnapshot
     let voice: VoiceInputAdapter
+    var onImageHold: (() -> Void)? = nil
     var onHoldingChanged: (Bool) -> Void = { _ in }
 
     func makeUIView(context: Context) -> UILabel {
@@ -428,14 +437,20 @@ struct VoiceHoldInput: UIViewRepresentable {
         label.textColor = .label
         label.isAccessibilityElement = true
         label.accessibilityTraits = .button
-        label.accessibilityIdentifier = "composer-voice-hold"
         let gesture = VoiceHoldGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.changed(_:)))
-        gesture.minimumPressDuration = Double(VoiceInputInteraction.shared.LONG_PRESS_MILLISECONDS) / 1000
-        gesture.onTouchDown = { [weak coordinator = context.coordinator] in
-            guard let coordinator, coordinator.canBegin else { return }
-            coordinator.parent.voice.touchDown()
+        if onImageHold != nil {
+            gesture.minimumPressDuration = Double(VoiceInputInteraction.shared.IMAGE_LONG_PRESS_MILLISECONDS) / 1000
+            let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.shortPress))
+            tap.require(toFail: gesture)
+            label.addGestureRecognizer(tap)
+        } else {
+            gesture.minimumPressDuration = Double(VoiceInputInteraction.shared.LONG_PRESS_MILLISECONDS) / 1000
+            gesture.onTouchDown = { [weak coordinator = context.coordinator] in
+                guard let coordinator, coordinator.canBegin else { return }
+                coordinator.parent.voice.touchDown()
+            }
+            gesture.onTouchFinished = { [weak coordinator = context.coordinator] in coordinator?.parent.voice.touchFinished() }
         }
-        gesture.onTouchFinished = { [weak coordinator = context.coordinator] in coordinator?.parent.voice.touchFinished() }
         gesture.delegate = context.coordinator
         label.addGestureRecognizer(gesture)
         return label
@@ -443,15 +458,16 @@ struct VoiceHoldInput: UIViewRepresentable {
 
     func updateUIView(_ label: UILabel, context: Context) {
         context.coordinator.parent = self
-        label.text = String(localized: "按住说话")
-        label.accessibilityLabel = label.text
+        label.accessibilityLabel = String(localized: "按住说话")
+        label.text = onImageHold == nil ? label.accessibilityLabel : nil
+        label.accessibilityIdentifier = onImageHold == nil ? "composer-voice-hold" : "bot.image-voice"
         label.font = .appPreferredFont(forTextStyle: .body)
     }
 
     // 保留整行触摸宽度，但高度只取单行内容，避免吸收会话页面的剩余空间。
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UILabel, context: Context) -> CGSize? {
         guard let width = proposal.width, width > 0 else { return nil }
-        return CGSize(width: width, height: max(38, ceil(uiView.font.lineHeight)))
+        return CGSize(width: width, height: onImageHold == nil ? max(38, ceil(uiView.font.lineHeight)) : 42)
     }
 
     static func dismantleUIView(_ uiView: UILabel, coordinator: Coordinator) {
@@ -466,6 +482,7 @@ struct VoiceHoldInput: UIViewRepresentable {
         init(_ parent: VoiceHoldInput) { self.parent = parent }
         var canBegin: Bool {
             let state = parent.voice.state
+            if parent.onImageHold != nil { return !state.active }
             return state.voiceMode && (!state.active || state.inputBlocked || state.touchPending)
         }
 
@@ -474,11 +491,25 @@ struct VoiceHoldInput: UIViewRepresentable {
             return canBegin
         }
 
+        @objc func shortPress() { parent.voice.shortImagePress() }
+
         @objc func changed(_ gesture: UILongPressGestureRecognizer) {
             switch gesture.state {
-            case .began: parent.onHoldingChanged(true); parent.voice.press()
-            case .changed: parent.voice.move(gesture.location(in: nil).y - origin.y)
-            case .ended: parent.voice.release(); parent.onHoldingChanged(false)
+            case .began:
+                parent.onHoldingChanged(true)
+                if let onImageHold = parent.onImageHold {
+                    // 权限或语音不可用弹窗可能立即出现，先结束原生编辑，避免关闭弹窗后恢复键盘。
+                    gesture.view?.window?.endEditing(true)
+                    onImageHold()
+                    parent.voice.pressWithImages()
+                } else { parent.voice.press() }
+            case .changed, .ended:
+                let point = gesture.location(in: nil)
+                parent.voice.move(horizontal: point.x - origin.x, vertical: point.y - origin.y)
+                if gesture.state == .ended {
+                    parent.voice.release()
+                    parent.onHoldingChanged(false)
+                }
             case .cancelled, .failed: parent.voice.cancel(); parent.onHoldingChanged(false)
             default: break
             }
@@ -487,6 +518,13 @@ struct VoiceHoldInput: UIViewRepresentable {
 }
 
 final class CommandTextView: UITextView {
+    var onAttach: ((CommandTextView) -> Void)?
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil { onAttach?(self) }
+    }
+
     var onFocusWillChange: ((Bool) -> Void)?
     var onPasteAttachments: (([NSItemProvider]) -> Void)?
 
@@ -698,6 +736,7 @@ final class CommandTextView: UITextView {
 }
 
 struct ConversationView: View {
+    @StateObject private var computerVideo = ComputerVideoModel()
     @Environment(\.dismiss) private var dismissConversation
     @EnvironmentObject private var store: AppStore
     @Environment(\.colorScheme) private var colorScheme
@@ -838,6 +877,8 @@ struct ConversationView: View {
                     store.setTeamModeEnabled(false, sessionID: target.id, confirmed: true)
                 }, secondaryButton: .cancel(Text("取消")))
         }
+        .background(ComputerVideoConnection(model: computerVideo, gateway: store.gateway,
+            connectors: store.connectors, session: !store.isViewingTeamMember ? store.selectedSessionId : nil))
         .sheet(item: $store.genuiDetail) { detail in
             GenuiDetailSheet(detail: detail)
         }
@@ -890,7 +931,12 @@ struct ConversationView: View {
                 timeline: store.displayedConversationTimeline(for: sessionID ?? "__empty__"),
                 supplementalEntries: supplementalViewportEntries,
                 makeEntries: { items in
-                    makeConversationViewportEntries(from: items)
+                    var entries = makeConversationViewportEntries(from: items)
+                    if let state = computerVideo.status, state.visible, computerVideo.sessionID == sessionID {
+                        entries.append(.init(id: "computer-video-" + state.id, revision: state.hashValue,
+                            content: AnyView(ComputerVideoCard(model: computerVideo))))
+                    }
+                    return entries
                 },
                 topInset: pageTopInset + 8,
                 bottomInset: composerHeight + ConversationComposerChromeMetrics.bottomClearance,
@@ -1089,6 +1135,9 @@ struct ConversationView: View {
                 }
             }
             .zIndex(2)
+            if voiceState.overlayVisible {
+                VoiceTranscriptBackdrop(state: voiceState).allowsHitTesting(false).zIndex(2.5)
+            }
             ZStack {
                 if voiceState.overlayVisible {
                     VoiceRipplePanel(state: voiceState)
@@ -1210,6 +1259,7 @@ struct ConversationView: View {
         .onAppear {
             store.seedComposerDraft(initialDraft, for: store.selectedSessionId)
             store.voiceInput.onDraftUpdate = { composerTextBinding.wrappedValue = $0 }
+            store.voiceInput.onFocusEditor = { composerIsFocused = true }
             store.voiceInput.onSubmitTranscript = submitVoiceTranscript
             store.voiceInput.open(context: store.selectedSessionId ?? "new-session", draft: composerEditableText)
             store.voiceInput.keyboardChanged(composerIsFocused)
@@ -2291,10 +2341,6 @@ struct ConversationView: View {
     }
 
     private var composerBottomPadding: CGFloat {
-        // Keep the overlay's measured height stable across focus changes.
-        // SwiftUI already avoids the keyboard because only the container safe
-        // area is ignored; this inset preserves a comfortable visual gap both
-        // above the Home Indicator and above the keyboard.
         ConversationComposerChromeMetrics.bottomPadding(safeAreaInset: bottomSafeAreaInset)
     }
 
@@ -3796,12 +3842,13 @@ private struct ContentSizedCommandScrollView<Content: View>: View {
     }
 }
 
-/// Reads the physical window inset even when the SwiftUI conversation surface
-/// deliberately draws through the container safe area. This keeps glass and
-/// shadows continuous while the interactive composer still avoids the Home
-/// Indicator on every device shape.
-/// 只补偿 SwiftUI 尚未避让的底部遮挡，避免重复叠加完整键盘高度。
 enum ComposerKeyboardAvoidance {
+    // SwiftUI 已抬升的距离和手动补偿都能避开主屏幕指示条，只保留尚未覆盖的安全区。
+    static func remainingSafeArea(bottomSafeArea: CGFloat, windowBottom: CGFloat, viewBottom: CGFloat,
+                                  additionalInset: CGFloat) -> CGFloat {
+        max(0, bottomSafeArea - max(0, windowBottom - viewBottom) - additionalInset)
+    }
+
     static func additionalInset(viewFrame: CGRect, keyboardFrame: CGRect, bottomSafeArea: CGFloat) -> CGFloat {
         guard !viewFrame.isEmpty, !viewFrame.isInfinite, !keyboardFrame.isNull, !keyboardFrame.isInfinite,
               keyboardFrame.height > bottomSafeArea + 0.5,
@@ -3819,40 +3866,26 @@ struct WindowBottomSafeAreaReader: UIViewRepresentable {
 
     func makeUIView(context: Context) -> SafeAreaReportingView {
         let view = SafeAreaReportingView()
-        view.onBottomInsetChange = publish
-        view.onWindowHeightChange = publishHeight
-        view.onKeyboardInsetChange = publishKeyboardInset
+        view.onLayoutChange = publish
         return view
     }
 
     func updateUIView(_ view: SafeAreaReportingView, context: Context) {
-        view.onBottomInsetChange = publish
-        view.onWindowHeightChange = publishHeight
-        view.onKeyboardInsetChange = publishKeyboardInset
+        view.onLayoutChange = publish
         view.publishBottomInset()
     }
 
-    private func publish(_ inset: CGFloat) {
-        guard abs(bottomInset - inset) > 0.5 else { return }
-        DispatchQueue.main.async {
-            bottomInset = inset
+    private func publish(bottom: CGFloat, keyboard: CGFloat, height: CGFloat) {
+        if abs(bottomInset - bottom) > 0.5 { bottomInset = bottom }
+        if abs(keyboardInset - keyboard) > 0.5 { keyboardInset = keyboard }
+        if let windowHeight, height > 0, abs(windowHeight.wrappedValue - height) > 0.5 {
+            windowHeight.wrappedValue = height
         }
     }
 
-    private func publishHeight(_ height: CGFloat) {
-        guard let windowHeight, height > 0, abs(windowHeight.wrappedValue - height) > 0.5 else { return }
-        DispatchQueue.main.async { windowHeight.wrappedValue = height }
-    }
-
-    private func publishKeyboardInset(_ inset: CGFloat) {
-        guard abs(keyboardInset - inset) > 0.5 else { return }
-        DispatchQueue.main.async { keyboardInset = inset }
-    }
-
     final class SafeAreaReportingView: UIView {
-        var onBottomInsetChange: ((CGFloat) -> Void)?
-        var onWindowHeightChange: ((CGFloat) -> Void)?
-        var onKeyboardInsetChange: ((CGFloat) -> Void)?
+        var onLayoutChange: ((CGFloat, CGFloat, CGFloat) -> Void)?
+        private var updateScheduled = false
         private var keyboardScreenFrame: CGRect?
 
         override init(frame: CGRect) {
@@ -3905,17 +3938,31 @@ struct WindowBottomSafeAreaReader: UIViewRepresentable {
         }
 
         func publishBottomInset() {
-            let inset = window?.safeAreaInsets.bottom ?? safeAreaInsets.bottom
-            onBottomInsetChange?(inset)
-            if let height = window?.bounds.height { onWindowHeightChange?(height) }
+            // 同一轮键盘通知和布局回调可能给出不同高度，统一在布局后读取最新位置。
+            guard !updateScheduled else { return }
+            updateScheduled = true
+            DispatchQueue.main.async { [weak self] in
+                self?.updateScheduled = false
+                self?.reportInsets()
+            }
+        }
+
+        private func reportInsets() {
+            guard let window else { return }
+            let inset = window.safeAreaInsets.bottom
             var keyboardFrame = keyboardLayoutGuide.layoutFrame
-            if keyboardFrame.height <= inset + 0.5, let screenFrame = keyboardScreenFrame, let window {
+            if keyboardFrame.height <= inset + 0.5, let screenFrame = keyboardScreenFrame {
                 let windowFrame = window.convert(screenFrame, from: window.screen.coordinateSpace)
                 keyboardFrame = convert(windowFrame, from: window)
             }
-            onKeyboardInsetChange?(ComposerKeyboardAvoidance.additionalInset(
+            let extra = ComposerKeyboardAvoidance.additionalInset(
                 viewFrame: bounds, keyboardFrame: keyboardFrame, bottomSafeArea: inset
-            ))
+            )
+            let remaining = ComposerKeyboardAvoidance.remainingSafeArea(
+                bottomSafeArea: inset, windowBottom: window.bounds.maxY,
+                viewBottom: convert(bounds, to: window).maxY, additionalInset: extra
+            )
+            onLayoutChange?(remaining, extra, window.bounds.height)
         }
     }
 }
@@ -6582,14 +6629,33 @@ struct SentReplyBubble: View {
     var fill: Color? = nil
     var edge: Color? = nil
     var quoteFill: Color? = nil
-    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        SentReplyContent(textParts: textParts, knownFiles: knownFiles, onOpenFile: onOpenFile, quoteFill: quoteFill)
+            .padding(10)
+            .foregroundStyle(Color.primary)
+            .background(fill ?? Color("SentReplyBubbleBackground"),
+                in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                    .stroke(edge ?? Color("SentReplyBubbleBorder"), lineWidth: 0.7)
+            }
+            .accessibilityIdentifier("sent-reply-bubble")
+    }
+}
+
+struct SentReplyContent: View {
+    let textParts: [GatewayTextPart]
+    let knownFiles: [PresentedFile]
+    let onOpenFile: ((String) -> Void)?
+    let quoteFill: Color?
 
     private var bodyText: String {
         textParts.filter { $0.type == "text" }.map(\.text).joined().trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     var body: some View {
-        SentReplyContentLayout {
+        SentMessageContentLayout {
             ForEach(Array(textParts.filter { $0.type == "quote" }.enumerated()), id: \.offset) { _, part in
                 SentMessageQuote(text: part.text, fill: quoteFill)
             }
@@ -6599,15 +6665,6 @@ struct SentReplyBubble: View {
                     .accessibilityIdentifier("sent-reply-body")
             }
         }
-        .padding(10)
-        .foregroundStyle(Color.primary)
-        .background(fill ?? Color("SentReplyBubbleBackground"),
-            in: RoundedRectangle(cornerRadius: 15, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 15, style: .continuous)
-                .stroke(edge ?? Color("SentReplyBubbleBorder"), lineWidth: 0.7)
-        }
-        .accessibilityIdentifier("sent-reply-bubble")
     }
 }
 
@@ -6631,14 +6688,17 @@ private struct SentMessageQuote: View {
     }
 }
 
-/// 限制总宽度为 360 点，同时让短引用和短回复自然收窄。
-private struct SentReplyContentLayout: Layout {
+/// 引用随内容收窄。图文消息以末尾的缩略图为准，窄图仍给说明文字留出阅读宽度。
+struct SentMessageContentLayout: Layout {
+    var fitCaptionToImage = false
     private let spacing: CGFloat = 8
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let maximumWidth = max(1, min(340, proposal.width ?? 340))
-        let naturalWidth = subviews.map { $0.sizeThatFits(.unspecified).width }.max() ?? 0
-        let width = min(maximumWidth, max(1, naturalWidth))
+        let widths = subviews.map { $0.sizeThatFits(.unspecified).width }
+        let naturalWidth = max(1, widths.max() ?? 0)
+        let limit = fitCaptionToImage ? max(160, widths.last ?? 0) : maximumWidth
+        let width = min(maximumWidth, naturalWidth, limit)
         let height = subviews.reduce(CGFloat.zero) { $0 + $1.sizeThatFits(.init(width: width, height: nil)).height }
         return CGSize(width: width, height: height + spacing * CGFloat(max(0, subviews.count - 1)))
     }
@@ -7882,7 +7942,12 @@ struct ConversationGalleryUITestHarness: View {
 
     init() {
         let timeline = ConversationTimeline()
-        timeline.publish([Self.item(2, kind: .user), Self.item(3, kind: .assistant), Self.item(4, kind: .generatedImages)])
+        if ProcessInfo.processInfo.environment["DSH_GALLERY_STACK"] == "1" {
+            timeline.publish([ConversationItem(id: "stack", kind: .user, title: "", text: "",
+                images: Self.attachments, isError: false, date: Date())])
+        } else {
+            timeline.publish([Self.item(2, kind: .user), Self.item(3, kind: .assistant), Self.item(4, kind: .generatedImages)])
+        }
         _timeline = State(initialValue: timeline)
         _gallery = StateObject(wrappedValue: ConversationImageGalleryModel(timeline: timeline))
     }

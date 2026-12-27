@@ -60,7 +60,7 @@ class ConnectorUiDeviceTest {
             assertEquals(242f / 255f, background.red, 0.005f)
             assertEquals(242f / 255f, background.green, 0.005f)
             assertEquals(247f / 255f, background.blue, 0.005f)
-            compose.onNodeWithTag("connector-toggle-calendar").assertWidthIsEqualTo(51.dp).assertHeightIsEqualTo(31.dp)
+            compose.onNodeWithTag("connector-toggle-calendar").assertWidthIsEqualTo(63.dp).assertHeightIsEqualTo(28.dp)
             compose.onNodeWithTag("connector-toggle-calendar").performClick().assertIsOn()
             compose.onNodeWithText("音乐播放控制").assertDoesNotExist()
             java.io.File(context.cacheDir, "connectors-light.png").outputStream().use {
@@ -256,7 +256,9 @@ class ConnectorUiDeviceTest {
             compose.onAllNodes(isDialog()).assertCountEquals(1)
             assertEquals(listTop, compose.onNodeWithTag("connector-capabilities-page-list").fetchSemanticsNode().positionInRoot.y, 2f)
             compose.onNodeWithTag("connector-registered-module-music").performClick()
-            androidx.test.espresso.Espresso.pressBack()
+            compose.onNodeWithTag("connector-capabilities-detail-sheet").assertIsDisplayed()
+            // 详情有独立的 Dialog 窗口，把返回键发给当前焦点窗口。
+            InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
             compose.onNodeWithTag("connector-registered-module-music").assertIsDisplayed()
             compose.onNodeWithTag("connector-registered-module-music").performClick()
             compose.runOnIdle { model.receive(JSONObject().put("kind", "device-tools-permissions").put("version", 1).put("connectionLeaseId", "sheet-lease").put("permissions", JSONObject().put("music", false)).toString()) }

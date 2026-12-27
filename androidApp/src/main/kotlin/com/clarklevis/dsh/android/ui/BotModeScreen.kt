@@ -83,6 +83,8 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -108,10 +110,13 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.clarklevis.dsh.android.AndroidSharedStateHolder
+import com.clarklevis.dsh.android.AttachmentLoadState
 import com.clarklevis.dsh.android.R
 import com.clarklevis.dsh.android.localization.appText
 import com.clarklevis.dsh.android.platform.AndroidImagePreprocessor
+import com.clarklevis.dsh.android.platform.AndroidVoiceInputAdapter
 import com.clarklevis.dsh.android.platform.AndroidPreparedImage
+import com.clarklevis.dsh.android.platform.MarkdownImageAsset
 import com.clarklevis.dsh.shared.facade.BotRoleOption
 import com.clarklevis.dsh.shared.facade.BotMemory
 import com.clarklevis.dsh.shared.facade.BotSchedule
@@ -134,6 +139,7 @@ import com.clarklevis.dsh.shared.facade.BotMentionEdit
 import com.clarklevis.dsh.shared.facade.BotMentions
 import com.clarklevis.dsh.shared.facade.BotChat
 import com.clarklevis.dsh.shared.facade.BotChatIndicator
+import com.clarklevis.dsh.shared.facade.BotChatImage
 import com.clarklevis.dsh.shared.facade.BotChatMessage
 import com.clarklevis.dsh.shared.facade.BotConfirmation
 import com.clarklevis.dsh.shared.facade.BotReplyDecoration
@@ -144,6 +150,7 @@ import com.clarklevis.dsh.shared.facade.SharedBotSnapshot
 import com.clarklevis.dsh.shared.projection.GenuiSegment
 import com.clarklevis.dsh.shared.projection.MarkdownSegment
 import com.clarklevis.dsh.shared.protocol.PresentedFile
+import com.clarklevis.dsh.shared.protocol.GatewayImageAttachment
 
 private data class BotColors(
     val background: Color = Color(0xFFF4F1FA),
@@ -252,8 +259,14 @@ internal fun BotModeScreen(holder: AndroidSharedStateHolder, onStandardMode: () 
     }
     var memberRoomId by rememberSaveable { mutableStateOf<String?>(null) }
     val role = state.chats.firstOrNull { it.id == roleId && !it.room }
-    LaunchedEffect(state.conversation.openedId) {
-        state.conversation.openedId?.let { id ->
+    LaunchedEffect(state.notificationChatId, state.conversation.openedId) {
+        (state.notificationChatId ?: state.conversation.openedId)?.let { id ->
+            if (state.notificationChatId != null) {
+                schedules = false
+                roleId = null
+                renameRoomId = null
+                memberRoomId = null
+            }
             focus.clearFocus()
             holder.selectBotChat(id)
             navigation.navigate("chat/${Uri.encode(id)}") {
@@ -626,7 +639,7 @@ private fun LazyListScope.botChatItems(
 private fun BoxScope.BotRoomMenu(
     expanded: Boolean, dismiss: () -> Unit, overlayItems: Int = 0, content: @Composable ColumnScope.() -> Unit,
 ) {
-    // 长按菜单紧邻群聊行，头像菜单覆盖在行中心。每项最小高度 44dp，上下各留 8dp。
+    // 长按菜单紧邻群聊行，头像菜单以头像中心为锚点。每项最小高度 44dp，上下各留 8dp。
     val anchorHeight = if (overlayItems == 0) Modifier.fillMaxHeight() else Modifier
     val offsetY = if (overlayItems == 0) 8.dp else -(22.dp * overlayItems + 8.dp)
     Box(Modifier.matchParentSize(), contentAlignment = Alignment.Center) {
@@ -1003,7 +1016,7 @@ private fun BotChatHeader(
             ) {
                 BotComposer(holder, chatId, quoteRequest)
             }
-            VoiceOverlay(holder.voiceInput)
+            VoiceOverlay(holder.voiceInput, topInset)
         }
     }
     question?.let { value -> BotQuestionPanel(value, { question = null }) { selected, custom -> holder.answerBotQuestion(value.id, selected, custom); question = null } }
@@ -1136,7 +1149,8 @@ private fun BotLiveWorkElapsed(startedAt: Long, color: Color) {
                     cached = { null }, load = { load(it, true) }, loadOriginal = { load(it, false) }, onPreview = onPreviewImage)
             }
             CompositionLocalProvider(LocalDshMarkdownImages provides imageContext, LocalMessageQuote provides replyAction) {
-                if (parts.isNotEmpty()) SentReplyBubble(parts, bubbleTint = botNightUserBubble.takeIf { night },
+                val combined = message.hasSentImageCaption
+                if (parts.isNotEmpty() && !combined) SentReplyBubble(parts, bubbleTint = botNightUserBubble.takeIf { night },
                     borderTint = Color.Transparent.takeIf { night }, quoteTint = colors.glass.takeIf { night },
                     knownFiles = knownFiles, onOpenFile = onOpenFile)
                 val confirmation = message.confirmation
@@ -1172,38 +1186,25 @@ private fun BotLiveWorkElapsed(startedAt: Long, color: Color) {
                                 BotReplyFooterContent(footer, message.id, colors, onReply)
                             }
                         }
-                        if (message.images.isNotEmpty()) {
-                            BotBubbleSurface(Modifier, user = false, night, bubbleRGB, shape) {
-                                message.images.forEach { ref ->
-                                    DshMarkdownImage(DshMarkdownImageMarker("/__bot_image__/" + ref.attachmentId, ref.name))
-                                }
-                            }
-                        }
                     }
-                } else if (parts.isEmpty() || message.images.isNotEmpty()) {
+                } else if (combined) {
                     BotBubbleSurface(Modifier.testTag("bot.bubble.${message.id}"), user, night, bubbleRGB, shape) {
-                        val caption: @Composable () -> Unit = {
-                            if (parts.isEmpty() && (message.text.isNotEmpty() || message.images.isEmpty())) {
-                                if (user) Text(body, color = MaterialTheme.colorScheme.onSurface, fontSize = 17.sp, lineHeight = 24.sp)
-                                else DshLazyMarkdownText(body, knownFiles = knownFiles, onOpenFile = onOpenFile,
-                                    textSizeSp = 17f, wrapContent = true)
-                            }
-                        }
-                        val photos: @Composable () -> Unit = {
-                            val photoWidth = (width - botBubbleHorizontalPadding * 2).coerceAtLeast(0.dp).takeIf { user }
-                            message.images.forEach { ref ->
-                                DshMarkdownImage(DshMarkdownImageMarker("/__bot_image__/" + ref.attachmentId, ref.name),
-                                    sentPhotoMaxWidth = photoWidth)
-                            }
-                        }
-                        if (user && message.images.isNotEmpty()) {
-                            BotSentPhotoContent(caption, photos)
-                        } else {
-                            caption()
-                            photos()
-                        }
+                        BotCaptionedPhotos(
+                            caption = {
+                                if (parts.isNotEmpty()) SentReplyContent(parts, colors.glass.takeIf { night }, knownFiles, onOpenFile)
+                                else Text(body, color = MaterialTheme.colorScheme.onSurface, fontSize = 17.sp, lineHeight = 24.sp)
+                            },
+                            photos = { BotAttachmentImages(holder, message, (width - botBubbleHorizontalPadding * 2).coerceAtLeast(0.dp)) }
+                        )
+                    }
+                } else if (parts.isEmpty() && (message.text.isNotBlank() || message.images.isEmpty())) {
+                    BotBubbleSurface(Modifier.testTag("bot.bubble.${message.id}"), user, night, bubbleRGB, shape) {
+                        if (user) Text(body, color = MaterialTheme.colorScheme.onSurface, fontSize = 17.sp, lineHeight = 24.sp)
+                        else DshLazyMarkdownText(body, knownFiles = knownFiles, onOpenFile = onOpenFile,
+                            textSizeSp = 17f, wrapContent = true)
                     }
                 }
+                if (confirmation == null && !combined) BotAttachmentImages(holder, message, width)
                 if (user && time != null) BotMessageTime(time, message.id, colors)
                 message.delivery?.let { Text(appText(when (it) { "unknown" -> "发送状态待确认，请同步聊天后核对"; "sending" -> "发送中"; else -> "已发送" }), color = colors.secondary, fontSize = 11.sp) }
                 if (footer != null && footer.bubbleSegmentIndex == null && message.files.isEmpty()) {
@@ -1217,22 +1218,84 @@ private fun BotLiveWorkElapsed(startedAt: Long, color: Color) {
 private val botBubbleHorizontalPadding = 14.dp
 
 @Composable
-private fun BotSentPhotoContent(caption: @Composable () -> Unit, photos: @Composable () -> Unit) {
+private fun BotAttachmentImages(holder: AndroidSharedStateHolder, message: BotChatMessage, width: Dp) {
+    if (message.stacksImages) {
+        key(holder, message.images) { BotSentImageStack(holder, message.images) }
+    } else message.images.forEach { ref ->
+        DshMarkdownImage(DshMarkdownImageMarker("/__bot_image__/" + ref.attachmentId, ref.name),
+            sentPhotoMaxWidth = width)
+    }
+}
+
+@Composable
+private fun BotCaptionedPhotos(caption: @Composable () -> Unit, photos: @Composable () -> Unit) {
     Layout(content = {
-        caption()
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { photos() }
-    }) { measurables, constraints ->
-        val images = measurables.last().measure(constraints)
-        // 以最宽的照片排版说明文字，极窄照片为有文字的气泡保留基本阅读宽度。
-        val captionWidth = maxOf(images.width, 120.dp.roundToPx()).coerceAtMost(constraints.maxWidth)
-        val text = measurables.dropLast(1).firstOrNull()
-            ?.measure(constraints.copy(minWidth = 0, maxWidth = captionWidth, minHeight = 0))
-        val imageTop = text?.let { it.height + 8.dp.roundToPx() } ?: 0
-        layout(maxOf(images.width, text?.width ?: 0), constraints.constrainHeight(imageTop + images.height)) {
-            text?.placeRelative(0, 0)
-            images.placeRelative(0, imageTop)
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { caption() }
+        Box { photos() }
+    }) { items, constraints ->
+        // 与 iOS 一致，先测缩略图，窄图允许文字稍宽，以免大字号下频繁断行。
+        val image = items[1].measure(constraints)
+        val width = maxOf(image.width, 160.dp.roundToPx()).coerceAtMost(constraints.maxWidth)
+        val text = items[0].measure(constraints.copy(maxWidth = width, minWidth = 0))
+        val imageTop = text.height + 8.dp.roundToPx()
+        layout(maxOf(image.width, text.width), constraints.constrainHeight(imageTop + image.height)) {
+            text.placeRelative(0, 0)
+            image.placeRelative(0, imageTop)
         }
     }
+}
+
+@Composable
+private fun LoadBotStackImages(
+    holder: AndroidSharedStateHolder,
+    images: List<BotChatImage>,
+    preview: Boolean,
+    states: MutableMap<String, AttachmentLoadState>,
+    onLoaded: (String, MarkdownImageAsset) -> Unit
+) {
+    for (image in images) key(image.galleryKey) {
+        val id = image.galleryKey
+        if (states[id] == null) LaunchedEffect(id) {
+            try {
+                val asset = holder.loadBotImage(image.sessionId, image.attachmentId, null, null, preview)
+                onLoaded(id, asset)
+                states[id] = AttachmentLoadState.LOADED
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { states[id] = AttachmentLoadState.FAILED }
+        }
+    }
+}
+
+@Composable
+private fun BotSentImageStack(holder: AndroidSharedStateHolder, images: List<BotChatImage>) {
+    val attachments = remember(images) { images.map {
+        GatewayImageAttachment(it.galleryKey, it.mediaType, 0, it.width, it.height, it.name)
+    } }
+    val thumbnails = remember { mutableStateMapOf<String, androidx.compose.ui.graphics.ImageBitmap>() }
+    val states = remember { mutableStateMapOf<String, AttachmentLoadState>() }
+    var page by rememberSaveable { mutableStateOf<Int?>(null) }
+    LoadBotStackImages(holder, images.take(3), true, states) { id, asset -> thumbnails[id] = asset.image }
+    UserAttachmentPreview(attachments, thumbnails, states, { states.remove(it) },
+        { _, index -> page = index })
+
+    val start = page ?: return
+    val originals = remember { mutableStateMapOf<String, MarkdownImageAsset>() }
+    val originalStates = remember { mutableStateMapOf<String, AttachmentLoadState>() }
+    var visible by remember { mutableStateOf(setOf(attachments[start].attachmentId)) }
+    // 跟随工作模式相册的可见范围，只为当前页和相邻页持有原图。
+    LoadBotStackImages(holder, images.filter { it.galleryKey in visible }, false, originalStates) { id, asset ->
+        originals[id] = asset
+    }
+    ConversationImagePreviewDialog(ConversationImagePreviewRequest(attachments, start),
+        thumbnails = originals.mapValues { it.value.image }, onDismiss = { page = null },
+        loadOriginal = { originals[it.attachmentId]?.bytes },
+        onVisibleImagesChanged = { ids ->
+            visible = ids
+            originals.keys.retainAll(ids)
+            originalStates.keys.retainAll(ids)
+        },
+        onRetryImage = { originalStates.remove(it.attachmentId) },
+        imageStates = originalStates)
 }
 
 @Composable
@@ -1683,32 +1746,39 @@ private fun BotGroupMembersPanel(holder: AndroidSharedStateHolder, room: BotChat
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(top = 28.dp, bottom = 12.dp)) {
             item {
                 val secondary = MaterialTheme.colorScheme.onSurface.copy(alpha = .52f)
-                BotRoleSettingsSection {
-                    if (state.canChangeRoomAvatar) {
-                        var menu by remember { mutableStateOf(false) }
-                        Box {
-                            Row(Modifier.fillMaxWidth().heightIn(min = 68.dp).testTag("bot.room.avatar")
-                                .clickable(enabled, role = Role.Button) { menu = true }.padding(vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(appText("群头像"), Modifier.weight(1f), style = SettingsTypography.item)
-                                if (processing) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                                BotAvatar(room, 44.dp, roster = state.chats)
-                                Icon(painterResource(R.drawable.ic_chevron_right), null, Modifier.size(15.dp), tint = secondary)
-                            }
-                            val customPhoto = room.image != null || room.imageRef != null
-                            BotRoomMenu(menu, { menu = false }, overlayItems = if (customPhoto) 2 else 1) {
-                                DshMenuItem({ Text(appText("从相册选择"), fontSize = 17.sp) }, { menu = false; pick() },
-                                    leadingIcon = { Icon(painterResource(R.drawable.ic_photo_outline), null, Modifier.size(20.dp)) },
-                                    modifier = Modifier.testTag("bot.room.pick"), minHeight = 44.dp)
-                                if (customPhoto) {
-                                    DshMenuItem({ Text(appText("恢复默认头像"), fontSize = 17.sp) },
-                                        { menu = false; holder.setBotRoomAvatar(room.id, null) },
-                                        modifier = Modifier.testTag("bot.room.reset"), minHeight = 44.dp)
-                                }
+                Box(Modifier.fillMaxWidth().padding(bottom = 22.dp), contentAlignment = Alignment.Center) {
+                    var menu by remember(room.id, state.canChangeRoomAvatar) { mutableStateOf(false) }
+                    val saving = processing || (state.roomAvatarSaving && state.roomSavingId == room.id)
+                    val label = appText("群头像")
+                    val action = if (state.canChangeRoomAvatar) {
+                        Modifier.testTag("bot.room.avatar").clickable(enabled, role = Role.Button) { menu = true }
+                    } else Modifier.testTag("bot.room.avatar.static")
+                    Box(Modifier.size(80.dp).then(action).semantics { contentDescription = label }) {
+                        BotAvatar(room, 80.dp, roster = state.chats)
+                        if (state.canChangeRoomAvatar) {
+                            Box(Modifier.align(Alignment.BottomEnd).offset(3.dp, 3.dp).size(26.dp)
+                                .background(Color(0xFF2E6BE6), CircleShape)
+                                .border(2.dp, if (night) Color.Black else Color(0xFFF2F2F7), CircleShape),
+                                contentAlignment = Alignment.Center) {
+                                if (saving) CircularProgressIndicator(Modifier.size(14.dp), color = Color.White, strokeWidth = 2.dp)
+                                else Icon(painterResource(R.drawable.ic_composer_camera), null, Modifier.size(16.dp), tint = Color.White)
                             }
                         }
-                        SettingsDivider()
                     }
+                    val customPhoto = room.image != null || room.imageRef != null
+                    BotRoomMenu(menu, { menu = false }, overlayItems = if (customPhoto) 2 else 1) {
+                        DshMenuItem({ Text(appText("从相册选择"), fontSize = 17.sp) }, { menu = false; pick() },
+                            leadingIcon = { Icon(painterResource(R.drawable.ic_photo_outline), null, Modifier.size(20.dp)) },
+                            modifier = Modifier.testTag("bot.room.pick"), minHeight = 44.dp)
+                        if (customPhoto) {
+                            DshMenuItem({ Text(appText("恢复默认头像"), fontSize = 17.sp) },
+                                { menu = false; holder.setBotRoomAvatar(room.id, null) },
+                                modifier = Modifier.testTag("bot.room.reset"), minHeight = 44.dp)
+                        }
+                    }
+                }
+                BotRoleSettingsSection(footer = if (state.roomRenameNeedsUpdate)
+                    appText("请更新并重启主机端网关，然后重新连接。") else null) {
                     Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).testTag("bot.room.name")
                         .clickable(enabled && state.canRenameRoom, role = Role.Button, onClick = rename).padding(vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1829,6 +1899,31 @@ private fun botErrorText(code: String): String = appText(when (code) {
 })
 
 @Composable
+private fun BotImageVoiceButton(
+    voice: AndroidVoiceInputAdapter,
+    canSubmit: Boolean,
+    onHold: () -> Unit
+) {
+    val enabled = canSubmit && (!voice.state.active || voice.state.inputBlocked)
+    val ink = if (isSystemInDarkTheme()) Color.White else Color.Black
+    val density = LocalDensity.current
+    val iconSize = with(density) { 18.5.sp.toDp().coerceAtMost(30.dp) }
+    Box(
+        Modifier.size(42.dp).background(ink.copy(alpha = .07f), CircleShape)
+            .testTag("bot.image-voice").semantics {
+                role = Role.Button
+                contentDescription = appText("按住说话")
+                if (!enabled) disabled()
+            }
+            .voiceHoldGesture(voice, enabled, density.density, onHold),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(painterResource(R.drawable.ic_bot_image_voice), null, Modifier.size(iconSize),
+            tint = ink.copy(alpha = if (enabled) 1f else .45f))
+    }
+}
+
+@Composable
 private fun BotComposer(holder: AndroidSharedStateHolder, chatId: String, quoteRequest: MutableState<String?>) {
     val state = holder.botSnapshot
     val colors = botColors()
@@ -1874,18 +1969,35 @@ private fun BotComposer(holder: AndroidSharedStateHolder, chatId: String, quoteR
     var images by remember(chatId) { mutableStateOf<List<AndroidPreparedImage>>(emptyList()) }
     var preparingImages by remember(chatId) { mutableStateOf(false) }
     var submittedAttachment by remember(chatId) { mutableStateOf<String?>(null) }
-    VoiceInputBinding(voice, onSubmitTranscript = { contextId, text ->
-        val current = holder.botSnapshot
-        if (contextId == "bot-$chatId" && current.selectedChatId == chatId && mentionDraft.text.isEmpty()) {
-            val canSubmit = current.connected && current.writable && !current.attachmentSending &&
-                !mentionDraft.hasQuotes() && !preparingImages && images.isEmpty() &&
-                !uploads.preparing && uploads.drafts.isEmpty()
-            if (canSubmit && holder.sendBotMessage(text) != null) {
-                clearDraft()
-                focus.clearFocus()
-            } else updateTranscript(text)
+    var editAfterVoice by remember(chatId) { mutableStateOf(false) }
+    LaunchedEffect(editAfterVoice, voice.state.voiceMode) {
+        if (editAfterVoice && !voice.state.voiceMode) {
+            editorFocus.requestFocus()
+            keyboard?.show()
+            editAfterVoice = false
         }
-    }, onDraftUpdate = ::updateTranscript)
+    }
+    val hasContent = mentionDraft.hasQuotes() || draft.isNotBlank() || images.isNotEmpty() || uploads.drafts.isNotEmpty()
+    val imageVoice = voice.state.supported && images.isNotEmpty()
+    val canSubmit = state.connected && state.supported && state.writable && !preparingImages &&
+        !uploads.preparing && !state.attachmentSending && (uploads.drafts.isEmpty() || uploads.canSend)
+    val canSend = hasContent && canSubmit && !voice.state.active
+    LaunchedEffect(images, uploads.drafts.map { it.id }) { voice.attachmentsChanged() }
+
+    fun submitDraft() {
+        if (!canSubmit) return
+        val requestId = holder.sendBotMessage(mentionDraft.wireText(), images, displayText = mentionDraft.displayText()) ?: return
+        if (images.isNotEmpty() || uploads.drafts.isNotEmpty()) submittedAttachment = requestId
+        else clearDraft()
+        focus.clearFocus()
+    }
+
+    VoiceInputBinding(voice, onSubmitTranscript = { contextId, text ->
+        if (contextId == "bot-$chatId" && holder.botSnapshot.selectedChatId == chatId) {
+            updateTranscript(text)
+            if (!hasContent || images.isNotEmpty()) submitDraft()
+        }
+    }, onFocusEditor = { editAfterVoice = true }, onDraftUpdate = ::updateTranscript)
     LaunchedEffect(state.lastAttachmentAck) {
         if (submittedAttachment != null && state.lastAttachmentAck == submittedAttachment) {
             clearDraft()
@@ -1971,7 +2083,6 @@ private fun BotComposer(holder: AndroidSharedStateHolder, chatId: String, quoteR
             holder.searchBotReferences(trigger.query, trigger.quoted)
         } else holder.clearBotReferenceSearch()
     }
-    val hasContent = mentionDraft.hasQuotes() || draft.isNotBlank() || images.isNotEmpty() || uploads.drafts.isNotEmpty()
     val voiceButton = voice.state.supported && !hasContent
     var focusAfterVoice by remember(chatId) { mutableStateOf(false) }
     LaunchedEffect(voice, focused) { voice.keyboardChanged(focused) }
@@ -1983,8 +2094,6 @@ private fun BotComposer(holder: AndroidSharedStateHolder, chatId: String, quoteR
             keyboard?.show()
         }
     }
-    val canSend = state.connected && state.supported && state.writable && hasContent && !preparingImages &&
-        !uploads.preparing && !state.attachmentSending && (uploads.drafts.isEmpty() || uploads.canSend)
     Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp).padding(bottom = 10.dp)
         .keyboardDismissExclusion(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (trigger != null) {
@@ -2021,7 +2130,7 @@ private fun BotComposer(holder: AndroidSharedStateHolder, chatId: String, quoteR
                                 style = MaterialTheme.typography.labelSmall)
                         }
                         if (images.isNotEmpty()) LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(images.size) { index -> PreparedImagePreview(images[index]) {
+                            items(images.size) { index -> PreparedImagePreview(images[index], squareSide = 48.dp) {
                                 if (!state.attachmentSending) images = images.filterIndexed { position, _ -> position != index }
                             } }
                         }
@@ -2035,6 +2144,7 @@ private fun BotComposer(holder: AndroidSharedStateHolder, chatId: String, quoteR
                             expanded = focused,
                             keepActionWhenCollapsed = hasContent || voiceButton || night,
                             centerEditor = voice.state.voiceMode,
+                            actionWidth = if (imageVoice) 92.dp else 42.dp,
                             leading = {
                                 ConversationAttachmentMenu(imagesEnabled, filesEnabled,
                                     { pickImages.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
@@ -2082,33 +2192,37 @@ private fun BotComposer(holder: AndroidSharedStateHolder, chatId: String, quoteR
                             },
                             tools = {},
                             action = {
-                                Box(Modifier.size(42.dp).background(if (night) botNightSend else DshColors.Ocean, CircleShape).clip(CircleShape)
-                                    .clickable(enabled = canSend || (voiceButton && state.connected && state.writable &&
-                                        !state.attachmentSending), role = Role.Button) {
-                                        if (voiceButton) {
-                                            val enter = !voice.state.voiceMode
-                                            if (enter) { focus.clearFocus(); keyboard?.hide() }
-                                            voice.setVoiceMode(enter)
-                                            focusAfterVoice = !enter
-                                            return@clickable
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (imageVoice) {
+                                        BotImageVoiceButton(voice, canSubmit) {
+                                            focus.clearFocus()
+                                            keyboard?.hide()
                                         }
-                                        val hasAttachments = images.isNotEmpty() || uploads.drafts.isNotEmpty()
-                                        holder.sendBotMessage(mentionDraft.wireText(), images, displayText = mentionDraft.displayText())?.let { requestId ->
-                                            if (hasAttachments) submittedAttachment = requestId
-                                            else { clearDraft(); focus.clearFocus() }
-                                        }
-                                    }.testTag("bot.composer-action").semantics {
-                                        contentDescription = appText(when {
-                                            !voiceButton -> "发送消息"
-                                            voice.state.voiceMode -> "切换到文字输入"
-                                            else -> "切换到语音输入"
-                                        })
-                                    }, contentAlignment = Alignment.Center) {
-                                    Icon(painterResource(when {
-                                        !voiceButton -> R.drawable.ic_arrow_up
-                                        voice.state.voiceMode -> R.drawable.ic_composer_keyboard
-                                        else -> R.drawable.ic_voice_waveform
-                                    }), null, Modifier.size(24.dp), tint = Color.White.copy(alpha = if (canSend || voiceButton) 1f else .45f))
+                                    }
+                                    Box(Modifier.size(42.dp).background(if (night) botNightSend else DshColors.Ocean, CircleShape).clip(CircleShape)
+                                        .clickable(enabled = canSend || (voiceButton && state.connected && state.writable &&
+                                            !state.attachmentSending), role = Role.Button) {
+                                            if (voiceButton) {
+                                                val enter = !voice.state.voiceMode
+                                                if (enter) { focus.clearFocus(); keyboard?.hide() }
+                                                voice.setVoiceMode(enter)
+                                                focusAfterVoice = !enter
+                                                return@clickable
+                                            }
+                                            submitDraft()
+                                        }.testTag("bot.composer-action").semantics {
+                                            contentDescription = appText(when {
+                                                !voiceButton -> "发送消息"
+                                                voice.state.voiceMode -> "切换到文字输入"
+                                                else -> "切换到语音输入"
+                                            })
+                                        }, contentAlignment = Alignment.Center) {
+                                        Icon(painterResource(when {
+                                            !voiceButton -> R.drawable.ic_arrow_up
+                                            voice.state.voiceMode -> R.drawable.ic_composer_keyboard
+                                            else -> R.drawable.ic_voice_waveform
+                                        }), null, Modifier.size(24.dp), tint = Color.White.copy(alpha = if (canSend || voiceButton) 1f else .45f))
+                                    }
                                 }
                             }
                         )

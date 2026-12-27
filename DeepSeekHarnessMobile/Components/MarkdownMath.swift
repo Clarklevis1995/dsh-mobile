@@ -430,9 +430,16 @@ final class MarkdownImageRenderCache: @unchecked Sendable {
 /// 只用元数据决定尺寸，加载状态和子视图理想高度不参与测量。
 struct MarkdownImageSlot: Layout {
     let dimensions: GatewayImageDimensions
+    var previewLimit: CGFloat? = nil
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let width = max(0, proposal.width ?? 320)
-        return CGSize(width: width, height: width * CGFloat(max(1, dimensions.height)) / CGFloat(max(1, dimensions.width)))
+        let w = CGFloat(max(1, dimensions.width))
+        let h = CGFloat(max(1, dimensions.height))
+        if let previewLimit {
+            let scale = min(1, width / w, previewLimit / max(w, h))
+            return CGSize(width: w * scale, height: h * scale)
+        }
+        return CGSize(width: width, height: width * h / w)
     }
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         for view in subviews {
@@ -443,6 +450,7 @@ struct MarkdownImageSlot: Layout {
 }
 
 struct MarkdownAttachmentImage: View {
+    let previewLimit: CGFloat?
     let url: URL
     let context: WorkspaceMarkdownImageContext?
     @State private var image: UIImage?
@@ -475,7 +483,8 @@ struct MarkdownAttachmentImage: View {
         }
     }
 
-    init(url: URL, context: WorkspaceMarkdownImageContext?) {
+    init(url: URL, context: WorkspaceMarkdownImageContext?, previewLimit: CGFloat? = nil) {
+        self.previewLimit = previewLimit
         self.url = url
         self.context = context
         let key = MarkdownImageRenderCache.key(url: url, context: context)
@@ -494,7 +503,12 @@ struct MarkdownAttachmentImage: View {
     }
 
     var body: some View {
-        MarkdownImageSlot(dimensions: layoutDimensions ?? GatewayImageDimensions(width: 1, height: 1)) {
+        // 历史附件元数据可能过期，以解码并校正方向后的缩略图为准。
+        let decoded = previewLimit == nil ? nil : image.map {
+            GatewayImageDimensions(width: Int($0.size.width), height: Int($0.size.height))
+        }
+        MarkdownImageSlot(dimensions: decoded ?? layoutDimensions ?? GatewayImageDimensions(width: 320, height: 320),
+                          previewLimit: previewLimit) {
             Color.clear.overlay {
                 content
             }

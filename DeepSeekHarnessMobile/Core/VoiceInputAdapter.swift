@@ -14,6 +14,7 @@ final class VoiceInputAdapter: ObservableObject {
     private var toastDismissal: Task<Void, Never>?
     @Published private(set) var state: SharedVoiceInputSnapshot
     var onDraftUpdate: ((String) -> Void)?
+    var onFocusEditor: (() -> Void)?
     var onSubmitTranscript: ((_ context: String, _ text: String) -> Void)?
     private weak var gateway: GatewayClient?
     private var connectionObservation: AnyCancellable?
@@ -91,6 +92,12 @@ final class VoiceInputAdapter: ObservableObject {
         if enabled { output.stop() }
         apply(shared.setVoiceMode(enabled: enabled))
     }
+    func attachmentsChanged() { shared.attachmentsChanged() }
+    func shortImagePress() { apply(shared.shortImagePress()) }
+    func pressWithImages() {
+        output.stop()
+        apply(shared.pressWithImages(nowMilliseconds: now))
+    }
     func touchDown() {
         startFeedback.prepare()
         apply(shared.touchDown(nowMilliseconds: now, microphoneGranted: permissionGranted()))
@@ -98,9 +105,12 @@ final class VoiceInputAdapter: ObservableObject {
     func touchFinished() { apply(shared.touchFinished()) }
     func press() { traceVoiceInputLatency("gesture-dispatched"); apply(shared.press(nowMilliseconds: now)) }
     func move(_ distance: CGFloat) { apply(shared.pointerMoved(verticalDistance: Float(distance))) }
+    func move(horizontal: CGFloat, vertical: CGFloat) {
+        apply(shared.drag(horizontal: Float(horizontal), vertical: Float(vertical)))
+    }
     func release() { apply(shared.release(nowMilliseconds: now)) }
     func cancel() { apply(shared.cancel()) }
-    func leave() { apply(shared.leave()); toastDismissal?.cancel(); toastMessage = nil; onDraftUpdate = nil; onSubmitTranscript = nil }
+    func leave() { apply(shared.leave()); toastDismissal?.cancel(); toastMessage = nil; onDraftUpdate = nil; onSubmitTranscript = nil; onFocusEditor = nil }
     func prepare() { apply(shared.prepare()) }
     func insertPending() { apply(shared.insertPending()) }
     func dismissAlert() { apply(shared.dismissAlert()) }
@@ -125,6 +135,19 @@ final class VoiceInputAdapter: ObservableObject {
         for request in transition.requests { gateway?.sendRequestPayload(request.payload) }
         for effect in transition.effects {
             switch effect.action {
+            case "focusEditor": onFocusEditor?()
+            case "preview":
+                let recorder = self.recorder
+                let token = effect.recordingId
+                let limit = Int(effect.previewBytes)
+                recorderQueue.async { [weak self] in
+                    let pcm = recorder.preview(id: token, limit: limit)
+                    let audio = VoiceAudioFormat.shared.previewAudio(pcmBase64: pcm.base64EncodedString(), limit: Int32(limit))
+                    Task { @MainActor in
+                        guard let self else { return }
+                        self.apply(self.shared.previewReady(id: token, audio: audio))
+                    }
+                }
             case "hapticStart":
                 traceVoiceHaptic("hapticStart")
                 startFeedback.impactOccurred(intensity: 0.8)
@@ -259,6 +282,7 @@ private final class VoiceCaptureRequestGate: @unchecked Sendable {
 /// 可替换的硬件边界；ready 表示引擎已启动音频流，不等待 PCM 批次交付或格式转换。
 /// 调用方保证 start/stop 只在同一串行队列执行。
 protocol VoiceAudioCapturing: AnyObject, Sendable {
+    func preview(id: String, limit: Int) -> Data
     func start(id: String, ready: @escaping @Sendable () -> Void, level: @escaping @Sendable (Float) -> Void, failure: @escaping @Sendable () -> Void) throws
     func stop(id: String, discard: Bool) throws -> Data?
     func prepare() throws
@@ -266,6 +290,7 @@ protocol VoiceAudioCapturing: AnyObject, Sendable {
 }
 
 extension VoiceAudioCapturing {
+    func preview(id: String, limit: Int) -> Data { Data() }
     func prepare() throws {}
     func release() {}
 }
@@ -433,6 +458,14 @@ final class IOSVoiceRecorder: VoiceAudioCapturing, @unchecked Sendable {
         }
         catch { _ = try? stop(id: id, discard: true); invalidateSessionPreparation(); throw error }
     }
+    func preview(id: String, limit: Int) -> Data {
+        guard let current = capture, current.id == id else { return Data() }
+        current.lock.lock()
+        defer { current.lock.unlock() }
+        guard !current.stopped else { return Data() }
+        return current.bytes.prefix(limit)
+    }
+
     func stop(id: String, discard: Bool) throws -> Data? {
         guard let current = capture, current.id == id else { return nil }
         capture = nil

@@ -93,14 +93,15 @@ class VoiceInputLatencyDeviceTest {
         compose.runOnIdle { view.getLocationOnScreen(location) }
         val downAt = SystemClock.uptimeMillis()
 
-        fun send(action: Int) {
+        fun send(action: Int, xDp: Int = 0, yDp: Int = 0) {
+            val density = view.resources.displayMetrics.density
             val event =
                 MotionEvent.obtain(
                     downAt,
                     SystemClock.uptimeMillis(),
                     action,
-                    position.x + location[0],
-                    position.y + location[1],
+                    position.x + location[0] + xDp * density,
+                    position.y + location[1] + yDp * density,
                     0,
                 )
             try {
@@ -129,6 +130,17 @@ class VoiceInputLatencyDeviceTest {
             assertTrue("权限仍在等待时应立即显示蒙层", voice.state.overlayVisible)
             assertTrue(voice.state.phase == "authorizing")
             assertTrue(voice.state.status?.key == "voice.status.authorizing")
+            for (dx in listOf(-84, 84)) {
+                send(MotionEvent.ACTION_MOVE, xDp = dx)
+                compose.mainClock.advanceTimeBy(32)
+                compose.waitUntil(2_000) { voice.state.editArmed && !voice.state.cancelArmed }
+                send(MotionEvent.ACTION_MOVE)
+                compose.mainClock.advanceTimeBy(32)
+                compose.waitUntil(2_000) { !voice.state.editArmed }
+            }
+            send(MotionEvent.ACTION_MOVE, yDp = -90)
+            compose.mainClock.advanceTimeBy(32)
+            compose.waitUntil(2_000) { voice.state.cancelArmed && !voice.state.editArmed }
         } finally {
             send(MotionEvent.ACTION_UP)
             compose.mainClock.autoAdvance = true

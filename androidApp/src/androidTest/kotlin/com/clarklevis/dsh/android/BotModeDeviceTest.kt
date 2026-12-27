@@ -25,6 +25,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -76,6 +77,70 @@ class BotModeDeviceTest {
     @Test
     fun realHostHomeScheduleChatSendAndReconnect() = withHost { holder, capture, args ->
         verifyConversation(holder, capture, args)
+    }
+
+    @Test
+    fun realHostSentImageStack() = withHost(animatedHome = false) { holder, capture, _ ->
+        val room = holder.botSnapshot.chats.single { it.room && it.name.startsWith("QA-") }
+        compose.onNode(hasTestTag("bot.chat." + room.id)).performClick()
+        compose.waitUntil(10_000) { holder.botSnapshot.attachmentsSupported && !holder.botSnapshot.historyLoading }
+        val photos = listOf(0xff3168e9, 0xff26aa77, 0xfffa9922, 0xff9933cc).mapIndexed { index, color ->
+            val bitmap = android.graphics.Bitmap.createBitmap(320, 240, android.graphics.Bitmap.Config.ARGB_8888)
+            bitmap.eraseColor(color.toInt())
+            val bytes = java.io.ByteArrayOutputStream().use {
+                bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+                it.toByteArray()
+            }
+            bitmap.recycle()
+            val image = com.clarklevis.dsh.shared.gateway.GatewayOutgoingImage("image/png",
+                android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP), "stack-$index.png")
+            com.clarklevis.dsh.android.platform.AndroidPreparedImage(image, 320, 240, bytes.size)
+        }
+        val caption = "QA-stack-" + UUID.randomUUID().toString().take(6)
+        compose.runOnIdle { checkNotNull(holder.sendBotMessage(caption, photos)) }
+        compose.waitUntil(20_000) {
+            holder.botSnapshot.messages.any { it.text == caption && it.images.size == 4 && it.stacksImages }
+        }
+        val message = holder.botSnapshot.messages.first { it.text == caption && it.stacksImages }
+        val stack = hasTestTag("user-image-bubble") and hasAnyAncestor(hasTestTag("bot.message." + message.id))
+        compose.onNode(hasTestTag("bot.timeline")).performScrollToNode(hasTestTag("bot.message." + message.id))
+        val cards = compose.onNode(stack, useUnmergedTree = true)
+        cards.assertIsDisplayed()
+        compose.waitUntil(15_000) {
+            compose.onAllNodes(hasAnyAncestor(stack) and hasText("正在加载图片…"), useUnmergedTree = true)
+                .fetchSemanticsNodes().isEmpty()
+        }
+        capture("stack")
+        cards.performTouchInput { click() }
+        for (page in 1..4) {
+            if (page > 1) compose.onNode(hasTestTag("conversation-image-preview")).performTouchInput { swipeLeft() }
+            compose.waitUntil(5000) { compose.onAllNodes(hasText("$page / 4")).fetchSemanticsNodes().isNotEmpty() }
+            compose.waitUntil(5000) { compose.onAllNodes(hasTestTag("conversation-image-download") and
+                androidx.compose.ui.test.isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+            capture("page-$page")
+        }
+    }
+
+    @Test
+    fun realHostRoomAvatar() = withHost(animatedHome = false, samplePhoto = true) { holder, capture, args ->
+        val original = holder.botSnapshot.chats.single { it.room && it.name.startsWith("QA-") && it.imageRef == null }
+        fun room() = holder.botSnapshot.chats.single { it.id == original.id }
+        compose.onNode(hasTestTag("bot.chat." + original.id)).performClick()
+        compose.onNode(hasTestTag("bot.chat-identity")).performClick()
+        val avatar = compose.onNode(hasTestTag("bot.room.avatar"))
+        avatar.performClick()
+        compose.onNode(hasTestTag("bot.room.pick")).performClick()
+        compose.waitUntil(15_000) { room().imageRef != null && room().image != null }
+        check(room().name == original.name && room().memberIds == original.memberIds)
+        capture("uploaded")
+        if (args.getString("botCrossDeviceReset") == "1") {
+            compose.waitUntil(150_000) { room().imageRef == null && room().image == null }
+        } else {
+            avatar.performClick()
+            compose.onNode(hasTestTag("bot.room.reset")).performClick()
+            compose.waitUntil(15_000) { !holder.botSnapshot.loading && room().imageRef == null && room().image == null }
+        }
+        capture("default")
     }
 
     @Test
@@ -263,7 +328,8 @@ class BotModeDeviceTest {
         capture("06-created")
     }
 
-    private fun withHost(animatedHome: Boolean = true, test: (AndroidSharedStateHolder, (String) -> Unit, android.os.Bundle) -> Unit) {
+    private fun withHost(animatedHome: Boolean = true, samplePhoto: Boolean = false,
+        test: (AndroidSharedStateHolder, (String) -> Unit, android.os.Bundle) -> Unit) {
         val args = InstrumentationRegistry.getArguments()
         val captureLabel = args.getString("botCaptureLabel")?.takeIf { it.matches(Regex("[a-zA-Z0-9-]{1,64}")) } ?: "latest"
         val captureDirectory = java.io.File(ApplicationProvider.getApplicationContext<Application>().getExternalFilesDir(null), "bot-acceptance/$captureLabel")
@@ -278,14 +344,22 @@ class BotModeDeviceTest {
         val previousLocale = java.util.Locale.getDefault()
         assumeTrue(args.getString("botProbeUrl") == "http://127.0.0.1:3098")
         java.util.Locale.setDefault(java.util.Locale.SIMPLIFIED_CHINESE)
-        val connection = URI("http://127.0.0.1:3098/mgw/pair").toURL().openConnection() as HttpURLConnection
-        connection.requestMethod = "POST"
-        connection.setRequestProperty("Content-Type", "application/json")
-        connection.doOutput = true
-        connection.outputStream.use { it.write("{}".toByteArray()) }
-        val qr = connection.inputStream.bufferedReader().use { JSONObject(it.readText()).getString("qrPayload") }
-        val hostTimeOffset = connection.date - System.currentTimeMillis()
-        connection.disconnect()
+        val application = ApplicationProvider.getApplicationContext<Application>()
+        val cached = application.cacheDir.resolve("bot-qa-pair.json")
+        val (qr, hostTimeOffset) = if (cached.exists()) {
+            val data = try { JSONObject(cached.readText()) } finally { cached.delete() }
+            data.getString("qrPayload") to (data.getLong("issuedAt") - System.currentTimeMillis())
+        } else {
+            val connection = URI("http://127.0.0.1:3098/mgw/pair").toURL().openConnection() as HttpURLConnection
+            try {
+                connection.requestMethod = "POST"
+                connection.setRequestProperty("Content-Type", "application/json")
+                connection.doOutput = true
+                connection.outputStream.use { it.write("{}".toByteArray()) }
+                val response = connection.inputStream.bufferedReader().use { JSONObject(it.readText()) }
+                response.getString("qrPayload") to (connection.date - System.currentTimeMillis())
+            } finally { connection.disconnect() }
+        }
         val graph = AndroidAppGraph(
             ApplicationProvider.getApplicationContext<Application>(), preferencesOverride = MemoryPreferences(),
             networkMonitorOverride = object : com.clarklevis.dsh.shared.platform.GatewayNetworkMonitor {
@@ -312,7 +386,11 @@ class BotModeDeviceTest {
                         it.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
                     }
                 }
-                DshTheme(appearance = appearance) { BotModeScreen(holder, onStandardMode = {}, scrollEnabled = animatedHome) }
+                val picker = androidx.activity.compose.LocalActivityResultRegistryOwner
+                val owner = if (samplePhoto) androidx.compose.runtime.remember { groupPhotoPicker(application) } else requireNotNull(picker.current)
+                androidx.compose.runtime.CompositionLocalProvider(picker provides owner) {
+                    DshTheme(appearance = appearance) { BotModeScreen(holder, onStandardMode = {}, scrollEnabled = animatedHome) }
+                }
             }
             compose.runOnIdle { holder.pair(qr) }
             compose.waitUntil(20_000) { (holder.botSnapshot.chats.isNotEmpty() && holder.botSnapshot.feedActive) || holder.platformError != null }

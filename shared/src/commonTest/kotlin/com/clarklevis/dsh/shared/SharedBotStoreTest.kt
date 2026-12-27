@@ -2,6 +2,7 @@ package com.clarklevis.dsh.shared
 
 import com.clarklevis.dsh.shared.facade.BotCreationRules
 import com.clarklevis.dsh.shared.facade.BotChat
+import com.clarklevis.dsh.shared.facade.BotChatImage
 import com.clarklevis.dsh.shared.facade.BotChatMessage
 import com.clarklevis.dsh.shared.facade.BotLiveWork
 import com.clarklevis.dsh.shared.facade.SharedBotSnapshot
@@ -23,6 +24,30 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class SharedBotStoreTest {
+    @Test
+    fun onlyCaptionedOutgoingPhotosShareTheTextBubble() {
+        val image = BotChatImage("photo", "chief")
+        val sent = BotChatMessage("sent", "user", "看看这张图", images = listOf(image))
+        assertTrue(sent.hasSentImageCaption)
+        assertTrue(sent.copy(images = listOf(image, image.copy(attachmentId = "next"))).hasSentImageCaption)
+        assertTrue(sent.copy(text = "> 引用\n\n回复").hasSentImageCaption)
+        assertFalse(sent.copy(text = "  \n").hasSentImageCaption)
+        assertFalse(sent.copy(images = emptyList()).hasSentImageCaption)
+        assertFalse(sent.copy(kind = "bot").hasSentImageCaption)
+    }
+
+    @Test
+    fun onlySentPhotoGroupsStackAndKeepOriginalSessionOrder() {
+        val images = listOf("private", "room", "other", "last").map { BotChatImage("same", it) }
+        val sent = BotChatMessage("sent", "user", "", images = images)
+        assertTrue(sent.stacksImages)
+        assertTrue(sent.copy(text = "说明").stacksImages)
+        assertEquals(4, sent.images.map { it.galleryKey }.distinct().size)
+        assertEquals(images, sent.images)
+        assertFalse(sent.copy(images = images.take(1)).stacksImages)
+        assertFalse(sent.copy(kind = "bot").stacksImages)
+    }
+
     @Test
     fun replyActionsFollowTheLastBubbleAcrossStandaloneGenuiCards() {
         val card = "~~~dsh-ui\n{\"items\":[{\"type\":\"text\",\"content\":\"Card\"}]}\n~~~"
@@ -278,6 +303,32 @@ class SharedBotStoreTest {
     }
 
     @Test
+    fun roomRenameUsesTheCurrentGatewayAfterRestart() {
+        val store = SharedBotStore()
+        val initial = store.activate(true, true)
+        val old = initial.requests.first { it.payload.contains("bot-subscribe") }.correlationId
+        val team = """{"revision":1,"bots":[],"rooms":[{"id":"r","name":"You, Chief, 测试"}]}"""
+        response(store, initial, "state", team)
+        store.selectChat("r")
+        assertFalse(store.snapshot().roomRenameNeedsUpdate)
+        val legacy = store.acceptJson("""{"kind":"bot-subscribed","requestId":"$old","hello":{"capabilities":["write-state","bot-conversations","room-avatars"]}}""").snapshot
+        assertTrue(legacy.roomRenameNeedsUpdate)
+        assertFalse(legacy.copy(writable = false).roomRenameNeedsUpdate)
+        assertTrue(store.renameRoom("r", "项目讨论").requests.isEmpty())
+        assertFalse(store.connectionChanged(true, false).snapshot.roomRenameNeedsUpdate)
+        val restart = store.connectionChanged(true, true)
+        val current = restart.requests.first { it.payload.contains("bot-subscribe") }.correlationId
+        response(store, restart, "state", team)
+        val updated = store.acceptJson("""{"kind":"bot-subscribed","requestId":"$current","hello":{"capabilities":["bot-room-rename"]}}""").snapshot
+        assertTrue(updated.canRenameRoom)
+        assertFalse(updated.roomRenameNeedsUpdate)
+        val renamed = response(store, store.renameRoom("r", "项目讨论"), "update-room", """{"id":"r","name":"项目讨论"}""")
+        assertEquals("r", renamed.snapshot.selectedChatId)
+        assertEquals("项目讨论", renamed.snapshot.chats.single().name)
+        assertEquals("项目讨论", store.searchChats("项目讨论").single().name)
+    }
+
+    @Test
     fun roomProfileWritesOneFieldAndReconcilesAvatarRefs() {
         val store = SharedBotStore()
         val start = store.activate(true, true)
@@ -291,14 +342,20 @@ class SharedBotStoreTest {
         for (invalid in listOf(" ", "a\nb", "a".repeat(61))) assertTrue(store.renameRoom("r", invalid).requests.isEmpty())
         assertTrue(store.setRoomAvatar("r", "bad").requests.isEmpty())
         val rename = store.renameRoom("r", "  New  ")
+        assertFalse(rename.snapshot.roomAvatarSaving)
         assertTrue(rename.requests.single().payload.contains("""{"id":"r","name":"New"}"""))
         assertTrue(store.setRoomAvatar("r", null).requests.isEmpty())
         val renamed = response(store, rename, "update-room", """{"id":"r","name":"New"}""")
         assertEquals("New", renamed.snapshot.chats.last().name)
         val photo = "data:image/png;base64,QQ=="
         val upload = store.setRoomAvatar("r", photo)
+        assertTrue(upload.snapshot.roomAvatarSaving)
+        assertTrue(store.setRoomAvatar("r", null).requests.isEmpty())
+        assertFalse(upload.requests.single().payload.contains("\"name\""))
         assertTrue(upload.requests.single().payload.contains(""""avatar":{"image":"$photo"}"""))
         val saved = response(store, upload, "update-room", """{"id":"r","name":"New"}""")
+        assertFalse(saved.snapshot.roomAvatarSaving)
+        assertEquals("New", saved.snapshot.chats.last().name)
         assertEquals(photo, saved.snapshot.chats.last().image)
         response(store, saved, "state", team.replace("old", "new"))
         val newer = response(store, before, "avatar", """{"roomId":"r","ref":"old","image":"$photo"}""")
@@ -306,8 +363,10 @@ class SharedBotStoreTest {
         response(store, newer, "avatar", """{"roomId":"r","ref":"new","image":"$photo"}""")
         assertEquals(photo, store.snapshot().chats.last().image)
         val reset = store.setRoomAvatar("r", null)
+        assertTrue(reset.snapshot.roomAvatarSaving)
         assertTrue(reset.requests.single().payload.contains("\"avatar\":null"))
         val cleared = response(store, reset, "update-room", """{"id":"r"}""")
+        assertFalse(cleared.snapshot.roomAvatarSaving)
         assertNull(cleared.snapshot.chats.last().image)
         val bad = store.renameRoom("r", "Retry").requests.single()
         val failure = store.requestFailed(bad.correlationId!!, "bot/stale")
@@ -542,6 +601,58 @@ class SharedBotStoreTest {
     }
 
     @Test
+    fun botNotificationsFollowPendingStateAndIgnoreHistoricalNotices() {
+        val store = SharedBotStore()
+        val start = store.activate(true, true)
+        assertTrue(response(store, start, "notices", """{"boot":"a","seq":1,"notices":[
+            {"seq":1,"kind":"message","botId":"c","text":"old"}]}""").notifications.isEmpty())
+        val state = response(store, start, "state", """{
+            "revision":1,"bots":[{"id":"c","name":"Chief","sessionId":"s"}],"rooms":[{"id":"r","name":"Team"}],
+            "questions":{"s":{"id":"q","question":"Which?"}},
+            "views":{"r":{"id":"v","title":"Confirm","view":{"type":"confirm","id":"submit"}}},
+            "work":{"approvals":[{"id":"a","roomId":"r","botId":"c","reason":"Check"},
+                {"id":"ignored","botId":"c","answerable":false}]}
+        }""")
+        assertEquals(listOf("question", "approval", "view"), state.notifications.map { it.kind })
+        assertEquals(listOf("c", "r", "r"), state.notifications.map { it.chatId })
+        assertTrue(state.notifications.all { it.requiresResponse })
+        assertEquals(state.notifications, store.pendingNotifications())
+        val reply = store.answerQuestion("q", "[]", "OK")
+        assertEquals(2, store.pendingNotifications().size)
+        val refresh = response(store, reply, "answer-question", "true")
+        assertEquals(2, store.pendingNotifications().size)
+        response(store, refresh, "state", """{"revision":2,"bots":[{"id":"c","name":"Chief"}]}""")
+        assertTrue(store.pendingNotifications().isEmpty())
+    }
+
+    @Test
+    fun sendingPreservesBackgroundAllowanceUntilFirstWorkSnapshot() {
+        val store = connected()
+        store.selectChat("chief")
+        val sending = store.sendMessage("Hello")
+        assertTrue(sending.hasActiveWork)
+        val accepted = response(store, sending, "send", "true")
+        assertTrue(accepted.hasActiveWork)
+        val idle = response(store, accepted, "state", """{"revision":1,"unchanged":true,"work":{}}""")
+        assertFalse(idle.hasActiveWork)
+    }
+
+    @Test
+    fun notificationOpensAfterCatalogAndActiveWorkEndsWithBotWork() {
+        val store = SharedBotStore()
+        assertNull(store.openNotification("r").snapshot.notificationChatId)
+        val start = store.activate(true, true)
+        val catalog = response(store, start, "state", """{"revision":1,"rooms":[{"id":"r","name":"Team"}],
+            "work":{"rooms":{"r":[{"botId":"c","since":1}]}}}""")
+        assertTrue(catalog.hasActiveWork)
+        assertEquals("r", catalog.snapshot.notificationChatId)
+        assertNull(store.selectChat("r").snapshot.notificationChatId)
+        assertFalse(store.connectionChanged(true, false).hasActiveWork)
+        assertNull(store.openNotification("deleted").snapshot.notificationChatId)
+        assertNull(store.restoreCacheJson(store.exportCacheJson()).snapshot.notificationChatId)
+    }
+
+    @Test
     fun unreadCountsOnlyNewMessagesAndDeduplicatesLiveAndReplay() {
         val store = SharedBotStore()
         val start = store.activate(true, true)
@@ -557,9 +668,12 @@ class SharedBotStoreTest {
           {"seq":11,"kind":"message","botId":"worker","text":"新私聊"},
           {"seq":12,"kind":"group","roomId":"room","botId":"chief","text":"组员消息"}
         ]}"""
-        response(store, start, "notices", replay)
-        emit("notice", """{"seq":12,"kind":"group","roomId":"room","botId":"chief"}""")
-        emit("notice", """{"seq":13,"kind":"done","roomId":"room","botId":"chief"}""")
+        val alerts = response(store, start, "notices", replay).notifications
+        assertEquals(listOf("first:11", "first:12"), alerts.map { it.id })
+        assertEquals(listOf("worker", "room"), alerts.map { it.chatId })
+        assertTrue(emit("notice", """{"seq":12,"kind":"group","roomId":"room","botId":"chief"}""").notifications.isEmpty())
+        val done = emit("notice", """{"seq":13,"kind":"done","roomId":"room","botId":"chief"}""")
+        assertEquals("done", done.notifications.single().kind)
         emit("notice", """{"seq":14,"kind":"approval","botId":"worker"}""")
         emit("notice", """{"seq":15,"kind":"group","roomId":"room","botId":"worker"}""")
         assertEquals(mapOf("room" to 2, "worker" to 1), store.snapshot().unreadCounts)

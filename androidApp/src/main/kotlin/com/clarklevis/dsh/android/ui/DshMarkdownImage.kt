@@ -204,14 +204,15 @@ internal fun DshMarkdownImage(marker: DshMarkdownImageMarker, sentPhotoMaxWidth:
     }
     val loaded = asset
     val sizeModifier = if (sentPhotoMaxWidth != null) {
-        // 发出的照片沿用工作模式的预览尺寸。实际位图优先，兼容缺少尺寸的 Bot 历史记录。
+        // 以解码后的宽高比为准，兼容缺失或过期的附件尺寸。
+        val maximumSide = 240.dp
         val sourceWidth = loaded?.image?.width ?: reference?.width?.takeIf { it > 0 }
         val sourceHeight = loaded?.image?.height ?: reference?.height?.takeIf { it > 0 }
         if (sourceWidth != null && sourceHeight != null) {
-            val size = userSingleAttachmentPreviewSize(sourceWidth, sourceHeight, sentPhotoMaxWidth)
+            val size = userSingleAttachmentPreviewSize(sourceWidth, sourceHeight, sentPhotoMaxWidth, maximumSide)
             Modifier.size(size.width, size.height)
         } else {
-            Modifier.size(minOf(sentPhotoMaxWidth, 320.dp))
+            Modifier.size(minOf(sentPhotoMaxWidth, maximumSide))
         }
     } else Modifier.fillMaxWidth().aspectRatio(ratio)
     Box(sizeModifier.clip(RoundedCornerShape(12.dp))

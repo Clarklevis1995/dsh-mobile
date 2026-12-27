@@ -59,7 +59,9 @@ struct DeepSeekHarnessMobileApp: App {
         WindowGroup {
             Group {
                 #if DEBUG
-                if ProcessInfo.processInfo.environment["DSH_GENUI_GESTURE_UI_TEST"] == "1" {
+                if ProcessInfo.processInfo.environment["DSH_COMPUTER_VIDEO_UI_TEST"] == "1" {
+                    ComputerVideoTestHarness()
+                } else if ProcessInfo.processInfo.environment["DSH_GENUI_GESTURE_UI_TEST"] == "1" {
                     GenuiGestureUITestHarness()
                 } else if ProcessInfo.processInfo.environment["DSH_CONVERSATION_GALLERY_UI_TEST"] == "1" {
                     ConversationGalleryUITestHarness()
@@ -68,7 +70,9 @@ struct DeepSeekHarnessMobileApp: App {
                 } else if ProcessInfo.processInfo.environment["DSH_BOT_DESIGN_UI_TEST"] == "1" {
                     BotDesignPreviewHarness()
                 } else if ProcessInfo.processInfo.environment["DSH_BOT_UI_TEST"] == "1" {
-                    BotModeUITestHarness()
+                    // 主机恢复会替换根视图，等它完成后再消费一次性测试配对码。
+                    if hosts.isReady { BotModeUITestHarness() }
+                    else { ProgressView() }
                 } else if ProcessInfo.processInfo.environment["DSH_SPLIT_CONTROLS_UI_TEST"] == "1" {
                     WorkspaceSplitControlsHarness()
                 } else if ProcessInfo.processInfo.environment["DSH_WORKSPACE_REVIEW_UI_TEST"] == "1" {

@@ -18,6 +18,76 @@ func voiceOverlayAnimation(active: Bool, reduceMotion: Bool = false) -> Animatio
     return .easeInOut(duration: Double(VoiceInputInteraction.shared.OVERLAY_FADE_OUT_MILLISECONDS) / 1000)
 }
 
+struct VoiceTranscriptBackdrop: View {
+    let state: SharedVoiceInputSnapshot
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var pacer = VoicePreviewPacer()
+    @State private var target: [Character] = []
+    @State private var shown = 0
+    @State private var bubbleSize = CGSize.zero
+
+    private var transcript: some View {
+        Text(verbatim: String(target.prefix(shown)))
+            .font(.system(size: 22, weight: .medium))
+            .foregroundStyle(.primary)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    var body: some View {
+        GeometryReader { proxy in
+            let visible = shown > 0 && bubbleSize != .zero
+            Color.black.opacity(visible ? 0.30 : 0).ignoresSafeArea()
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: visible)
+            if shown > 0 {
+                let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
+                let inset: CGFloat = proxy.size.height < 440 ? 12 : 18
+                let width = min(580, max(1, proxy.size.width - 44))
+                let height = proxy.size.height * 0.42
+                let textHeight = max(1, height - 2 * inset)
+                ViewThatFits(in: .vertical) {
+                    transcript
+                    // 全文保留在同一个窗口里。超过可用高度后始终贴底，旋转时也能看到最新一句。
+                    transcript
+                        .frame(height: textHeight, alignment: .bottom)
+                        .clipped()
+                        .mask(LinearGradient(stops: [
+                            .init(color: .clear, location: 0),
+                            .init(color: .black, location: 0.08)
+                        ], startPoint: .top, endPoint: .bottom))
+                }
+                .padding(.horizontal, 22)
+                .padding(.vertical, inset)
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { bubbleSize = $0 }
+                // 内层始终按可用空间排版，外层玻璃独立伸缩，避免动画过程中反复换行。
+                .frame(width: width, height: height)
+                .frame(width: visible ? bubbleSize.width : 44, height: visible ? bubbleSize.height : 36)
+                .clipShape(shape)
+                .background(.thinMaterial, in: shape)
+                .overlay(shape.strokeBorder(.white.opacity(0.35), lineWidth: 0.7))
+                .shadow(color: .black.opacity(0.12), radius: 12, y: 4)
+                .opacity(visible ? 1 : 0)
+                .animation(reduceMotion ? nil : .interactiveSpring(response: 0.145, dampingFraction: 1), value: bubbleSize)
+                .position(x: proxy.size.width / 2, y: proxy.size.height * 0.39)
+                .accessibilityLabel(Text(verbatim: state.liveTranscript))
+                .accessibilityIdentifier("voice-live-transcript")
+            }
+        }
+        .task(id: state.liveTranscript) {
+            // 已显示的部分立即采用云端修订稿。新增字素共用同一个时钟，回包不会重置可用额度。
+            target = Array(state.liveTranscript)
+            shown = reduceMotion ? target.count : min(shown, target.count)
+            if target.isEmpty { bubbleSize = .zero }
+            while !Task.isCancelled && shown < target.count {
+                shown = Int(pacer.advance(shown: Int32(shown), total: Int32(target.count),
+                    nowMs: Int64(CACurrentMediaTime() * 1000)))
+                try? await Task.sleep(for: .milliseconds(16))
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}
+
 /// 底部录音遮罩：静音时粒子漂移，讲话时收束成真实音量的柱状波形。
 struct VoiceRipplePanel: View {
     let state: SharedVoiceInputSnapshot
@@ -51,15 +121,17 @@ struct VoiceRipplePanel: View {
                     .animation(reduceMotion ? nil : .easeOut(duration: state.waveformActive ? 0.16 : 0.32), value: state.visualActivity)
                 }
                 .accessibilityHidden(true)
-                VStack(spacing: 8) {
+                VStack(spacing: 4) {
                     Text(state.status?.localized ?? "")
                         .appFont(.system(size: 17, weight: .medium))
-                    if state.phase == "recording" {
-                        Text(state.recordingTimeLabel)
-                            .appFont(.system(size: 15, weight: .medium)).monospacedDigit()
+                    if !cancelling && !state.editArmed && state.phase == "recording" {
+                        Text(String(localized: "voice.status.editHint"))
+                            .appFont(.system(size: 13)).opacity(0.82)
                     }
                 }
-                .foregroundStyle(state.recordingLimitApproaching ? Color.red : ink.opacity(0.9))
+                .lineLimit(1).minimumScaleFactor(0.65)
+                .frame(maxWidth: geometry.size.width - 36, maxHeight: contentHeight * 0.38)
+                .foregroundStyle(ink.opacity(0.9))
                 .position(x: geometry.size.width / 2, y: contentHeight * 0.4)
 
             }

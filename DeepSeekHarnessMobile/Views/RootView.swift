@@ -175,6 +175,18 @@ struct RootNavigationHost: View, Equatable {
 
         .onReceive(AgentUserNotificationManager.shared.$pendingSessionRoute) { route in
             guard let route, route.gatewayID == store.gatewayLocalID else { return }
+            if route.isBot {
+                Task { @MainActor in
+                    guard AgentUserNotificationManager.shared.pendingSessionRoute == route else { return }
+                    newConversationTask?.cancel()
+                    pendingLiveActivitySessionID = nil
+                    navigationPath = []
+                    botMode = true
+                    store.botMode.openNotification(route.sessionID)
+                    AgentUserNotificationManager.shared.clearPendingSessionRoute(route)
+                }
+                return
+            }
             pendingLiveActivitySessionID = route.sessionID
             guard let session = store.sessions.first(where: { $0.id == route.sessionID }) else { return }
             AgentUserNotificationManager.shared.clearPendingSessionRoute(route)
@@ -184,7 +196,7 @@ struct RootNavigationHost: View, Equatable {
             guard let sessionID = pendingLiveActivitySessionID,
                   let session = sessions.first(where: { $0.id == sessionID }) else { return }
             if let route = AgentUserNotificationManager.shared.pendingSessionRoute,
-               route.gatewayID == store.gatewayLocalID, route.sessionID == sessionID {
+               !route.isBot, route.gatewayID == store.gatewayLocalID, route.sessionID == sessionID {
                 AgentUserNotificationManager.shared.clearPendingSessionRoute(route)
             }
             openLiveActivitySession(session)

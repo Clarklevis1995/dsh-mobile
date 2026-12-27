@@ -27,6 +27,21 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
+// 群头像测试使用应用自带图片代替相册选择结果，仍走真实解码、缩放和编码。
+internal fun groupPhotoPicker(application: Application) =
+    object : androidx.activity.result.ActivityResultRegistryOwner {
+        override val activityResultRegistry = object : androidx.activity.result.ActivityResultRegistry() {
+            override fun <I, O> onLaunch(requestCode: Int,
+                contract: androidx.activity.result.contract.ActivityResultContract<I, O>,
+                input: I, options: androidx.core.app.ActivityOptionsCompat?) {
+                check(contract is androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia ||
+                    contract is androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia)
+                val uri = android.net.Uri.parse("android.resource://${application.packageName}/${R.drawable.launcher_icon_artwork_image}")
+                dispatchResult(requestCode, Activity.RESULT_OK, android.content.Intent().setData(uri))
+            }
+        }
+    }
+
 /** 使用与 iOS 相同的快照验证真实组件、抽屉、输入和面板；无主机通信。 */
 @RunWith(AndroidJUnit4::class)
 class BotDesignDeviceTest {
@@ -35,11 +50,16 @@ class BotDesignDeviceTest {
     @Test fun designHomeDrawerChatAndSchedule() =
         verifyDesignScenario(InstrumentationRegistry.getArguments().getString("botDesignState") ?: "normal")
 
-    @Test fun sentPhotoBubbleFitsDecodedImage() = verifyDesignScenario("sent-photo")
+    @Test fun notificationOpensAndSwitchesChat() = verifyDesignScenario("notification")
+    @Test fun composerKeyboardSpacing() = verifyDesignScenario("keyboard-gap")
+
+    @Test fun sentPhotoInsideCaptionBubble() = verifyDesignScenario("sent-photo")
+    @Test fun sentPhotoStack() = verifyDesignScenario("sent-stack")
 
     @Test fun lastTableInLongReply() = verifyDesignScenario("tables")
 
     @Test fun groupProfile() = verifyDesignScenario("conversation-room")
+    @Test fun legacyGroupNameGuidance() = verifyDesignScenario("conversation-room-legacy")
 
     private fun verifyDesignScenario(scenario: String) {
         val args = InstrumentationRegistry.getArguments()
@@ -92,7 +112,7 @@ class BotDesignDeviceTest {
             "long", "markdown-images", "files", "failure", "approval", "genui", "bubble-widths", "role-profile", "page-parity" -> "-$scenario"
             "navigation" -> "-page-parity"
             "role-schedule" -> "-role-profile"
-            "images", "image-error", "sent-photo" -> "-images"
+            "images", "image-error", "sent-photo", "sent-stack" -> "-images"
             else -> ""
         }
         val baseFixture = InstrumentationRegistry.getInstrumentation().context.assets
@@ -127,6 +147,16 @@ class BotDesignDeviceTest {
                 .put("botId", "chief").put("sessionId", "chief").put("turn", 1).put("text", text)
             val messages = org.json.JSONArray().put(reply("intro", "以下是各项进展")).put(reply("tables", source))
             org.json.JSONObject(baseFixture).put("histories", org.json.JSONObject().put("chief", messages)).toString()
+        } else if (scenario == "sent-stack") {
+            org.json.JSONObject(baseFixture).apply {
+                fun message(id: String, count: Int, caption: String) = org.json.JSONObject()
+                    .put("id", id).put("kind", "user").put("text", caption)
+                    .put("images", org.json.JSONArray((1..count).map {
+                        org.json.JSONObject().put("attachmentId", "$id-$it").put("sessionId", "chief").put("name", "$id-$it.png")
+                    }))
+                val items = org.json.JSONArray().put(message("pair", 2, "")).put(message("many", 4, "看看这组图片"))
+                getJSONObject("histories").put("chief", items).put("room", items)
+            }.toString()
         } else if (scenario == "sent-photo") {
             org.json.JSONObject(baseFixture).apply {
                 val encoded = android.util.Base64.decode(getString("previewImageBase64"), android.util.Base64.DEFAULT)
@@ -141,7 +171,9 @@ class BotDesignDeviceTest {
                 landscape.recycle()
                 portrait.recycle()
                 val items = org.json.JSONArray("""
-                    [{"id":"long-photo-caption","kind":"user",
+                    [{"id":"quoted-photo-caption","kind":"user","text":"> 之前的回复\n\n请看这里",
+                      "images":[{"attachmentId":"quoted-photo","sessionId":"chief","name":"quoted.png"}]},
+                     {"id":"long-photo-caption","kind":"user",
                       "text":"这是一条较长的照片说明。请帮我看看照片里有哪些细节，并把你的观察按顺序列出来。这里继续补充文字，用来检查放大字号后说明能否自然换行。",
                       "images":[{"attachmentId":"old-photo-size","sessionId":"chief","name":"caption.png","width":640,"height":640}]},
                      {"id":"short-photo-caption","kind":"user","text":"看看这是啥",
@@ -205,19 +237,7 @@ class BotDesignDeviceTest {
                     holder.submitWirePayload()
                 }
             }
-            // 群头像测试使用应用自带图片代替相册选择结果，仍走真实解码、缩放和编码。
-            val pickerOwner = if (scenario != "conversation-room") compose.activity else
-                object : androidx.activity.result.ActivityResultRegistryOwner {
-                    override val activityResultRegistry = object : androidx.activity.result.ActivityResultRegistry() {
-                        override fun <I, O> onLaunch(requestCode: Int,
-                            contract: androidx.activity.result.contract.ActivityResultContract<I, O>,
-                            input: I, options: androidx.core.app.ActivityOptionsCompat?) {
-                            check(contract is androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia)
-                            val uri = android.net.Uri.parse("android.resource://${application.packageName}/${R.drawable.launcher_icon_artwork_image}")
-                            dispatchResult(requestCode, Activity.RESULT_OK, android.content.Intent().setData(uri))
-                        }
-                    }
-                }
+            val pickerOwner = if (scenario == "conversation-room") groupPhotoPicker(application) else compose.activity
             compose.setContent {
                 val view = LocalView.current
                 val configuration = android.content.res.Configuration(LocalConfiguration.current).apply { setLocale(java.util.Locale.SIMPLIFIED_CHINESE) }
@@ -243,6 +263,47 @@ class BotDesignDeviceTest {
                         }
                     }
                 }
+            }
+            if (scenario == "keyboard-gap") {
+                val largeText = (args.getString("botFontScale")?.toFloatOrNull() ?: 1f) >= 1.5f
+                device.setRotation(if (largeDevice && largeText) landscapeRotation else portraitRotation)
+                compose.onNodeWithTag("bot.start-chat").performScrollTo().performClick()
+                withBotSoftwareKeyboard { keyboard ->
+                    val input = compose.onNodeWithTag("bot.composer")
+                    input.performTouchInput { click() }.assertIsFocused()
+                    compose.waitUntil(8_000) { keyboard() != null }
+                    fun checkGap(name: String) {
+                        capture(name)
+                        val card = compose.onNodeWithTag("bot.composer-card").fetchSemanticsNode()
+                        val origin = IntArray(2)
+                        compose.runOnIdle { compose.activity.window.decorView.getLocationOnScreen(origin) }
+                        val gap = (requireNotNull(keyboard()).top - origin[1] - card.boundsInWindow.bottom) / compose.density.density
+                        check(gap in 9f..11f) { "输入框与停靠键盘的间距应为 10 dp，实际为 $gap dp" }
+                    }
+                    checkGap("empty")
+                    input.performTextInput("A longer draft for checking the position of the composer above the keyboard.")
+                    checkGap("draft")
+                    compose.onNodeWithTag("bot.timeline").performTouchInput { click(percentOffset(.82f, .25f)) }
+                    compose.waitUntil(5_000) { keyboard() == null }
+                    input.assertIsNotFocused()
+                    capture("dismissed")
+                }
+                return
+            }
+            if (scenario == "notification") {
+                val largeText = (args.getString("botFontScale")?.toFloatOrNull() ?: 1f) >= 1.5f
+                device.setRotation(if (largeDevice && !largeText) landscapeRotation else portraitRotation)
+                compose.waitForIdle()
+                for (chat in listOf("chief", "room")) {
+                    compose.runOnIdle { holder.openBotNotification(chat) }
+                    compose.waitUntil(5_000) { holder.botSnapshot.selectedChatId == chat }
+                    compose.onNodeWithTag("bot.chat-more").assertIsDisplayed()
+                    check(holder.botSnapshot.unreadCount(chat) == 0)
+                    capture("notification-$chat")
+                }
+                compose.onNodeWithTag("bot.chat-back").performClick()
+                compose.waitUntil(5_000) { holder.botSnapshot.selectedChatId == null }
+                return
             }
             if (homeProfile) {
                 device.setRotation(if (largeDevice) landscapeRotation else portraitRotation)
@@ -452,6 +513,17 @@ class BotDesignDeviceTest {
                 }
                 return
             }
+            if (scenario == "conversation-room-legacy") {
+                compose.onNodeWithTag("bot.chat.room").performScrollTo().performClick()
+                compose.onNodeWithTag("bot.chat-identity").performClick()
+                compose.onNodeWithTag("bot.room.name").assertIsNotEnabled()
+                compose.onNodeWithTag("bot.room.avatar.static").assertIsDisplayed()
+                compose.onNodeWithTag("bot.room.avatar").assertDoesNotExist()
+                compose.onNodeWithText("请更新并重启主机端网关，然后重新连接。").assertIsDisplayed()
+                capture("room-legacy")
+                compose.onNodeWithTag("bot.members-close").performClick()
+                return
+            }
             if (scenario == "conversation-room") {
                 val room = compose.onNodeWithTag("bot.chat.room").performScrollTo()
                 room.performTouchInput { longClick() }
@@ -468,10 +540,15 @@ class BotDesignDeviceTest {
                 room.assertTextContains("项目讨论").performClick()
                 val identity = compose.onNodeWithTag("bot.chat-identity")
                 identity.performClick()
+                compose.onNodeWithText("请更新并重启主机端网关，然后重新连接。").assertDoesNotExist()
                 compose.onNodeWithTag("bot.room.name").performClick()
                 val longName = "移动端项目讨论与发布安排".repeat(4)
                 rename(longName)
                 compose.onNodeWithTag("bot.room.name").assertTextContains(longName)
+                val avatarBounds = compose.onNodeWithTag("bot.room.avatar").getUnclippedBoundsInRoot()
+                val nameBounds = compose.onNodeWithTag("bot.room.name").getUnclippedBoundsInRoot()
+                check(kotlin.math.abs((avatarBounds.right - avatarBounds.left).value - 80f) <= 1f && avatarBounds.bottom <= nameBounds.top)
+                check(kotlin.math.abs((avatarBounds.left + avatarBounds.right - nameBounds.left - nameBounds.right).value) <= 2f)
                 capture("room-panel")
                 compose.onNodeWithTag("bot.room.avatar").performClick()
                 compose.onNodeWithTag("bot.room.pick").assertIsDisplayed()
@@ -1111,6 +1188,51 @@ class BotDesignDeviceTest {
                 capture("04-group-sent-quote")
                 return
             }
+            if (scenario == "sent-stack") {
+                val wide = args.getString("botLandscape") == "1"
+                if (wide) compose.runOnIdle { activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
+                device.setRotation(if (wide) landscapeRotation else portraitRotation)
+                compose.waitUntil(5_000) {
+                    activity?.resources?.configuration?.orientation == if (wide)
+                        android.content.res.Configuration.ORIENTATION_LANDSCAPE
+                    else android.content.res.Configuration.ORIENTATION_PORTRAIT
+                }
+                fun inspect(id: String, count: Int) {
+                    compose.onNodeWithTag("bot.timeline").performScrollToNode(hasTestTag("bot.message.$id"))
+                    compose.waitUntil(10_000) {
+                        compose.onAllNodesWithContentDescription("$id-1.png", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+                    }
+                    val cards = compose.onNode(hasTestTag("user-image-bubble") and
+                        hasAnyAncestor(hasTestTag("bot.message.$id")), useUnmergedTree = true)
+                    if (count == 2) compose.onNodeWithTag("bot.bubble.$id").assertDoesNotExist()
+                    else cards.assert(hasAnyAncestor(hasTestTag("bot.bubble.$id")))
+                    val size = cards.fetchSemanticsNode().size
+                    val side = if (count == 2) 176 else 188
+                    check(size.width == size.height && kotlin.math.abs(size.width - side * compose.density.density) <= 2)
+                    compose.onNodeWithText("${count}张").assertExists()
+                    compose.onNodeWithContentDescription("$id-4.png", useUnmergedTree = true).assertDoesNotExist()
+                    capture("stack-$id")
+                    compose.onNodeWithContentDescription("$id-1.png", useUnmergedTree = true).performTouchInput { click() }
+                    for (page in 1..count) {
+                        if (page > 1) compose.onNodeWithTag("conversation-image-preview").performTouchInput { swipeLeft() }
+                        compose.waitUntil(5000) { compose.onAllNodesWithText("$page / $count").fetchSemanticsNodes().isNotEmpty() }
+                    }
+                    compose.waitUntil(5000) {
+                        compose.onAllNodes(hasTestTag("conversation-image-download") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+                    }
+                    capture("gallery-$id")
+                    compose.onNodeWithContentDescription("关闭图片预览").performClick()
+                }
+                compose.onNodeWithTag("bot.start-chat").performScrollTo().performClick()
+                inspect("many", 4)
+                compose.onNodeWithTag("bot.chat-back").performClick()
+                val list = if (compose.onAllNodesWithTag("bot.wide-chats").fetchSemanticsNodes().isNotEmpty())
+                    "bot.wide-chats" else "bot.home"
+                compose.onNodeWithTag(list).performScrollToNode(hasTestTag("bot.chat.room"))
+                compose.onNodeWithTag("bot.chat.room").performClick()
+                inspect("pair", 2)
+                return
+            }
             if (scenario == "sent-photo") {
                 val rotated = args.getString("botLandscape") == "1"
                 if (rotated) {
@@ -1131,23 +1253,34 @@ class BotDesignDeviceTest {
                     }
                     val frame = slot.fetchSemanticsNode().size
                     check(frame.width < frame.height * 0.8f) { "竖照应采用实际宽高比，实际尺寸 $frame" }
-                    val bubble = compose.onNodeWithTag("bot.bubble.$id", useUnmergedTree = true).fetchSemanticsNode().size
+                    val bubble = compose.onNodeWithTag("bot.bubble.$id", useUnmergedTree = true).fetchSemanticsNode()
                     val density = compose.density.density
-                    check(kotlin.math.abs(bubble.width - frame.width - 28f * density) <= 2f) {
-                        "气泡宽度应等于照片和横向边距，实际气泡 $bubble，照片 $frame"
-                    }
+                    check(kotlin.math.abs(frame.height - 240f * density) <= 2f)
+                    slot.assert(hasAnyAncestor(hasTestTag("bot.bubble.$id")))
+                    val photo = slot.fetchSemanticsNode()
+                    check(kotlin.math.abs(photo.positionInRoot.x - bubble.positionInRoot.x - 14 * density) <= 2)
+                    check(kotlin.math.abs(bubble.positionInRoot.y + bubble.size.height -
+                        photo.positionInRoot.y - frame.height - 12 * density) <= 2)
+                    check(bubble.size.width <= 188 * density + 2) { "竖图说明应在缩略图附近换行" }
                     if (id == "short-photo-caption") {
                         capture("01-sent-photo")
                         slot.performClick()
                         compose.onNodeWithTag("conversation-image-preview").assertIsDisplayed()
                         compose.onNodeWithContentDescription("关闭图片预览").performClick()
+                    } else if (id == "quoted-photo-caption") {
+                        val inBubble = hasAnyAncestor(hasTestTag("bot.bubble.$id"))
+                        compose.onNodeWithTag("sent-reply-quote-0", useUnmergedTree = true).assert(inBubble)
+                        compose.onNodeWithTag("sent-reply-body", useUnmergedTree = true).assert(inBubble)
+                        compose.onNodeWithTag("sent-reply-bubble").assertDoesNotExist()
+                        capture("03-quoted-photo-caption")
                     } else {
-                        check(bubble.height - frame.height >= 80f * density) { "长说明应在照片宽度内换行" }
+                        check(bubble.size.height - frame.height >= 80f * density) { "长说明应在图片上方换行" }
                         capture("02-long-photo-caption")
                     }
                 }
                 inspect("short-photo-caption", "no-photo-size", "portrait.png")
                 inspect("long-photo-caption", "old-photo-size", "caption.png")
+                inspect("quoted-photo-caption", "quoted-photo", "quoted.png")
                 return
             }
             if (scenario == "bubble-widths") {

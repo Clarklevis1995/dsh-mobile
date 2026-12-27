@@ -1,8 +1,11 @@
 package com.clarklevis.dsh.shared
 
 import com.clarklevis.dsh.shared.facade.SharedVoiceInputStore
+import com.clarklevis.dsh.shared.facade.VoicePreviewPacer
 import com.clarklevis.dsh.shared.i18n.UiMessage
 import com.clarklevis.dsh.shared.protocol.GatewayWireDecoder
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlin.io.encoding.Base64
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -80,9 +83,246 @@ class SharedVoiceInputStoreTest {
         assertTrue(exited.effects.any { it.action == "stop" && it.recordingId == token && it.discard })
     }
 
-    @Test fun releaseFillsFinalTranscriptIntoDraftExactlyOnce() {
+    @Test fun imageHoldOnlySubmitsRecognizedSpeechOnNormalRelease() {
+        for (gesture in listOf("send", "cancel", "edit", "silent")) {
+            val store = ready()
+            store.setVoiceMode(false)
+            val token = store.pressWithImages(1000).effects.first { it.action == "permission" }.recordingId
+            store.permissionResult(token, true, 1001)
+            store.captureStarted(token, 1002)
+            if (gesture == "cancel") store.drag(0f, -100f)
+            if (gesture == "edit") store.drag(-85f, 0f)
+            store.release(1500)
+            val finish = store.captureFinished(token, Base64.encode(ByteArray(16000)), 1700)
+            if (gesture == "cancel") assertTrue(finish.requests.isEmpty())
+            val text = if (gesture == "silent") "" else "看看这张图"
+            val result = store.acceptJson("""{"kind":"speech-transcript","requestId":"$token","text":"$text"}""")
+            assertEquals(if (gesture == "send") "session-1" else null, result.submitContext)
+            assertEquals(if (gesture == "send" || gesture == "edit") text else null, result.draftUpdate)
+            assertEquals(gesture == "edit", result.effects.any { it.action == "focusEditor" })
+            assertFalse(result.snapshot.active)
+            assertFalse(result.snapshot.voiceMode)
+        }
+    }
+
+    @Test fun imageHoldPreservesCaptionAndRejectsStaleAttachments() {
+        for (changed in listOf(false, true)) {
+            val store = ready("已有说明")
+            store.keyboardChanged(true)
+            val tap = store.shortImagePress()
+            assertEquals("voice.tooShort", tap.effects.single().message?.key)
+            assertTrue(tap.snapshot.keyboardVisible)
+            assertFalse(tap.snapshot.active)
+            val hold = store.pressWithImages(1000)
+            assertFalse(hold.snapshot.voiceMode)
+            assertFalse(hold.snapshot.keyboardVisible)
+            val token = hold.effects.first { it.action == "permission" }.recordingId
+            store.permissionResult(token, true, 1001)
+            store.captureStarted(token, 1002)
+            store.release(1500)
+            store.captureFinished(token, Base64.encode(ByteArray(16000)), 1700)
+            if (changed) store.attachmentsChanged()
+            val frame = """{"kind":"speech-transcript","requestId":"$token","text":"补充"}"""
+            val result = store.acceptJson(frame)
+            if (changed) {
+                assertNull(result.submitContext)
+                assertNull(result.draftUpdate)
+                assertEquals("补充", result.snapshot.pendingTranscript)
+            } else {
+                assertEquals("session-1", result.submitContext)
+                assertEquals("已有说明\n补充", result.draftUpdate)
+            }
+            assertNull(store.acceptJson(frame).submitContext)
+        }
+    }
+
+    @Test fun releaseSubmitsFinalTranscriptExactlyOnce() {
         val store = ready()
         val token = transcribe(store)
+        val frame = """{"kind":"speech-transcript","requestId":"$token","text":"发送消息"}"""
+        assertEquals("session-1", store.acceptJson(frame).submitContext)
+        assertNull(store.acceptJson(frame).submitContext)
+    }
+
+    @Test fun eitherSideEditsAndUpCancelsEvenAfterChangingDirection() {
+        for (x in listOf(-85f, 85f)) {
+            val store = ready()
+            val token = capture(store)
+            assertTrue(store.drag(x, -10f).snapshot.editArmed)
+            assertTrue(store.drag(x, -100f).snapshot.cancelArmed)
+            assertFalse(store.snapshot().editArmed)
+            assertFalse(store.drag(12f, -10f).snapshot.cancelArmed)
+            store.drag(x, 0f)
+            store.release(1500)
+            store.captureFinished(token, Base64.encode(ByteArray(16000)), 1700)
+            val result = store.acceptJson("""{"kind":"speech-transcript","requestId":"$token","text":"草稿"}""")
+            assertNull(result.submitContext)
+            assertEquals("草稿", result.draftUpdate)
+            assertTrue(result.effects.any { it.action == "focusEditor" })
+        }
+    }
+
+    @Test fun previewsStaySeparateAndReleaseWaitsForOutstandingRecognition() {
+        val store = ready()
+        val token = capture(store)
+        val audio = Base64.encode(ByteArray(32000))
+        fun preview(at: Long): String {
+            store.level(token, 0.1f, at)
+            assertEquals("preview", store.tick(at).effects.single().action)
+            return requireNotNull(store.previewCaptured(token, audio).requests.single().correlationId)
+        }
+        val first = preview(2400)
+        val live = store.acceptJson("""{"kind":"speech-transcript","requestId":"$first","text":"实时文字"}""")
+        assertEquals("实时文字", live.snapshot.liveTranscript)
+        assertNull(live.draftUpdate)
+        assertNull(live.submitContext)
+        val second = preview(3900)
+        store.level(token, 0.1f, 5500)
+        assertTrue(store.tick(5500).effects.isEmpty())
+        assertEquals("speech-cancel", store.release(5600).requests.single().requestType)
+        assertTrue(store.captureFinished(token, audio, 5800).requests.isEmpty())
+        val final = store.requestFailed(second, UiMessage.raw("cancelled"))
+        assertEquals(token, final.requests.single().correlationId)
+        assertEquals("", final.snapshot.liveTranscript)
+        assertNull(final.snapshot.alertMessage)
+        val result = store.acceptJson("""{"kind":"speech-transcript","requestId":"$token","text":"最终文字"}""")
+        assertEquals("session-1", result.submitContext)
+        assertEquals("最终文字", result.draftUpdate)
+    }
+
+    @Test fun rapidCorrectionsCannotRestartOrAccelerateTheCurrentStep() {
+        val clock = VoicePreviewPacer()
+        assertEquals(1, clock.advance(0, 4, 0))
+        repeat(64) { assertEquals(1, clock.advance(1, it + 2, it.toLong())) }
+        assertEquals(2, clock.advance(1, 8, 64))
+        assertEquals(1, clock.advance(2, 1, 65))
+        assertEquals(1, clock.advance(1, 9, 90))
+        assertEquals(2, clock.advance(1, 9, 128))
+    }
+
+    @Test fun stalledFramesAndLargeBurstsNeverReleaseAWholeSentence() {
+        val clock = VoicePreviewPacer()
+        assertEquals(1, clock.advance(0, 200, 0))
+        assertEquals(1, clock.advance(1, 200, 31))
+        assertEquals(2, clock.advance(1, 200, 32))
+        assertEquals(3, clock.advance(2, 400, 5000))
+        assertEquals(3, clock.advance(3, 400, 5000))
+        assertEquals(4, clock.advance(3, 400, 5032))
+        assertEquals(0, clock.advance(4, 0, 5100))
+    }
+
+    @Test fun previewsReplaceTheEntireSentenceEvenAfterSixSeconds() {
+        val store = ready()
+        val token = capture(store)
+        fun preview(at: Long, bytes: Int, text: String): String {
+            store.level(token, 0.1f, at)
+            val read = store.tick(at).effects.single()
+            assertTrue(bytes <= read.previewBytes)
+            val pcm = ByteArray(bytes) { 12 }
+            val request = store.previewCaptured(token, Base64.encode(pcm)).requests.single()
+            val wav = Base64.decode(kotlinx.serialization.json.Json.parseToJsonElement(request.payload)
+                .jsonObject.getValue("audioBase64").jsonPrimitive.content)
+            assertEquals(44 + 6400 + bytes + 16000, wav.size)
+            val result = store.acceptJson("""{"kind":"speech-transcript","requestId":"${request.correlationId}","text":"$text"}""")
+            assertNull(result.draftUpdate)
+            return result.snapshot.liveTranscript
+        }
+        assertEquals("你可以听到。", preview(2600, 48000, "你可以听到。"))
+        assertEquals("你可以听到我说话吗？", preview(7100, 192000, "你可以听到我说话吗？"))
+        val corrected = "你能听见我说话吗？我想说，我真的很喜欢你。"
+        assertEquals(corrected, preview(10100, 288000, corrected))
+        assertEquals(corrected, preview(12000, 352000, ""))
+        assertEquals("听见了吗？", preview(14000, 416000, "听见了吗？"))
+        assertEquals("真的，真的。", preview(16000, 480000, "真的，真的。"))
+        assertEquals("", store.release(16600).snapshot.liveTranscript)
+    }
+
+    @Test fun slowPreviewReadsTheLastWordsOnceAfterSpeechStops() {
+        val store = ready()
+        val token = capture(store)
+        store.level(token, 0.1f, 2500)
+        store.tick(2500)
+        fun read(bytes: Int) = store.previewCaptured(token, Base64.encode(ByteArray(bytes) { 12 }))
+            .requests.single().correlationId
+        val first = read(48000)
+        store.level(token, 0.1f, 2900)
+        assertTrue(store.tick(4500).effects.isEmpty())
+        store.acceptJson("""{"kind":"speech-transcript","requestId":"$first","text":"我想"}""")
+        assertEquals("preview", store.tick(5000).effects.single().action)
+        val last = read(128000)
+        val result = store.acceptJson("""{"kind":"speech-transcript","requestId":"$last","text":"我想说。"}""")
+        assertEquals("我想说。", result.snapshot.liveTranscript)
+        assertTrue(store.tick(7500).effects.isEmpty())
+    }
+
+    @Test fun quietTailAndDelayedTicksCannotStrandTheFirstFewWords() {
+        val store = ready()
+        val token = capture(store)
+        store.level(token, 0.1f, 2300)
+        store.tick(2500)
+        val audio = Base64.encode(ByteArray(48000) { 1 })
+        val first = store.previewCaptured(token, audio).requests.single().correlationId
+        store.acceptJson("""{"kind":"speech-transcript","requestId":"$first","text":"你可以听到。"}""")
+        store.level(token, 0.0007f, 3000)
+        store.level(token, 0f, 3200)
+        assertEquals("preview", store.tick(5500).effects.single().action)
+        val second = store.previewCaptured(token, Base64.encode(ByteArray(144000) { 2 })).requests.single()
+        assertTrue(store.tick(6000).effects.isEmpty())
+        val latest = "你可以听到我说话吗？"
+        store.acceptJson("""{"kind":"speech-transcript","requestId":"${second.correlationId}","text":"$latest"}""")
+        assertEquals(latest, store.acceptJson("""{"kind":"speech-transcript","requestId":"$first","text":"旧预览"}""").snapshot.liveTranscript)
+        assertTrue(store.tick(9000).effects.isEmpty())
+        store.drag(-90f, 0f)
+        store.release(9200)
+        store.captureFinished(token, Base64.encode(ByteArray(256000)), 9400)
+        val finalText = "能听见吗？我喜欢你。"
+        val final = store.acceptJson("""{"kind":"speech-transcript","requestId":"$token","text":"$finalText"}""")
+        assertEquals(finalText, final.draftUpdate)
+        assertNull(final.submitContext)
+    }
+
+    @Test fun slowNetworkCollapsesManyUpdatesIntoOneFreshRecording() {
+        val store = ready()
+        val token = capture(store)
+        store.level(token, 0.1f, 2400)
+        store.tick(2400)
+        val first = store.previewCaptured(token, Base64.encode(ByteArray(40000))).requests.single()
+        repeat(60) {
+            val now = 2500L + it * 100
+            store.level(token, 0.01f, now)
+            assertTrue(store.tick(now).effects.isEmpty())
+        }
+        store.requestFailed(requireNotNull(first.correlationId), UiMessage.raw("timeout"))
+        assertTrue(store.tick(9000).effects.single().previewBytes >= 256000)
+        assertTrue(store.tick(10500).effects.isEmpty())
+        store.cancel()
+        val fresh = capture(store)
+        assertTrue(store.previewCaptured(token, Base64.encode(ByteArray(256000))).requests.isEmpty())
+        store.level(fresh, 0.01f, 2400)
+        assertEquals("preview", store.tick(2400).effects.single().action)
+    }
+
+    @Test fun cancelledPreviewCannotUpdateNextRecording() {
+        val store = ready()
+        val token = capture(store)
+        store.level(token, 0.1f, 2400)
+        store.tick(2400)
+        val preview = store.previewCaptured(token, Base64.encode(ByteArray(32000))).requests.single().correlationId
+        store.drag(-10f, -90f)
+        assertEquals("speech-cancel", store.release(2500).requests.single().requestType)
+        capture(store)
+        val late = store.acceptJson("""{"kind":"speech-transcript","requestId":"$preview","text":"旧预览"}""")
+        assertEquals("", late.snapshot.liveTranscript)
+        assertNull(late.draftUpdate)
+        assertNull(late.submitContext)
+    }
+
+    @Test fun sideSwipeFillsFinalTranscriptIntoDraftExactlyOnce() {
+        val store = ready()
+        val token = capture(store)
+        store.drag(-80f, 0f)
+        store.release(1400)
+        store.captureFinished(token, Base64.encode(ByteArray(16000)), 1401)
         assertTrue(store.snapshot().voiceMode)
         val result = store.acceptJson("""{"kind":"speech-transcript","requestId":"$token","text":"编辑后发送"}""")
         assertFalse(result.snapshot.voiceMode)
@@ -372,16 +612,18 @@ class SharedVoiceInputStoreTest {
     }
 
     @Test
-    fun recordingShowsLimitWarningAndAutomaticallyTranscribesOnlyOnce() {
+    fun recordingOnlyShowsDurationAtLimitAndAutomaticallyTranscribesOnce() {
         val store = ready()
         val token = capture(store)
-        val warning = store.tick(111002)
-        assertEquals("1:50 / 2:00", warning.snapshot.recordingTimeLabel)
-        assertTrue(warning.snapshot.recordingLimitApproaching)
+        for (now in listOf(2002L, 111002L, 121001L)) {
+            val recording = store.tick(now)
+            assertEquals(UiMessage("voice.status.recording"), recording.snapshot.status)
+            assertTrue(recording.effects.isEmpty())
+        }
         val stopped = store.tick(121002)
         assertEquals("stopping", stopped.snapshot.phase)
         assertTrue(stopped.effects.any { it.action == "stop" })
-        assertEquals(UiMessage("voice.limitReached"), stopped.effects.single { it.action == "showToast" }.message)
+        assertEquals(UiMessage("voice.limitReached", listOf("2:00")), stopped.effects.single { it.action == "showToast" }.message)
         assertTrue(store.tick(121102).effects.isEmpty())
         val finished = store.captureFinished(token, Base64.encode(ByteArray(3_850_000)), 121202)
         assertEquals(120.0, finished.snapshot.recordingSeconds)
@@ -578,8 +820,9 @@ class SharedVoiceInputStoreTest {
             """{"kind":"speech-catalog","requestId":"${request.correlationId}","available":true,"maxDurationSeconds":1,"maxAudioBytes":32044,"selection":{"providerId":"p"},"providers":[{"id":"p","preparation":{"phase":"ready"}}]}""",
         )
         val token = capture(store)
-        store.tick(2002)
+        val stopped = store.tick(2002)
         assertEquals("stopping", store.snapshot().phase)
+        assertEquals(UiMessage("voice.limitReached", listOf("0:01")), stopped.effects.single { it.action == "showToast" }.message)
         val result = store.captureFinished(token, Base64.encode(ByteArray(33600)), 2003)
         assertEquals(1.0, result.snapshot.recordingSeconds)
         val encoded = Regex("\"audioBase64\":\"([^\"]+)\"").find(result.requests.single().payload)!!.groupValues[1]
@@ -700,10 +943,13 @@ class SharedVoiceInputStoreTest {
         val paused = store.tick(10000)
         assertEquals("recording", paused.snapshot.phase)
         assertTrue(paused.snapshot.waveformActive)
-        assertTrue(paused.effects.isEmpty())
+        // 即使计时器晚到，上一句也仍应触发一次预览，不得因此结束采集。
+        assertEquals("preview", paused.effects.single().action)
+        assertTrue(store.tick(10050).effects.isEmpty())
         assertTrue(paused.requests.isEmpty())
         store.level(token, 0.2f, 10100)
         val release = store.release(10200)
+        assertTrue(store.previewCaptured(token, Base64.encode(ByteArray(32000))).requests.isEmpty())
         val stop = release.effects.single { it.action == "stop" }
         assertFalse(stop.discard)
         assertEquals(200L, stop.delayMilliseconds)

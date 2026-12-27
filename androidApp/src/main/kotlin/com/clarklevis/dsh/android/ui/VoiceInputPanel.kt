@@ -15,6 +15,10 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -42,11 +46,14 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import com.clarklevis.dsh.android.localization.appText
 import com.clarklevis.dsh.android.platform.AndroidVoiceInputAdapter
 import com.clarklevis.dsh.shared.facade.SharedVoiceInputSnapshot
 import com.clarklevis.dsh.shared.facade.VoiceInputInteraction
+import com.clarklevis.dsh.shared.i18n.UiMessage
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.floor
@@ -125,14 +132,23 @@ fun VoiceInputPanel(
                 canvas.restore()
             }
         }
-        Column(
-            modifier = Modifier.align(Alignment.Center).padding(bottom = 32.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            val textColor = if (state.recordingLimitApproaching) MaterialTheme.colorScheme.error else ink.copy(alpha = 0.9f)
-            Text(state.status?.let { appText(it) }.orEmpty(), color = textColor, fontSize = 17.sp)
-            if (state.phase == "recording") {
-                Text(state.recordingTimeLabel, color = textColor, fontSize = 15.sp, modifier = Modifier.padding(top = 8.dp))
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val scale = (maxHeight.value * 0.38f / 44 / LocalDensity.current.fontScale).coerceIn(0.5f, 1f)
+            val textColor = ink.copy(alpha = 0.9f)
+            Column(
+                modifier = Modifier.align(Alignment.Center).padding(bottom = maxHeight * 0.2f).padding(horizontal = 18.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                val status = state.status?.let { appText(it) }.orEmpty()
+                val style = MaterialTheme.typography.bodyLarge.copy(color = textColor, lineHeight = 1.2.em)
+                BasicText(status, style = style.copy(fontWeight = FontWeight.Medium), maxLines = 1,
+                    autoSize = TextAutoSize.StepBased(minFontSize = 9.sp * scale, maxFontSize = 17.sp * scale))
+                if (!state.cancelArmed && !state.editArmed && state.phase == "recording") {
+                    BasicText(appText(UiMessage("voice.status.editHint")),
+                        style = style.copy(color = textColor.copy(alpha = 0.74f)), maxLines = 1,
+                        autoSize = TextAutoSize.StepBased(minFontSize = 9.sp * scale, maxFontSize = 13.sp * scale))
+                }
             }
         }
     }
@@ -285,48 +301,68 @@ private fun DrawScope.drawVoiceParticle(
     drawCircle(ink.copy(alpha = alpha), radius, Offset(x, y))
 }
 
-/** 仅挂在语音态的按住说话区域；短按丢弃预采集，达到共享阈值后接管触摸。 */
+/** 专用语音区允许预采集，图片旁的按钮只在确认长按后启动录音。 */
 fun Modifier.voiceHoldGesture(
     voice: AndroidVoiceInputAdapter,
     enabled: Boolean,
     density: Float,
+    onImageHold: (() -> Unit)? = null,
 ): Modifier =
     if (!enabled) {
         this
     } else {
-        pointerInput(voice, enabled) {
+        val withImages = onImageHold != null
+        val timeout = if (withImages) VoiceInputInteraction.IMAGE_LONG_PRESS_MILLISECONDS
+            else VoiceInputInteraction.LONG_PRESS_MILLISECONDS
+        pointerInput(voice, enabled, withImages) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                voice.touchDown(down.uptimeMillis)
+                if (!withImages) voice.touchDown(down.uptimeMillis)
                 var holding = false
                 try {
                     var completed = false
-                    withTimeoutOrNull(VoiceInputInteraction.LONG_PRESS_MILLISECONDS) {
-                        waitForUpOrCancellation(PointerEventPass.Initial)
+                    withTimeoutOrNull(timeout) {
+                        val up = waitForUpOrCancellation(PointerEventPass.Initial)
+                        if (up != null && withImages) {
+                            up.consume()
+                            voice.shortImagePress()
+                        }
                         completed = true
                     }
                     if (completed) return@awaitEachGesture
-                    currentEvent.changes.forEach { it.consume() }
+                    var displacement = currentEvent.changes.firstOrNull { it.id == down.id }?.let {
+                        it.consume()
+                        it.position - down.position
+                    } ?: Offset.Zero
                     holding = true
-                    voice.press()
+                    if (onImageHold != null) {
+                        onImageHold()
+                        voice.pressWithImages()
+                    } else voice.press()
                     while (true) {
                         val change =
                             awaitPointerEvent(
                                 PointerEventPass.Initial,
                             ).changes.firstOrNull { it.id == down.id }
-                        if (change == null || !change.pressed) {
-                            change?.consume()
+                        if (change == null) {
+                            voice.cancel()
+                            break
+                        }
+                        // 输入栏在录音开始时会重新布局。每一帧的两个坐标都在同一个局部坐标系中。
+                        displacement += change.position - change.previousPosition
+                        val delta = displacement / density
+                        voice.move(delta.x, delta.y)
+                        change.consume()
+                        if (!change.pressed) {
                             voice.release()
                             break
                         }
-                        voice.move((change.position.y - down.position.y) / density)
-                        change.consume()
                     }
                 } catch (cancelled: CancellationException) {
                     if (holding) voice.cancel()
                     throw cancelled
                 } finally {
-                    if (!holding) voice.touchFinished()
+                    if (!holding && !withImages) voice.touchFinished()
                 }
             }
         }

@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
+import kotlin.io.encoding.Base64
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
@@ -30,6 +31,20 @@ object VoiceAudioFormat {
     private const val GAIN_TARGET_PEAK = 16384.0
     private const val MAXIMUM_GAIN = 8.0
     private const val MINIMUM_GAIN_CREST_FACTOR = 3.0
+
+    fun previewAudio(pcmBase64: String, limit: Int): String? {
+        val pcm = runCatching { Base64.decode(pcmBase64) }.getOrNull() ?: return null
+        return previewPcm(pcm, limit)
+    }
+
+    fun previewPcm(pcm: ByteArray, limit: Int): String? {
+        if (pcm.size !in (BYTES_PER_SECOND / 4)..minOf(limit, MAX_CAPTURE_BYTES) ||
+            pcm.size % PCM_SAMPLE_BYTES != 0) return null
+        return recognitionAudio(pcm, limit)
+    }
+
+    internal fun recognitionAudio(pcm: ByteArray, limit: Int): String =
+        Base64.encode(wav(prepareRecognitionPcm(pcm, limit)))
 
     /** 给官方 VAD 留出首尾上下文；只补静音，不截掉已经采集的发音。 */
     internal fun prepareRecognitionPcm(

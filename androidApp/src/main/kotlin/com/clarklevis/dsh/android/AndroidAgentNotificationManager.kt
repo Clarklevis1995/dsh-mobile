@@ -12,6 +12,7 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import com.clarklevis.dsh.shared.facade.BotNotification
 import com.clarklevis.dsh.shared.facade.SharedMobileSnapshot
 import com.clarklevis.dsh.shared.gateway.GatewayProfile
 import com.clarklevis.dsh.shared.protocol.GatewayFrame
@@ -20,11 +21,13 @@ import java.net.URI
 import java.net.URLDecoder
 
 internal const val EXTRA_NOTIFICATION_GATEWAY_ID = "com.clarklevis.dsh.android.notification.GATEWAY_ID"
+internal const val EXTRA_NOTIFICATION_BOT = "com.clarklevis.dsh.android.notification.BOT"
 internal const val EXTRA_NOTIFICATION_SESSION_ID = "com.clarklevis.dsh.android.notification.SESSION_ID"
 
 internal data class AndroidNotificationSessionRoute(
     val gatewayId: String,
     val sessionId: String,
+    val isBot: Boolean = false,
 ) {
     companion object {
         /**
@@ -173,6 +176,25 @@ internal class AndroidAgentNotificationManager(
         )
     }
 
+    fun notifyBot(gatewayId: String, event: BotNotification) {
+        val name = event.chatName.ifBlank { "DS Bot" }
+        val title = when (event.kind) {
+            "approval" -> R.string.agent_approval_notification_title
+            "question", "view" -> R.string.agent_question_notification_title
+            "done" -> R.string.agent_execution_completed_notification_title
+            else -> R.string.bot_message_notification_title
+        }
+        notifyOnce(
+            identifier = "bot:$gatewayId:${event.id}",
+            gatewayId = gatewayId,
+            sessionId = event.chatId,
+            title = appContext.getString(title),
+            body = if (event.text.isEmpty()) name else appContext.getString(R.string.agent_question_notification_detail, name, event.text),
+            requiresResponse = event.requiresResponse,
+            isBot = true,
+        )
+    }
+
     // 投递入口显式接收路由与文案；前台、权限和去重检查使用提前返回。
     @Suppress("LongParameterList", "ReturnCount")
     @Synchronized
@@ -183,6 +205,7 @@ internal class AndroidAgentNotificationManager(
         title: String,
         body: String,
         requiresResponse: Boolean = false,
+        isBot: Boolean = false,
     ) {
         val inForeground = isInForeground()
         if (history.contains(identifier)) return
@@ -207,6 +230,7 @@ internal class AndroidAgentNotificationManager(
                     flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
                     putExtra(EXTRA_NOTIFICATION_GATEWAY_ID, gatewayId)
                     putExtra(EXTRA_NOTIFICATION_SESSION_ID, sessionId)
+                    if (isBot) putExtra(EXTRA_NOTIFICATION_BOT, true)
                 },
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
             )
@@ -220,7 +244,7 @@ internal class AndroidAgentNotificationManager(
                 .setContentIntent(openIntent)
                 .setAutoCancel(true)
                 .setCategory(NotificationCompat.CATEGORY_MESSAGE)
-                .setGroup("agent.session.$gatewayId.$sessionId")
+                .setGroup(if (isBot) "bot.chat.$gatewayId.$sessionId" else "agent.session.$gatewayId.$sessionId")
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setDefaults(Notification.DEFAULT_ALL)
                 .build()

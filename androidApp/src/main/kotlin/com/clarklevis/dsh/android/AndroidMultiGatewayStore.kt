@@ -277,14 +277,15 @@ class AndroidMultiGatewayStore(private val application: Application) {
         get() {
             val app = application as? DshAndroidApplication
             val connectionRequested = activeGraph.gatewayRuntime.state.value.connection != GatewayConnectionState.DISCONNECTED
-            return turnKeepAlive || app?.tunnelKeepAliveRequested == true ||
+            return turnKeepAlive || activeGraph.stateHolder.botWorkActive || app?.tunnelKeepAliveRequested == true ||
                 (app?.backgroundKeepAliveEnabled == true && connectionRequested)
         }
 
     internal fun applyConnectionKeepAlive() {
         val app = application as? DshAndroidApplication
         // 常驻还需要允许共享运行时在空闲后台重连，否则服务在、socket 断后却不恢复。
-        val externalKeepAlive = app?.backgroundKeepAliveEnabled == true || app?.tunnelKeepAliveRequested == true
+        val externalKeepAlive = activeGraph.stateHolder.botWorkActive ||
+            app?.backgroundKeepAliveEnabled == true || app?.tunnelKeepAliveRequested == true
         val runtime = activeGraph.gatewayRuntime
         scope.launch { runtime.setBackgroundConnectionKeepAlive(externalKeepAlive) }
         if (connectionKeepAliveRequested) {

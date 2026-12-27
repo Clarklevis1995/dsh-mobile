@@ -39,6 +39,7 @@ import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -130,11 +131,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.animation.animateContentSize
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.dropShadow
@@ -178,6 +181,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.unit.Density
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -214,6 +221,7 @@ import com.clarklevis.dsh.shared.facade.BotErrorCallout
 import com.clarklevis.dsh.android.platform.AndroidVoiceInputAdapter
 import com.clarklevis.dsh.android.platform.AndroidSpeechOutput
 import com.clarklevis.dsh.shared.facade.VoiceInputInteraction
+import com.clarklevis.dsh.shared.facade.VoicePreviewPacer
 import com.clarklevis.dsh.shared.gateway.GatewayConnectionState
 import com.clarklevis.dsh.shared.projection.ConversationItem
 import com.clarklevis.dsh.shared.projection.ConversationItemKind
@@ -790,7 +798,7 @@ private fun ConversationPage(
                 hasLocalContent = stateHolder.snapshot.conversation.isNotEmpty()
             )
             AnimatedVisibility(
-                visible = showInitialHistoryOverlay,
+                visible = showInitialHistoryOverlay && !stateHolder.voiceInput.showsTranscript,
                 modifier = Modifier
                     .align(Alignment.Center)
                     .fillMaxSize()
@@ -891,7 +899,7 @@ private fun ConversationPage(
                     }
                 }
             }
-            VoiceOverlay(stateHolder.voiceInput)
+            VoiceOverlay(stateHolder.voiceInput, topContentInset)
         }
     }
     imagePreview?.let { request ->
@@ -1020,9 +1028,11 @@ private fun ConversationTimeline(
             entry.id to entry.images.mapTo(mutableSetOf()) { it.attachmentId }
         }
     }
-    val hasInitialContent = timelineEntries.isNotEmpty() || selectedSessionIsRunning
+    val video = rememberComputerVideo(stateHolder, selectedSessionId)
+    val videoVisible = video.status.visible
+    val hasInitialContent = timelineEntries.isNotEmpty() || selectedSessionIsRunning || videoVisible
     val lastTimelineIndex = (
-        timelineEntries.lastIndex +
+        timelineEntries.lastIndex + (if (videoVisible) 1 else 0) +
             (if (selectedSessionIsRunning) 1 else 0)
     ).coerceAtLeast(0)
     val listState = rememberLazyListState(
@@ -1295,6 +1305,7 @@ private fun ConversationTimeline(
     }
     val hasStreamingItem = selectedSessionIsRunning
     LaunchedEffect(
+        videoVisible, video.status.phase,
         timelineEntries.size,
         items.lastOrNull()?.text?.length,
         initialPositionApplied,
@@ -1368,7 +1379,7 @@ private fun ConversationTimeline(
                 }
             }
     ) {
-        if (items.isEmpty() && latestItems.isEmpty() && (!selectedSessionIsRunning || stateHolder.offlineBrowsing) && !stateHolder.snapshot.selectedHistoryIsLoading) {
+        if (!videoVisible && items.isEmpty() && latestItems.isEmpty() && (!selectedSessionIsRunning || stateHolder.offlineBrowsing) && !stateHolder.snapshot.selectedHistoryIsLoading) {
             val error = stateHolder.snapshot.selectedHistoryError
             if (stateHolder.offlineBrowsing) {
                 Text(
@@ -1536,6 +1547,9 @@ private fun ConversationTimeline(
                             }
                         }
                     }
+                }
+                if (videoVisible) {
+                    item(key = "computer-video", contentType = "computer-video") { ComputerVideoCard(video) }
                 }
                 if (selectedSessionIsRunning) {
                     item(key = "deep-search-progress", contentType = "deep-search-progress") {
@@ -1811,7 +1825,7 @@ private fun Composer(
         }
     }
     val focusManager = LocalFocusManager.current
-    VoiceInputBinding(voice, stateHolder::submitVoiceTranscript) { stateHolder.composerText = it }
+    VoiceInputBinding(voice, stateHolder::submitVoiceTranscript, { requestTextFocus = true }) { stateHolder.composerText = it }
     LaunchedEffect(voice.state.inputBlocked, voice.state.voiceMode) {
         if (voice.state.inputBlocked || voice.state.voiceMode) {
             focusManager.clearFocus(force = true)
@@ -2170,7 +2184,7 @@ private fun Composer(
 }
 
 @Composable
-internal fun PreparedImagePreview(image: AndroidPreparedImage, onRemove: () -> Unit) {
+internal fun PreparedImagePreview(image: AndroidPreparedImage, squareSide: Dp? = null, onRemove: () -> Unit) {
     val preview by produceState<PreparedImagePreviewState>(PreparedImagePreviewState.Loading, image.outgoing.base64Data) {
         val bytes = withContext(Dispatchers.IO) {
             runCatching { Base64.decode(image.outgoing.base64Data, Base64.NO_WRAP) }.getOrNull()
@@ -2180,10 +2194,11 @@ internal fun PreparedImagePreview(image: AndroidPreparedImage, onRemove: () -> U
     }
     val shape = RoundedCornerShape(10.dp)
     val scale = 72f / maxOf(image.width, image.height, 1)
-    val previewWidth = (image.width * scale).coerceAtLeast(1f).dp
-    val previewHeight = (image.height * scale).coerceAtLeast(1f).dp
+    val previewWidth = squareSide ?: (image.width * scale).coerceAtLeast(1f).dp
+    val previewHeight = squareSide ?: (image.height * scale).coerceAtLeast(1f).dp
+    val removeOffset = if (squareSide == null) 5.dp else 0.dp
     Box(
-        Modifier.padding(top = 5.dp, end = 5.dp)
+        Modifier.padding(top = removeOffset, end = removeOffset)
             .size(width = maxOf(20.dp, previewWidth), height = maxOf(20.dp, previewHeight))
             .background(DshColors.Ocean.copy(alpha = 0.11f), shape),
         contentAlignment = Alignment.Center
@@ -2193,14 +2208,23 @@ internal fun PreparedImagePreview(image: AndroidPreparedImage, onRemove: () -> U
                 bitmap = state.bitmap,
                 contentDescription = image.outgoing.name ?: appText("待发送图片"),
                 modifier = Modifier.align(Alignment.TopEnd).size(previewWidth, previewHeight).clip(shape),
-                contentScale = ContentScale.Fit
+                contentScale = if (squareSide == null) ContentScale.Fit else ContentScale.Crop
             )
-            PreparedImagePreviewState.Loading -> Text(appText("正在加载图片…"), fontSize = 10.sp)
-            PreparedImagePreviewState.Unavailable -> Text(appText("无法预览图片"), fontSize = 10.sp)
+            PreparedImagePreviewState.Loading -> if (squareSide == null) {
+                Text(appText("正在加载图片…"), fontSize = 10.sp)
+            } else {
+                CircularProgressIndicator(Modifier.size(16.dp).semantics { contentDescription = appText("正在加载图片…") },
+                    strokeWidth = 1.5.dp)
+            }
+            PreparedImagePreviewState.Unavailable -> if (squareSide == null) {
+                Text(appText("无法预览图片"), fontSize = 10.sp)
+            } else {
+                Icon(painterResource(R.drawable.ic_process_warning), appText("无法预览图片"), Modifier.size(18.dp))
+            }
         }
         Box(
             modifier = Modifier.align(Alignment.TopEnd)
-                .offset(x = 5.dp, y = (-5).dp)
+                .offset(x = removeOffset, y = -removeOffset)
                 .size(20.dp)
                 .clip(CircleShape)
                 .background(Color.Black.copy(alpha = 0.68f))
@@ -3394,12 +3418,13 @@ internal data class UserAttachmentPreviewSize(val width: Dp, val height: Dp)
 internal fun userSingleAttachmentPreviewSize(
     sourceWidth: Int,
     sourceHeight: Int,
-    availableWidth: Dp
+    availableWidth: Dp,
+    maximumSide: Dp = 320.dp
 ): UserAttachmentPreviewSize {
     val safeWidth = sourceWidth.coerceAtLeast(1).toFloat()
     val safeHeight = sourceHeight.coerceAtLeast(1).toFloat()
-    val maximumWidth = minOf(320.dp, availableWidth)
-    val maximumHeight = 320.dp
+    val maximumWidth = minOf(maximumSide, availableWidth)
+    val maximumHeight = maximumSide
     val scale = minOf(
         1f,
         maximumWidth.value / safeWidth,
@@ -3412,7 +3437,7 @@ internal fun userSingleAttachmentPreviewSize(
 }
 
 @Composable
-private fun UserAttachmentPreview(
+internal fun UserAttachmentPreview(
     attachments: List<GatewayImageAttachment>,
     thumbnails: Map<String, ImageBitmap>,
     states: Map<String, AttachmentLoadState>,
@@ -3489,11 +3514,15 @@ private fun UserAttachmentPreview(
                     text = appText("%1\$s张", attachments.size),
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
+                        .padding(end = cardOffset * visibleAttachments.lastIndex)
                         .padding(6.dp)
                         .background(Color.Black.copy(alpha = 0.58f), RoundedCornerShape(12.dp))
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                        .widthIn(min = 45.dp).heightIn(min = 26.dp)
+                        .padding(horizontal = 6.dp, vertical = 3.dp),
                     color = Color.White,
+                    textAlign = TextAlign.Center,
                     fontSize = 12.sp,
+                    lineHeight = 16.sp,
                     fontWeight = FontWeight.SemiBold
                 )
             }
@@ -3517,6 +3546,8 @@ private fun UserAttachmentImage(
     Box(
         modifier = modifier
             .clip(shape)
+            // 叠放时遮住下层卡片的加载提示和图片，避免透明区域透出多份内容。
+            .then(if (borderWidth > 0.dp) Modifier.background(MaterialTheme.colorScheme.surface) else Modifier)
             .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f))
             .then(
                 if (borderWidth > 0.dp) Modifier.border(borderWidth, MaterialTheme.colorScheme.surface, shape)
@@ -4244,9 +4275,11 @@ private fun SpeechButton(id: String, texts: List<String>) {
 internal fun VoiceInputBinding(
     voice: AndroidVoiceInputAdapter,
     onSubmitTranscript: (String, String) -> Unit,
+    onFocusEditor: () -> Unit,
     onDraftUpdate: (String) -> Unit
 ) {
     val submit by rememberUpdatedState(onSubmitTranscript)
+    val focus by rememberUpdatedState(onFocusEditor)
     val update by rememberUpdatedState(onDraftUpdate)
     val hapticView = LocalView.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -4263,6 +4296,7 @@ internal fun VoiceInputBinding(
             feedbackType?.let { hapticView.performHapticFeedback(it) }
         }
         voice.onDraftUpdate = { update(it) }
+        voice.onFocusEditor = { focus() }
         voice.onSubmitTranscript = { context, text -> submit(context, text) }
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE) voice.suspendCapture()
@@ -4274,6 +4308,7 @@ internal fun VoiceInputBinding(
             voice.leave()
             voice.onPermissionNeeded = null
             voice.onDraftUpdate = null
+            voice.onFocusEditor = null
             voice.onSubmitTranscript = null
             voice.onHapticFeedback = null
         }
@@ -4289,9 +4324,15 @@ internal fun VoiceInputBinding(
     }
 }
 
+private val AndroidVoiceInputAdapter.showsTranscript: Boolean
+    get() = state.overlayVisible && state.liveTranscript.isNotEmpty()
+
 @Composable
-internal fun androidx.compose.foundation.layout.BoxScope.VoiceOverlay(voice: AndroidVoiceInputAdapter) {
+internal fun androidx.compose.foundation.layout.BoxScope.VoiceOverlay(voice: AndroidVoiceInputAdapter, topInset: Dp) {
     val density = LocalDensity.current
+    if (voice.showsTranscript) {
+        VoicePreview(voice.state.liveTranscript, topInset, Modifier.matchParentSize().zIndex(2.5f))
+    }
     AnimatedVisibility(
         visible = voice.state.overlayVisible,
         modifier = Modifier.align(Alignment.BottomCenter)
@@ -4307,5 +4348,92 @@ internal fun androidx.compose.foundation.layout.BoxScope.VoiceOverlay(voice: And
             voice = voice,
             modifier = Modifier.fillMaxSize()
         )
+    }
+}
+
+@Composable
+private fun typedVoicePreview(text: String, reduced: Boolean): String {
+    // 使用系统字素边界，避免把表情、组合字符拆到不同帧。回包修订只更新已显示的前缀。
+    val boundaries = remember(text) {
+        val iterator = android.icu.text.BreakIterator.getCharacterInstance()
+        iterator.setText(text)
+        generateSequence(iterator.first()) { iterator.next().takeUnless { it == android.icu.text.BreakIterator.DONE } }.toList()
+    }
+    val total = boundaries.lastIndex
+    val pacer = remember { VoicePreviewPacer() }
+    var shown by remember { mutableIntStateOf(0) }
+    // 旧任务刚好结束时，下一版也必须能唤醒显示。修订替换整段，限速时钟跨版本保留。
+    LaunchedEffect(text, reduced) {
+        if (reduced || coroutineContext[MotionDurationScale]?.scaleFactor == 0f) {
+            shown = total
+            return@LaunchedEffect
+        }
+        shown = minOf(shown, total)
+        while (shown < total) {
+            withFrameNanos { shown = pacer.advance(shown, total, it / 1_000_000L) }
+        }
+    }
+    return if (reduced) text else text.substring(0, boundaries[shown.coerceAtMost(total)])
+}
+
+@Composable
+private fun VoicePreview(text: String, topInset: Dp, modifier: Modifier) {
+    val reduced = LocalUiEffectsReduced.current
+    val displayed = typedVoicePreview(text, reduced)
+    val entrance = remember { Animatable(0f) }
+    LaunchedEffect(reduced) {
+        if (reduced) entrance.snapTo(1f)
+        else entrance.animateTo(1f, tween(180, easing = LinearOutSlowInEasing))
+    }
+    BoxWithConstraints(
+        modifier.drawBehind { drawRect(Color.Black.copy(alpha = 0.30f * entrance.value)) },
+        contentAlignment = Alignment.Center,
+    ) {
+        // 固定预览字号。玻璃只采样会话正文，底部蓝色动画独立绘制。
+        val density = Density(LocalDensity.current.density, fontScale = 1f)
+        val inset = if (maxHeight < 440.dp) 12.dp else 18.dp
+        val bottom = maxHeight * (1f - VoiceInputInteraction.OVERLAY_HEIGHT_FRACTION.toFloat())
+        val height = (bottom - topInset - 16.dp).coerceIn(1.dp, (maxHeight * 0.42f).coerceAtLeast(1.dp))
+        val scroll = rememberScrollState()
+        CompositionLocalProvider(LocalDensity provides density) {
+            ComposerGlassSurface(
+                modifier = Modifier.offset(y = bottom - height / 2 - maxHeight / 2)
+                    .graphicsLayer {
+                        alpha = entrance.value
+                        scaleX = 0.72f + 0.28f * entrance.value
+                        scaleY = scaleX
+                    }
+                    .widthIn(max = (maxWidth - 44.dp).coerceIn(1.dp, 580.dp))
+                    .heightIn(max = height)
+                    .testTag("voice-live-window"),
+                shape = RoundedCornerShape(24.dp),
+                surfaceTint = if (isSystemInDarkTheme()) Color(0xFF28282A) else Color(0xFFD8D8DC),
+                edgeTint = Color.White.copy(alpha = 0.35f),
+            ) {
+                Text(
+                    displayed,
+                    Modifier.then(if (reduced) Modifier else Modifier.animateContentSize(
+                        spring(dampingRatio = 1f, stiffness = 1878f), alignment = Alignment.Center,
+                    ))
+                        .padding(horizontal = 22.dp, vertical = inset)
+                        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                        .drawWithContent {
+                            drawContent()
+                            if (scroll.maxValue > 0) {
+                                drawRect(
+                                    Brush.verticalGradient(0f to Color.Transparent, 0.08f to Color.Black),
+                                    blendMode = BlendMode.DstIn,
+                                )
+                            }
+                        }
+                        .verticalScroll(scroll, enabled = false, reverseScrolling = true)
+                        .semantics { contentDescription = text }
+                        .testTag("voice-live-transcript"),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = 22.sp, lineHeight = 28.sp,
+                    fontWeight = FontWeight.Medium, textAlign = TextAlign.Center,
+                )
+            }
+        }
     }
 }

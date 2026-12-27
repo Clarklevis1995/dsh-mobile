@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.os.Build
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.clarklevis.dsh.shared.facade.BotNotification
 import com.clarklevis.dsh.shared.protocol.GatewayWireDecoder
 import java.util.UUID
 import kotlinx.coroutines.delay
@@ -21,6 +22,34 @@ class AndroidAgentNotificationDeviceTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val context = instrumentation.targetContext
     private val system = context.getSystemService(NotificationManager::class.java)
+
+    @Test
+    fun botAlertsReachSystemAndOnlyPendingRequestsReplay() = runBlocking {
+        val gateway = "notification-test-${UUID.randomUUID()}"
+        grantNotificationPermission()
+        var foreground = true
+        val manager = AndroidAgentNotificationManager(context) { foreground }
+        val group = BotNotification("boot:1", "room", "Team", "group", "Ready")
+        val question = BotNotification("q", "chief", "Chief", "question", "Which?")
+        try {
+            manager.notifyBot(gateway, group)
+            manager.notifyBot(gateway, question)
+            assertEquals(0, count(gateway))
+            foreground = false
+            manager.notifyBot(gateway, group)
+            manager.notifyBot(gateway, question)
+            manager.notifyBot(gateway, group.copy(id = "boot:2"))
+            awaitCount(gateway, 2)
+            val alert = system.activeNotifications.single { it.tag == "bot:$gateway:boot:2" }.notification
+            assertEquals("bot.chat.$gateway.room", alert.group)
+            assertTrue(alert.extras.getString(Notification.EXTRA_TEXT).orEmpty().contains("Ready"))
+            assertTrue(alert.contentIntent != null)
+            clear(gateway)
+            AndroidAgentNotificationManager(context) { false }.notifyBot(gateway, question)
+            delay(300)
+            assertEquals(0, count(gateway))
+        } finally { clear(gateway) }
+    }
 
     @Test
     fun backgroundCompletionReachesSystemAndSurvivesManagerRestartWithoutDuplicate() = runBlocking {

@@ -1640,6 +1640,38 @@ final class PhoneConnectorsUITests: XCTestCase {
         XCTAssertTrue(app.buttons["connector-capabilities-detail-close"].waitForExistence(timeout: 5))
     }
 
+    func testComputerUseDoesNotRequireConnectorSwitches() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["DSH_CONNECTOR_SHEET_UI_TEST"] = "1"
+        app.launchEnvironment["DSH_COMPUTER_CONNECTORS_TEST"] = "1"
+        let device = XCUIDevice.shared
+        defer { device.orientation = .portrait }
+        for large in [false, true] {
+            device.orientation = .portrait
+            app.launchArguments = large
+                ? ["-AppleLanguages", "(en)", "-AppleLocale", "en_US", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"]
+                : ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+            app.launch()
+            let entry = app.buttons["connector-registration-link"]
+            XCTAssertTrue(entry.waitForExistence(timeout: 8))
+            XCTAssertTrue(app.switches["connector-toggle-calendar"].firstMatch.exists)
+            XCTAssertFalse(app.switches["connector-toggle-computerPreview"].firstMatch.exists)
+            XCTAssertFalse(app.switches["connector-toggle-computerHandoff"].firstMatch.exists)
+            XCTAssertFalse(app.staticTexts[large ? "Computer use" : "电脑操作"].exists)
+            for orientation in [UIDeviceOrientation.portrait, .landscapeLeft] {
+                device.orientation = orientation
+                let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+                shot.name = (large ? "large" : "normal") + (orientation == .portrait ? "Portrait" : "Landscape")
+                shot.lifetime = .keepAlways
+                add(shot)
+            }
+            entry.tap()
+            XCTAssertTrue(app.buttons["connector-registered-capabilities"].waitForExistence(timeout: 5))
+            app.terminate()
+        }
+    }
+
     func testDrawerOpensLocalConnectors() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -1892,6 +1924,23 @@ final class ConversationGalleryUITests: XCTestCase {
         app.swipeLeft(); count("3 / 3", in: app)
         app.buttons["image-gallery-close"].tap()
         XCTAssertTrue(image.waitForExistence(timeout: 5))
+    }
+
+    func testSentImageStack() {
+        let app = XCUIApplication()
+        app.launchEnvironment["DSH_CONVERSATION_GALLERY_UI_TEST"] = "1"
+        app.launchEnvironment["DSH_GALLERY_STACK"] = "1"
+        app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launch()
+        let stack = app.buttons["查看4张图片"]
+        XCTAssertTrue(stack.waitForExistence(timeout: 8))
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = "工作模式多图"; shot.lifetime = .keepAlways; add(shot)
+        stack.tap()
+        count("1 / 4", in: app)
+        app.swipeLeft()
+        count("2 / 4", in: app)
+        app.buttons["image-gallery-close"].tap()
     }
 
     func testNativeUserImageOpensOtherMessagesAndSurvivesRotation() {

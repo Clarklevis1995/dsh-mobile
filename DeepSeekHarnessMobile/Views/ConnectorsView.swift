@@ -2,6 +2,20 @@ import SwiftUI
 
 struct ConnectorsView: View {
     @ObservedObject var model: IOSDeviceConnectors
+    private func connectorToggle(_ module: PhoneConnectorModule) -> some View {
+        Toggle(isOn: Binding(get: { model.isOn(module.id) }, set: { value in
+            Task { await model.setEnabled(module.id, value) }
+        })) {
+            HStack(spacing: 12) {
+                ConnectorModuleIcon(id: module.id, size: 36)
+                Text(module.title)
+            }
+        }
+        .accessibilityIdentifier("connector-toggle-\(module.id)")
+        .disabled(!model.isAvailable(module.id) || model.authorizing || model.syncing)
+        .padding(.vertical, 5)
+    }
+
     var body: some View {
         List {
             Section {
@@ -22,17 +36,7 @@ struct ConnectorsView: View {
 
             Section {
                 ForEach(IOSDeviceConnectors.modules) { module in
-                    Toggle(isOn: Binding(get: { model.isOn(module.id) }, set: { value in
-                        Task { await model.setEnabled(module.id, value) }
-                    })) {
-                        HStack(spacing: 12) {
-                            ConnectorModuleIcon(id: module.id, size: 36)
-                            Text(module.title)
-                        }
-                    }
-                    .accessibilityIdentifier("connector-toggle-\(module.id)")
-                    .disabled(!model.isAvailable(module.id) || model.authorizing || model.syncing)
-                    .padding(.vertical, 5)
+                    connectorToggle(module)
                 }
             } header: { Text("本机能力") }
             Section {
@@ -64,12 +68,13 @@ struct ConnectorRegistrationStatusView: View {
         List {
             Section {
                 HStack(spacing: 9) {
-                    Circle().fill(model.registrationState.indicatorColor).frame(width: 8, height: 8)
                     Text(model.registrationState.title)
                     Spacer()
                     if model.checkingRegistration || model.registrationState == .registering {
                         ProgressView().controlSize(.small)
                     }
+                    Circle().fill(model.registrationState.indicatorColor).frame(width: 8, height: 8)
+                        .accessibilityHidden(true)
                 }
                 .accessibilityIdentifier("connector-registration-status")
                 if model.registrationState == .registered {
@@ -351,7 +356,13 @@ private struct ConnectorSheetPresentation: ViewModifier {
 struct ConnectorSheetUITestHarness: View {
     @StateObject private var model = makeModel()
     var body: some View {
-        NavigationStack { ConnectorRegistrationStatusView(model: model) }
+        NavigationStack {
+            if ProcessInfo.processInfo.environment["DSH_COMPUTER_CONNECTORS_TEST"] == "1" {
+                ConnectorsView(model: model)
+            } else {
+                ConnectorRegistrationStatusView(model: model)
+            }
+        }
     }
     private static func makeModel() -> IOSDeviceConnectors {
         var registration: [String: Any] = [:]
@@ -359,13 +370,13 @@ struct ConnectorSheetUITestHarness: View {
             if let frame = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
                frame["type"] as? String == "device-tools-register" { registration = frame }
         }
-        model.connected(["device-tools-v1"])
+        model.connected(["device-tools-v1", "computer-video-v1", "computer-video-permissions-v1"])
         let tools = ["calendar": ["calendar.busy", "calendar.create"], "photos": ["photos.select"], "health": ["health.daily-summary"],
                      "location": ["location.current", "location.precise", "maps.search", "maps.geocode", "maps.reverse-geocode", "maps.directions", "maps.open", "maps.markers.create", "maps.markers.list", "maps.markers.update", "maps.markers.delete"],
                      "music": ["music.search", "music.state", "music.play", "music.pause", "music.seek", "music.library", "music.play-library", "music.catalog-search"]]
         let frame: [String: Any] = ["kind": "device-tools-registered", "version": 1,
             "requestId": registration["requestId"] ?? "", "capabilityRevision": registration["capabilityRevision"] ?? "",
-            "connectionLeaseId": "ui-test", "permissions": [:],
+            "connectionLeaseId": "ui-test", "permissions": ["computerPreview": true, "computerHandoff": true],
             "modules": IOSDeviceConnectors.modules.map {
                 ["id": $0.id, "available": true, "enabled": false, "tools": tools[$0.id] ?? []] as [String: Any]
             }]

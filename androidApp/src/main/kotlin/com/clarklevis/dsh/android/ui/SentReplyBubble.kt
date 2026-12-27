@@ -39,30 +39,39 @@ internal fun SentReplyBubble(
     val dark = isSystemInDarkTheme()
     val fill = bubbleTint ?: if (dark) Color(0xFF172A46) else DshColors.Ocean.copy(alpha = 0.11f)
     val edge = borderTint ?: if (dark) Color(0xFF314A6B) else DshColors.Ocean.copy(alpha = 0.08f)
-    val quoteFill = quoteTint ?: if (dark) Color(0xFF243F63) else Color(0xFF3055A1).copy(alpha = 0.11f)
-    val quoteForeground = MaterialTheme.colorScheme.onSurface.copy(alpha = if (dark) 0.88f else 0.78f)
     val shape = RoundedCornerShape(15.dp)
-    val body = textParts.filter { it.type == "text" }.joinToString("") { it.text }.trim()
     Column(modifier.widthIn(max = 360.dp).width(IntrinsicSize.Max)
         .background(fill, shape).border(0.7.dp, edge, shape).padding(10.dp)
         .testTag("sent-reply-bubble"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        textParts.filter { it.type == "quote" }.forEachIndexed { index, part ->
-            var expanded by rememberSaveable(index, part.text) { mutableStateOf(false) }
-            Text(part.text, fontSize = 14.sp, lineHeight = 20.sp,
-                color = quoteForeground,
-                maxLines = if (expanded) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth()
-                    .background(quoteFill, RoundedCornerShape(9.dp))
-                    .clickable(onClickLabel = appText(if (expanded) "收起引用" else "展开引用"), role = Role.Button) {
-                        expanded = !expanded
-                    }.padding(horizontal = 10.dp, vertical = 8.dp).testTag("sent-reply-quote-$index"))
-        }
-        if (body.isNotEmpty()) DshMarkdownText(
-            markdown = body,
-            knownFiles = knownFiles,
-            onOpenFile = onOpenFile,
-            modifier = Modifier.testTag("sent-reply-body"),
-            wrapContent = true
-        )
+        SentReplyContent(textParts, quoteTint, knownFiles, onOpenFile)
     }
+}
+
+@Composable
+internal fun SentReplyContent(
+    textParts: List<GatewayTextPart>, quoteTint: Color?,
+    knownFiles: List<PresentedFile>, onOpenFile: ((String) -> Unit)?
+) {
+    val dark = isSystemInDarkTheme()
+    val quoteFill = quoteTint ?: if (dark) Color(0xFF243F63) else Color(0xFF3055A1).copy(alpha = 0.11f)
+    val quoteForeground = MaterialTheme.colorScheme.onSurface.copy(alpha = if (dark) 0.88f else 0.78f)
+    val body = textParts.filter { it.type == "text" }.joinToString("") { it.text }.trim()
+    textParts.filter { it.type == "quote" }.forEachIndexed { index, part ->
+        var expanded by rememberSaveable(index, part.text) { mutableStateOf(false) }
+        Text(part.text, fontSize = 14.sp, lineHeight = 20.sp,
+            color = quoteForeground,
+            maxLines = if (expanded) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.fillMaxWidth()
+                .background(quoteFill, RoundedCornerShape(9.dp))
+                .clickable(onClickLabel = appText(if (expanded) "收起引用" else "展开引用"), role = Role.Button) {
+                    expanded = !expanded
+                }.padding(horizontal = 10.dp, vertical = 8.dp).testTag("sent-reply-quote-$index"))
+    }
+    if (body.isNotEmpty()) DshMarkdownText(
+        markdown = body,
+        knownFiles = knownFiles,
+        onOpenFile = onOpenFile,
+        modifier = Modifier.testTag("sent-reply-body"),
+        wrapContent = true
+    )
 }

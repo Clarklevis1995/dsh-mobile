@@ -30,6 +30,7 @@ internal fun ComposerMorphLayout(
     modifier: Modifier = Modifier,
     keepActionWhenCollapsed: Boolean = false,
     centerEditor: Boolean = false,
+    actionWidth: Dp = 42.dp,
     leading: @Composable () -> Unit,
     editor: @Composable () -> Unit,
     tools: @Composable () -> Unit,
@@ -60,7 +61,8 @@ internal fun ComposerMorphLayout(
         val leadingSpace = 44.dp.roundToPx()
         val toolsStart = 39.dp.roundToPx()
         val gap = 12.dp.roundToPx()
-        val actionSpace = if (keepActionWhenCollapsed) rowHeight + 6.dp.roundToPx() else 0
+        val actionSize = actionWidth.roundToPx()
+        val actionSpace = if (keepActionWhenCollapsed) actionSize + 6.dp.roundToPx() else 0
         val editorWidth = (width - (leadingSpace + actionSpace) * (1f - progress)).roundToInt().coerceAtLeast(1)
         val editorMaxHeight = if (expanded) 120.dp.roundToPx() else 38.dp.roundToPx()
         val editorItem = items[1].measure(Constraints(maxWidth = editorWidth, minWidth = editorWidth,
@@ -68,8 +70,8 @@ internal fun ComposerMorphLayout(
         if (expanded) editorMeasureCache.expandedHeight = editorItem.height
         val editorHeight = maxOf(editorItem.height, editorMeasureCache.expandedHeight)
         val leadingItem = items[0].measure(Constraints.fixed(leadingSize, leadingSize))
-        val toolsItem = items[2].measure(Constraints.fixed((width - toolsStart - rowHeight - 7.dp.roundToPx()).coerceAtLeast(1), rowHeight))
-        val actionItem = items[3].measure(Constraints.fixed(rowHeight, rowHeight))
+        val toolsItem = items[2].measure(Constraints.fixed((width - toolsStart - actionSize - 7.dp.roundToPx()).coerceAtLeast(1), rowHeight))
+        val actionItem = items[3].measure(Constraints.fixed(actionSize, rowHeight))
         val top = (6.dp.toPx() * progress).roundToInt()
         val bottom = (4.dp.toPx() * progress).roundToInt()
         val height = rowHeight + top + bottom + ((editorHeight + gap) * progress).roundToInt()
@@ -86,7 +88,7 @@ internal fun ComposerMorphLayout(
                 toolsItem.placeRelative(toolsStart, rowY)
             }
             if (expanded || keepActionWhenCollapsed || progress > 0f) {
-                actionItem.placeRelative(width - rowHeight, rowY)
+                actionItem.placeRelative(width - actionSize, rowY)
             }
         }
     }
