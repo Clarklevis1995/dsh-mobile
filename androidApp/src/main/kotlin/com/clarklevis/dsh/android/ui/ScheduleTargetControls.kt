@@ -18,6 +18,10 @@ import com.clarklevis.dsh.android.localization.appText
 import com.clarklevis.dsh.android.localization.appTextKey
 import com.clarklevis.dsh.shared.protocol.GatewayWorkspace
 import com.clarklevis.dsh.shared.protocol.ScheduleTargetDraft
+import com.clarklevis.dsh.shared.protocol.ScheduleTargetEditor
+
+private val GatewayWorkspace.scheduleKey: String
+    get() = ScheduleTargetEditor.workspaceKey(workspaceId, path, defaultEnvironmentId)
 
 @Composable
 internal fun ScheduleTargetControls(
@@ -44,16 +48,18 @@ internal fun ScheduleTargetControls(
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Box {
-                val selected = workspaces.firstOrNull { it.path == draft.cwd }
-                val title = if (draft.cwd.isEmpty()) appText("使用默认工作区")
-                    else selected?.let { workspaceTitle(it.title) } ?: draft.cwd
+                val key = draft.selectionKey
+                val selected = workspaces.firstOrNull { it.scheduleKey == key }
+                val title = if (key.isEmpty()) appText("使用默认工作区")
+                    else selected?.let { workspaceTitle(it.title) } ?: draft.workspaceId.ifEmpty { draft.cwd }
                 ScheduleSettingRow(appText("关联工作区"), title, enabled, tag = "schedule-workspace-picker") { workspaceMenu = true }
                 if (workspaceMenu) {
                     val choices = listOf(ScheduleChoice("", appText("使用默认工作区"))) +
-                        (if (draft.cwd.isNotEmpty() && selected == null) listOf(ScheduleChoice(draft.cwd, draft.cwd)) else emptyList()) +
-                        workspaces.filter { it.path.isNotEmpty() }.distinctBy { it.path }.map { ScheduleChoice(it.path, workspaceTitle(it.title), it.path) }
-                    ScheduleChoiceSheet(appText("关联工作区"), appText("搜索工作区"), draft.cwd, choices,
-                        onDismiss = { workspaceMenu = false }, onSelect = { onChange(draft.copy(cwd = it)) })
+                        (if (key.isNotEmpty() && selected == null) listOf(ScheduleChoice(key, title)) else emptyList()) +
+                        workspaces.filter { it.path.isNotEmpty() }.distinctBy { it.scheduleKey }
+                            .map { ScheduleChoice(it.scheduleKey, workspaceTitle(it.title), it.path) }
+                    ScheduleChoiceSheet(appText("关联工作区"), appText("搜索工作区"), key, choices,
+                        onDismiss = { workspaceMenu = false }, onSelect = { onChange(ScheduleTargetEditor.select(draft.kind, it)) })
                 }
             }
         }

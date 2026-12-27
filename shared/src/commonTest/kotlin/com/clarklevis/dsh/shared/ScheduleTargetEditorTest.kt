@@ -19,6 +19,24 @@ class ScheduleTargetEditorTest {
         assertNull(ScheduleTargetEditor.changeJson(ScheduleTargetEditor.fromRecord(reserved), reserved))
         assertNull(ScheduleTargetEditor.currentSessionId(reserved))
     }
+    @Test fun workspaceIdentityIsIndependentOfDirectoryAndPreservedOnModeChange() {
+        val record = """{"target":{"kind":"new_once","sessionId":"reserved","create":{"workspaceId":"a","agentPreset":"coder"}}}"""
+        val first = ScheduleTargetEditor.workspaceKey("a", "/same", "env-a")
+        val second = ScheduleTargetEditor.workspaceKey("b", "/same", "env-b")
+        assertEquals("/same", ScheduleTargetEditor.workspaceKey("legacy", "/same", null))
+        val original = ScheduleTargetEditor.fromRecord(record)
+        assertEquals(first, original.selectionKey)
+        assertNull(ScheduleTargetEditor.changeJson(original, record))
+        val kept = patch(ScheduleTargetEditor.select("new", first), record)
+        assertEquals("coder", kept["create"]?.get("agentPreset")?.stringValue)
+        assertEquals("a", kept["create"]?.get("workspaceId")?.stringValue)
+        assertNull(kept["sessionId"])
+        val changed = patch(ScheduleTargetEditor.select("new_once", second), record)
+        assertEquals("b", changed["create"]?.get("workspaceId")?.stringValue)
+        assertNull(changed["create"]?.get("agentPreset"))
+        assertNull(changed["create"]?.get("cwd"))
+        assertEquals(emptyMap(), patch(ScheduleTargetEditor.select("new_once", ""), record)["create"]?.objectValue)
+    }
     @Test fun changingNewModeInSameWorkspaceRetainsPresetButOmitsReservedId() {
         val change = patch(ScheduleTargetDraft("new", "/projects/a"), reserved)
         assertEquals("new", change["kind"]?.stringValue)

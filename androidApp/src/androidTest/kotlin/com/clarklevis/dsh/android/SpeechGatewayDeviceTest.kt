@@ -41,7 +41,7 @@ class SpeechGatewayDeviceTest {
             var draft = ""
             val token = compose.runOnUiThread {
                 voice.onDraftUpdate = { draft = it }
-                voice.onSubmitTranscript = { _, _ -> error("不能发送联调消息") }
+                voice.onSubmitTranscript = { _, _, _ -> error("不能发送联调消息") }
                 shared.setVoiceMode(true)
                 val token = shared.press(1000).effects.first { it.action == "permission" }.recordingId
                 shared.permissionResult(token, true, 1001)

@@ -55,7 +55,7 @@ class AndroidVoiceInputAdapter(
         private set
     var onDraftUpdate: ((String) -> Unit)? = null
     var onFocusEditor: (() -> Unit)? = null
-    var onSubmitTranscript: ((String, String) -> Unit)? = null
+    var onSubmitTranscript: ((String, String, String) -> Unit)? = null
     var onPermissionNeeded: (() -> Unit)? = null
     var onHapticFeedback: ((String) -> Unit)? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -88,7 +88,7 @@ class AndroidVoiceInputAdapter(
         apply(shared.setVoiceMode(enabled))
     }
 
-    fun attachmentsChanged() = shared.attachmentsChanged()
+    fun attachmentsChanged() = apply(shared.attachmentsChanged())
 
     fun shortImagePress() = apply(shared.shortImagePress())
 
@@ -187,7 +187,7 @@ class AndroidVoiceInputAdapter(
         transition.draftUpdate?.let { text ->
             val submit = onSubmitTranscript
             val context = transition.submitContext
-            if (context != null && submit != null) submit(context, text) else onDraftUpdate?.invoke(text)
+            if (context != null && submit != null) submit(context, text, transition.submitPreview) else onDraftUpdate?.invoke(text)
         }
         transition.requests.forEach(send)
         transition.effects.forEach { effect ->

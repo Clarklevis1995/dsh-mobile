@@ -444,7 +444,8 @@ data class GatewayWorkspace(
     val title: String,
     val sessionIds: List<String>,
     val createdAt: String,
-    val updatedAt: String
+    val updatedAt: String,
+    val defaultEnvironmentId: String? = null
 )
 
 @Serializable

@@ -141,6 +141,7 @@ import com.clarklevis.dsh.shared.facade.BotChat
 import com.clarklevis.dsh.shared.facade.BotChatIndicator
 import com.clarklevis.dsh.shared.facade.BotChatImage
 import com.clarklevis.dsh.shared.facade.BotChatMessage
+import com.clarklevis.dsh.shared.facade.VoiceSendTarget
 import com.clarklevis.dsh.shared.facade.BotConfirmation
 import com.clarklevis.dsh.shared.facade.BotReplyDecoration
 import com.clarklevis.dsh.shared.facade.BotReplyFooter
@@ -839,6 +840,8 @@ private fun BotChatHeader(
     val palette = remember(state.chats, state.mainBotId) { BotBubblePalette(state.chats, state.mainBotId) }
     val night = isSystemInDarkTheme()
     val focus = androidx.compose.ui.platform.LocalFocusManager.current
+    var voiceFlight by remember(chatId) { mutableStateOf<VoiceBubbleFlight?>(null) }
+    val destination = voiceFlight?.target?.messageId(state)
     val quoteRequest = remember(chatId) { mutableStateOf<String?>(null) }
     val onReply: (String) -> Unit = remember(quoteRequest) { { quoteRequest.value = it } }
     var question by remember { mutableStateOf<BotInteraction?>(null) }
@@ -957,7 +960,8 @@ private fun BotChatHeader(
                             val knownFiles = if (containsInlineCode) deliveredBySession[message.sessionId].orEmpty() else emptyList()
                             BotBubble(holder, message, chat, author, author?.id == state.mainBotId, bubbleAreaWidth,
                                 palette.rgb(message.botId ?: author?.id, dark = night), colors, showProfile,
-                                onPreviewImage, decoration, onReply, knownFiles, openFile, onGenuiDetails = { details ->
+                                onPreviewImage, decoration, onReply, knownFiles, openFile,
+                                flight = voiceFlight.takeIf { message.id == destination }, onGenuiDetails = { details ->
                                     focus.clearFocus()
                                     genuiDetails = details
                                 })
@@ -1014,9 +1018,11 @@ private fun BotChatHeader(
                     ScrollToBottomButton(isGenerating = chat?.running == true, onClick = { scrollToBottomRequest += 1 })
                 }
             ) {
-                BotComposer(holder, chatId, quoteRequest)
+                BotComposer(holder, chatId, quoteRequest) { voiceFlight = it }
             }
-            VoiceOverlay(holder.voiceInput, topInset)
+            VoiceOverlay(holder.voiceInput, topInset, voiceFlight) { finished ->
+                if (voiceFlight === finished) voiceFlight = null
+            }
         }
     }
     question?.let { value -> BotQuestionPanel(value, { question = null }) { selected, custom -> holder.answerBotQuestion(value.id, selected, custom); question = null } }
@@ -1070,7 +1076,7 @@ private fun BotLiveWorkElapsed(startedAt: Long, color: Color) {
     mainAuthor: Boolean, bubbleAreaWidth: Dp, bubbleRGB: Int, colors: BotColors, showProfile: (String) -> Unit,
     onPreviewImage: (com.clarklevis.dsh.android.platform.MarkdownImageAsset) -> Unit,
     decoration: BotReplyDecoration?, onReply: (String) -> Unit,
-    knownFiles: List<PresentedFile>, onOpenFile: (String) -> Unit, onGenuiDetails: (String) -> Unit) {
+    knownFiles: List<PresentedFile>, onOpenFile: (String) -> Unit, flight: VoiceBubbleFlight?, onGenuiDetails: (String) -> Unit) {
     val time = remember(message.timeMs, LocalConfiguration.current) {
         message.timeMs?.let { conversationTimeLabel(it / 1_000.0, includesWeekday = true) }
     }
@@ -1135,7 +1141,7 @@ private fun BotLiveWorkElapsed(startedAt: Long, color: Color) {
             }
             Spacer(Modifier.width(botMessageAvatarSpacing))
         }
-        Column(Modifier.widthIn(max = width), horizontalAlignment = if (user) Alignment.End else Alignment.Start, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(Modifier.widthIn(max = width).voiceReveal(flight), horizontalAlignment = if (user) Alignment.End else Alignment.Start, verticalArrangement = Arrangement.spacedBy(4.dp)) {
             if (!user && chat?.room == true && message.name.isNotEmpty()) Text(message.name, color = colors.secondary, fontSize = 12.sp)
             val imageContext = remember(holder, chat?.id, message.sessionId, message.botId, message.images) {
                 val refs = message.images.associateBy { "/__bot_image__/" + it.attachmentId }
@@ -1188,7 +1194,7 @@ private fun BotLiveWorkElapsed(startedAt: Long, color: Color) {
                         }
                     }
                 } else if (combined) {
-                    BotBubbleSurface(Modifier.testTag("bot.bubble.${message.id}"), user, night, bubbleRGB, shape) {
+                    BotBubbleSurface(Modifier.testTag("bot.bubble.${message.id}").voiceDestination(flight), user, night, bubbleRGB, shape) {
                         BotCaptionedPhotos(
                             caption = {
                                 if (parts.isNotEmpty()) SentReplyContent(parts, colors.glass.takeIf { night }, knownFiles, onOpenFile)
@@ -1198,7 +1204,7 @@ private fun BotLiveWorkElapsed(startedAt: Long, color: Color) {
                         )
                     }
                 } else if (parts.isEmpty() && (message.text.isNotBlank() || message.images.isEmpty())) {
-                    BotBubbleSurface(Modifier.testTag("bot.bubble.${message.id}"), user, night, bubbleRGB, shape) {
+                    BotBubbleSurface(Modifier.testTag("bot.bubble.${message.id}").voiceDestination(flight), user, night, bubbleRGB, shape) {
                         if (user) Text(body, color = MaterialTheme.colorScheme.onSurface, fontSize = 17.sp, lineHeight = 24.sp)
                         else DshLazyMarkdownText(body, knownFiles = knownFiles, onOpenFile = onOpenFile,
                             textSizeSp = 17f, wrapContent = true)
@@ -1924,7 +1930,8 @@ private fun BotImageVoiceButton(
 }
 
 @Composable
-private fun BotComposer(holder: AndroidSharedStateHolder, chatId: String, quoteRequest: MutableState<String?>) {
+private fun BotComposer(holder: AndroidSharedStateHolder, chatId: String, quoteRequest: MutableState<String?>,
+                        onVoiceSend: (VoiceBubbleFlight) -> Unit) {
     val state = holder.botSnapshot
     val colors = botColors()
     val night = isSystemInDarkTheme()
@@ -1984,18 +1991,24 @@ private fun BotComposer(holder: AndroidSharedStateHolder, chatId: String, quoteR
     val canSend = hasContent && canSubmit && !voice.state.active
     LaunchedEffect(images, uploads.drafts.map { it.id }) { voice.attachmentsChanged() }
 
-    fun submitDraft() {
+    val reduced = LocalUiEffectsReduced.current
+    fun sendDraft(preview: String) {
         if (!canSubmit) return
-        val requestId = holder.sendBotMessage(mentionDraft.wireText(), images, displayText = mentionDraft.displayText()) ?: return
+        val display = mentionDraft.displayText()
+        val requestId = holder.sendBotMessage(mentionDraft.wireText(), images, displayText = display) ?: return
+        if (preview.isNotEmpty() && !reduced) {
+            onVoiceSend(VoiceBubbleFlight(VoiceSendTarget(requestId, state, display), preview))
+        }
         if (images.isNotEmpty() || uploads.drafts.isNotEmpty()) submittedAttachment = requestId
         else clearDraft()
         focus.clearFocus()
     }
 
-    VoiceInputBinding(voice, onSubmitTranscript = { contextId, text ->
+    fun submitDraft() = sendDraft("")
+    VoiceInputBinding(voice, onSubmitTranscript = { contextId, text, releasePreview ->
         if (contextId == "bot-$chatId" && holder.botSnapshot.selectedChatId == chatId) {
             updateTranscript(text)
-            if (!hasContent || images.isNotEmpty()) submitDraft()
+            if (!hasContent || images.isNotEmpty()) sendDraft(releasePreview)
         }
     }, onFocusEditor = { editAfterVoice = true }, onDraftUpdate = ::updateTranscript)
     LaunchedEffect(state.lastAttachmentAck) {

@@ -80,6 +80,58 @@ class ConversationKeyboardDeviceTest {
     }
 
     @Test
+    fun contextRingStaysBesideTheActionAndOpensWithoutFocusing() {
+        val voice = SharedVoiceInputStore().apply { connectionChanged(true, true) }
+        val fixture = showConversation(voice, largeFont = true)
+        try {
+            val instrumentation = InstrumentationRegistry.getInstrumentation()
+            fun capture(name: String) {
+                compose.waitForIdle()
+                Thread.sleep(200)
+                instrumentation.targetContext.cacheDir.resolve("ring-$name.png").outputStream().use { stream ->
+                    instrumentation.uiAutomation.takeScreenshot().compress(Bitmap.CompressFormat.PNG, 100, stream)
+                }
+            }
+            compose.runOnIdle {
+                fixture.holder.wirePayload = """{"kind":"context-usage","sessionId":"keyboard-session","asOfSeq":14,"contextPressure":{"pressureTokens":250000,"contextWindow":1000000},"tokenUsage":{"uncachedInputTokens":5900,"cacheReadTokens":26900,"outputTokens":217200}}"""
+                fixture.holder.submitWirePayload()
+            }
+            val editor = compose.onNodeWithTag("composer-input")
+            val ring = compose.onNodeWithTag("context-usage-ring")
+            val action = compose.onNodeWithTag("composer-action")
+            val popup = compose.onNodeWithTag("context-usage-popover")
+            val originalId = ring.fetchSemanticsNode().id
+            fun checkRing(compact: Boolean) {
+                val bounds = ring.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+                val button = action.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+                org.junit.Assert.assertEquals(originalId, ring.fetchSemanticsNode().id)
+                org.junit.Assert.assertEquals(button.center.y, bounds.center.y, 1f)
+                assertTrue(bounds.right < button.left)
+                if (compact) assertTrue(editor.fetchSemanticsNode().boundsInRoot.right < bounds.left)
+            }
+            checkRing(true)
+            capture("compact")
+            ring.performTouchInput { click() }
+            popup.assertIsDisplayed()
+            compose.onNodeWithText("25%").assertIsDisplayed()
+            capture("popup")
+            androidx.test.espresso.Espresso.pressBack()
+            popup.assertDoesNotExist()
+            editor.assertIsNotFocused().performTouchInput { click() }
+            waitForIme(fixture.view, true)
+            checkRing(false)
+            capture("expanded")
+            val draft = "Long draft ".repeat(6)
+            editor.performTextInput(draft)
+            compose.onNodeWithTag("conversation-timeline").performTouchInput { click(Offset(center.x, 40f)) }
+            waitForIme(fixture.view, false)
+            editor.assertIsNotFocused().assertTextContains(draft)
+            checkRing(true)
+            capture("draft")
+        } finally { fixture.holder.close() }
+    }
+
+    @Test
     fun compactComposerExpandsAndCollapsesWithoutReplacingEditorOrLosingDraft() {
         val fixture = showConversation()
         try {
@@ -710,7 +762,7 @@ class ConversationKeyboardDeviceTest {
         }
     }
 
-    private fun showConversation(voiceStore: SharedVoiceInputStore = SharedVoiceInputStore()): Fixture {
+    private fun showConversation(voiceStore: SharedVoiceInputStore = SharedVoiceInputStore(), largeFont: Boolean = false): Fixture {
         val holder = AndroidSharedStateHolder(voiceStore = voiceStore).apply {
             wirePayload =
                 """{"kind":"sessions","items":[{"sessionId":"keyboard-session","updatedAt":1786937352000,"running":false,"blank":false,"cwd":"/tmp/keyboard","agentPreset":"standard"}]}"""
@@ -730,7 +782,11 @@ class ConversationKeyboardDeviceTest {
         lateinit var view: View
         compose.setContent {
             view = LocalView.current
-            DshTheme {
+            val appearance = if (largeFont) androidx.compose.runtime.remember {
+                AppearanceSettings(view.context.getSharedPreferences("ring-test", android.content.Context.MODE_PRIVATE))
+                    .apply { selectFontScale(1.5f) }
+            } else rememberAppearanceSettings()
+            DshTheme(appearance = appearance) {
                 ConversationScreen(
                     stateHolder = holder,
                     onPickImage = {},

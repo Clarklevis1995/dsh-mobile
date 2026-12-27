@@ -15,7 +15,7 @@ final class VoiceInputAdapter: ObservableObject {
     @Published private(set) var state: SharedVoiceInputSnapshot
     var onDraftUpdate: ((String) -> Void)?
     var onFocusEditor: (() -> Void)?
-    var onSubmitTranscript: ((_ context: String, _ text: String) -> Void)?
+    var onSubmitTranscript: ((_ context: String, _ text: String, _ preview: String) -> Void)?
     private weak var gateway: GatewayClient?
     private var connectionObservation: AnyCancellable?
     private var ticker: Task<Void, Never>?
@@ -80,7 +80,13 @@ final class VoiceInputAdapter: ObservableObject {
     }
     func hello(_ capabilities: [String]) {
         output.connection(capabilities.contains("speech-output-v1"))
-        apply(shared.connectionChanged(connected: true, supported: capabilities.contains("speech-input-v1")))
+        let connection = shared.connectionChanged(connected: true, supported: capabilities.contains("speech-input-v1"))
+        apply(connection)
+        #if DEBUG
+        if simulatesSpeech, let id = connection.requests.first(where: { $0.requestType == "speech-catalog" })?.correlationId {
+            accept(#"{"kind":"speech-catalog","requestId":"\#(id)","available":true,"selection":{"providerId":"p"},"providers":[{"id":"p","preparation":{"phase":"ready"}}]}"#)
+        }
+        #endif
     }
     func open(context: String, draft: String) {
         apply(shared.open(context: context, currentDraft: draft))
@@ -92,23 +98,75 @@ final class VoiceInputAdapter: ObservableObject {
         if enabled { output.stop() }
         apply(shared.setVoiceMode(enabled: enabled))
     }
-    func attachmentsChanged() { shared.attachmentsChanged() }
+    func attachmentsChanged() { apply(shared.attachmentsChanged()) }
     func shortImagePress() { apply(shared.shortImagePress()) }
     func pressWithImages() {
         output.stop()
         apply(shared.pressWithImages(nowMilliseconds: now))
     }
+    #if DEBUG
+    // 隔离 UI 用例只注入录音和识别帧，松手、提交及聊天列表仍走共享状态机。
+    private var simulatedRecording: String?
+    private var simulatesSpeech: Bool {
+        let env = ProcessInfo.processInfo.environment
+        return (env["DSH_BOT_DESIGN_UI_TEST"] == "1" && env["DSH_BOT_DESIGN_STATE"] == "voice-send") ||
+            (env["DSH_COMPOSER_CAMERA_UI_TEST"] == "1" && env["DSH_WORKSPACE_VOICE_TEST"] == "1")
+    }
+
+    private var simulatedText: String {
+        ProcessInfo.processInfo.environment["DSH_VOICE_TEST_TEXT"] ?? "来体验一下更丝滑流畅的语音录入吧。" // i18n-ignore: 录音终稿样本
+    }
+
+    private func simulatePreview() {
+        guard let id = shared.press(nowMilliseconds: 1000).effects.first(where: { $0.action == "permission" })?.recordingId else { return }
+        simulatedRecording = id
+        _ = shared.permissionResult(id: id, granted: true, nowMilliseconds: 1001)
+        _ = shared.captureStarted(id: id, nowMilliseconds: 1002)
+        _ = shared.level(id: id, rms: 0.1, nowMilliseconds: 2400)
+        _ = shared.tick(nowMilliseconds: 2400)
+        let pcm = Data(repeating: 1, count: 48000).base64EncodedString()
+        if let request = shared.previewCaptured(id: id, pcmBase64: pcm).requests.first?.correlationId {
+            accept(#"{"kind":"speech-transcript","requestId":"\#(request)","text":"\#(simulatedText.dropLast())"}"#)
+        }
+    }
+
+    private func simulateFinal(_ id: String) {
+        simulatedRecording = nil
+        state = shared.release(nowMilliseconds: 2600).snapshot
+        let pcm = Data(repeating: 1, count: 48000).base64EncodedString()
+        state = shared.captureFinished(id: id, pcmBase64: pcm, nowMilliseconds: 2800).snapshot
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(480))
+            accept(#"{"kind":"speech-transcript","requestId":"\#(id)","text":"\#(simulatedText)"}"#)
+        }
+    }
+    #endif
+
     func touchDown() {
+        #if DEBUG
+        if simulatesSpeech { return }
+        #endif
         startFeedback.prepare()
         apply(shared.touchDown(nowMilliseconds: now, microphoneGranted: permissionGranted()))
     }
     func touchFinished() { apply(shared.touchFinished()) }
-    func press() { traceVoiceInputLatency("gesture-dispatched"); apply(shared.press(nowMilliseconds: now)) }
+    func press() {
+        #if DEBUG
+        if simulatesSpeech { simulatePreview(); return }
+        #endif
+        traceVoiceInputLatency("gesture-dispatched")
+        apply(shared.press(nowMilliseconds: now))
+    }
     func move(_ distance: CGFloat) { apply(shared.pointerMoved(verticalDistance: Float(distance))) }
     func move(horizontal: CGFloat, vertical: CGFloat) {
         apply(shared.drag(horizontal: Float(horizontal), vertical: Float(vertical)))
     }
-    func release() { apply(shared.release(nowMilliseconds: now)) }
+    func release() {
+        #if DEBUG
+        if let simulatedRecording { simulateFinal(simulatedRecording); return }
+        #endif
+        apply(shared.release(nowMilliseconds: now))
+    }
     func cancel() { apply(shared.cancel()) }
     func leave() { apply(shared.leave()); toastDismissal?.cancel(); toastMessage = nil; onDraftUpdate = nil; onSubmitTranscript = nil; onFocusEditor = nil }
     func prepare() { apply(shared.prepare()) }
@@ -127,7 +185,7 @@ final class VoiceInputAdapter: ObservableObject {
         if previousPhase != state.phase { traceVoiceInputLatency("state-\(state.phase)") }
         if let text = transition.draftUpdate {
             if let context = transition.submitContext, let onSubmitTranscript {
-                onSubmitTranscript(context, text)
+                onSubmitTranscript(context, text, transition.submitPreview)
             } else {
                 onDraftUpdate?(text)
             }

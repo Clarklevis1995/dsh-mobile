@@ -1099,6 +1099,8 @@ private struct BotPrivateChatView: View {
               state.attachmentsSupported, !state.attachmentSending else { return nil }
         return model.selectedSessionID
     }
+    @Environment(\.accessibilityReduceMotion) private var reduceVoiceMotion
+    @State private var voiceFlight: VoiceBubbleFlight?
     @State private var voiceState: SharedVoiceInputSnapshot?
     @State private var voiceToast: String?
     private var voice: VoiceInputAdapter? { filePreviewStore?.voiceInput }
@@ -1110,19 +1112,27 @@ private struct BotPrivateChatView: View {
             !importingPhotos && !model.uploads.preparing && (model.uploads.drafts.isEmpty || model.uploads.canSend)
     }
 
-    private func submitDraft() {
-        guard canSubmit, let requestID = model.send(mentionDraft.wireText(), displayText: mentionDraft.displayText(),
+    private func submitDraft() { sendDraft(voicePreview: "") }
+
+    private func sendDraft(voicePreview: String) {
+        let previous = model.snapshot
+        let display = mentionDraft.displayText()
+        guard canSubmit, let requestID = model.send(mentionDraft.wireText(), displayText: display,
                                                    images: pickedImages) else { return }
+        if !voicePreview.isEmpty && !reduceVoiceMotion {
+            let target = VoiceSendTarget(requestId: requestID, previous: previous, text: display)
+            voiceFlight = VoiceBubbleFlight(target: target, preview: voicePreview)
+        }
         if !pickedImages.isEmpty || !model.uploads.drafts.isEmpty { submittedAttachment = requestID }
         else { mentionDraft = BotMentions.shared.emptyDraft() }
         focused = false
     }
 
-    private func submitVoiceTranscript(context: String, text: String) {
+    private func submitVoiceTranscript(context: String, text: String, preview: String) {
         guard context == "bot-" + chatID, model.snapshot.selectedChatId == chatID else { return }
         let shouldSubmit = !hasDraft || !pickedImages.isEmpty
         mentionDraft = mentionDraft.replacingText(value: text)
-        if shouldSubmit { submitDraft() }
+        if shouldSubmit { sendDraft(voicePreview: preview) }
     }
 
     private var mentionTrigger: BotMentionTrigger? {
@@ -1164,6 +1174,7 @@ private struct BotPrivateChatView: View {
                 }
             }
             .onChangeCompat(of: chatID) { _, id in
+                voiceFlight = nil
                 hasPresentedHistory = false
                 isPinnedToBottom = true
                 genuiDetail = nil
@@ -1247,8 +1258,13 @@ private struct BotPrivateChatView: View {
                         .padding(.bottom, inputHeight + 16)
                         .allowsHitTesting(false).zIndex(3)
                 }
+                if let voiceState, voiceState.overlayVisible || !voiceState.releasePreview.isEmpty || voiceFlight != nil {
+                    let current = voiceFlight
+                    VoiceTranscriptBackdrop(state: voiceState, flight: current) {
+                        if voiceFlight === current { voiceFlight = nil }
+                    }.allowsHitTesting(false).zIndex(2.5)
+                }
                 if let voiceState, voiceState.overlayVisible {
-                    VoiceTranscriptBackdrop(state: voiceState).allowsHitTesting(false).zIndex(2.5)
                     VoiceRipplePanel(state: voiceState)
                         .frame(height: geometry.size.height * VoiceInputInteraction.shared.OVERLAY_HEIGHT_FRACTION)
                         .allowsHitTesting(false).zIndex(3)
@@ -1386,6 +1402,7 @@ private struct BotPrivateChatView: View {
             let paths = Set(messages.flatMap { $0.files.map(\.path) })
             return paths.sorted().map { PresentedFile(path: $0) }
         }
+        let destination = voiceFlight?.target.messageId(snapshot: snapshot)
         let rows = messages.map { message in
             let decoration = replyDecorations[message.id]
             let author = message.botId.flatMap { roster[$0] } ?? (message.activity == nil ? fallback : nil)
@@ -1405,7 +1422,7 @@ private struct BotPrivateChatView: View {
             revision.combine(knownFiles)
             revision.combine(decoration?.hash)
             return ConversationViewportEntry(id: "bot-message-" + message.id, revision: revision.finalize(),
-                content: AnyView(BotMessageRow(message: message, author: author, room: room, main: main, bubbleRGB: bubbleRGB,
+                content: AnyView(BotMessageRow(message: message, flight: message.id == destination ? voiceFlight : nil, author: author, room: room, main: main, bubbleRGB: bubbleRGB,
                     chatID: chatID, model: model, output: filePreviewStore?.voiceInput.output, knownFiles: knownFiles, decoration: decoration, onReply: quoteMessage, onShowProfile: { id in
                         viewportProxy.prepareForOverlayPresentation()
                         role = BotRoleSelection(id: id)
@@ -1735,7 +1752,7 @@ private struct BotVoiceBinding: View {
     let draft: String
     @Binding var snapshot: SharedVoiceInputSnapshot?
     @Binding var toast: String?
-    let submit: (String, String) -> Void
+    let submit: (String, String, String) -> Void
     let focusEditor: () -> Void
     let update: (String) -> Void
 
@@ -1808,6 +1825,7 @@ private struct BotMessageRow: View {
     @AppStorage(AppFontScale.key) private var fontScale = 1.0
     @AppStorage(AppFontScale.followsSystemKey) private var fontFollowsSystem = false
     let message: BotChatMessage
+    let flight: VoiceBubbleFlight?
     let author: BotChat?
     let room: Bool
     let main: Bool
@@ -1945,8 +1963,9 @@ private struct BotMessageRow: View {
                             .appFont(.system(size: 11)).foregroundStyle(.secondary)
                     }
                     if let footer, footer.bubbleSegmentIndex == nil, message.files.isEmpty { replyFooter(footer) }
-                }.frame(maxWidth: wide ? 720 : (user ? 292 : 352),
-                        alignment: user ? .trailing : .leading)
+                }
+                .modifier(VoiceBubbleDestination(flight: flight))
+                .frame(maxWidth: wide ? 720 : (user ? 292 : 352), alignment: user ? .trailing : .leading)
                 if !user { Spacer(minLength: wide ? 40 : 4) }
             }.frame(maxWidth: .infinity, alignment: user ? .trailing : .leading)
         }
@@ -2011,6 +2030,7 @@ private struct BotMessageRow: View {
                 if user && !isDark { bubble.strokeBorder(DSHColor.userBubbleEdge(isDark: false), lineWidth: 0.7) }
             }
             .foregroundStyle(user ? Color.primary : Color("BotInk"))
+            .background { if let flight { VoiceBubbleAnchor(flight: flight, destination: true) } }
         }
         if !combined { attachmentImages(images, context: imageContext) }
     }
@@ -2401,7 +2421,7 @@ struct BotDesignPreviewHarness: View {
             .task {
                 await hosts.waitUntilReady()
                 hosts.activeStore.botMode.loadDesignFixture()
-                if ProcessInfo.processInfo.environment["DSH_BOT_DESIGN_STATE"] == "image-voice" {
+                if ["image-voice", "voice-send"].contains(ProcessInfo.processInfo.environment["DSH_BOT_DESIGN_STATE"] ?? "") {
                     hosts.activeStore.gateway.installConnectedTransportForTesting()
                     hosts.activeStore.voiceInput.hello(["speech-input-v1"])
                 }

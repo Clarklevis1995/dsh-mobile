@@ -444,6 +444,107 @@ final class CompactComposerUITests: XCTestCase {
         #endif
     }
 
+    func testWorkspaceContextRing() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["DSH_COMPOSER_CAMERA_UI_TEST"] = "1"
+        app.launchEnvironment["DSH_WORKSPACE_VOICE_TEST"] = "1"
+        app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN",
+                                "-appearance.fontScale", "1.5", "-appearance.fontFollowsSystem", "NO"]
+        app.launch()
+        let input = app.textViews["composer-input"]
+        let action = app.buttons["composer-action"]
+        let ring = app.buttons["context-usage-ring"]
+        let usage = app.staticTexts["上下文已用"]
+        func capture(_ name: String) {
+            let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            shot.name = name
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+        func checkRing(compact: Bool) {
+            XCTAssertTrue(ring.waitForExistence(timeout: 5))
+            XCTAssertTrue(ring.isHittable && ring.isEnabled)
+            XCTAssertEqual(ring.frame.midY, action.frame.midY, accuracy: 1)
+            XCTAssertLessThan(ring.frame.maxX, action.frame.minX)
+            if compact { XCTAssertLessThan(input.frame.maxX, ring.frame.minX) }
+        }
+        func showDetails(_ name: String) {
+            ring.tap()
+            XCTAssertTrue(usage.waitForExistence(timeout: 4))
+            XCTAssertTrue(app.staticTexts["25%"].exists)
+            capture(name)
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.14)).tap()
+            XCTAssertTrue(usage.waitForNonExistence(timeout: 3))
+        }
+        XCTAssertTrue(app.staticTexts["来体验一下更丝滑流畅的语音录入吧。"].waitForExistence(timeout: 10))
+        checkRing(compact: true)
+        let originalX = ring.frame.midX
+        capture("圆环收起")
+        showDetails("收起时查看用量")
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
+        input.tap()
+        checkRing(compact: false)
+        XCTAssertEqual(originalX, ring.frame.midX, accuracy: 1)
+        showDetails("展开时查看用量")
+        let draft = String(repeating: "Long draft ", count: 6)
+        input.tap()
+        input.typeText(draft)
+        app.collectionViews["conversation-history-viewport"].coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.3)).tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        checkRing(compact: true)
+        XCTAssertEqual(input.value as? String, draft)
+        capture("圆环长草稿")
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            XCUIDevice.shared.orientation = .landscapeLeft
+            defer { XCUIDevice.shared.orientation = .portrait }
+            XCTAssertTrue(NSPredicate { _, _ in app.frame.width > app.frame.height }.evaluateAfterWaiting(timeout: 4))
+            checkRing(compact: true)
+            showDetails("横屏查看用量")
+        }
+    }
+
+    func testWorkspaceVoiceHandoff() {
+        verifyWorkspaceVoiceHandoff(landscape: false)
+    }
+
+    func testWorkspaceVoiceHandoffLongText() {
+        verifyWorkspaceVoiceHandoff(landscape: UIDevice.current.userInterfaceIdiom == .pad, longText: true)
+    }
+
+    private func verifyWorkspaceVoiceHandoff(landscape: Bool, longText: Bool = false) {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["DSH_COMPOSER_CAMERA_UI_TEST"] = "1"
+        app.launchEnvironment["DSH_WORKSPACE_VOICE_TEST"] = "1"
+        app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN",
+                                "-appearance.fontScale", "1.5", "-appearance.fontFollowsSystem", "NO"]
+        let sample = "来体验一下更丝滑流畅的语音录入吧。"
+        let text = String(repeating: sample, count: longText ? 4 : 1)
+        app.launchEnvironment["DSH_VOICE_TEST_TEXT"] = text
+        app.launch()
+        XCUIDevice.shared.orientation = landscape ? .landscapeLeft : .portrait
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let messages = app.staticTexts.matching(identifier: text)
+        XCTAssertTrue(app.staticTexts[sample].waitForExistence(timeout: 10))
+        XCTAssertEqual(app.frame.width > app.frame.height, landscape)
+        app.textViews["composer-input"].tap()
+        app.buttons["composer-action"].tap()
+        let hold = app.buttons["composer-voice-hold"]
+        XCTAssertTrue(hold.waitForExistence(timeout: 5))
+        hold.press(forDuration: longText ? 3.7 : 1.8)
+        let preview = app.descendants(matching: .any)["voice-live-transcript"]
+        XCTAssertTrue(preview.exists)
+        // 终稿 480ms 后到达，发送回执再晚 100ms，消息行还要等 650ms。
+        Thread.sleep(forTimeInterval: 0.7)
+        XCTAssertTrue(preview.exists)
+        attach(app, name: "工作区等待回显")
+        XCTAssertTrue(preview.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(messages.count, longText ? 1 : 2)
+        attach(app, name: "工作区语音已发送")
+        XCTAssertFalse(app.alerts.firstMatch.exists, app.alerts.debugDescription)
+    }
+
     func testCompactVoiceModeKeepsKeyboardButtonReachable() throws {
         continueAfterFailure = false
         let app = XCUIApplication()

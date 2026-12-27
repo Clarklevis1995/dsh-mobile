@@ -152,9 +152,11 @@ object GatewayWireDecoder {
             return GatewayFrame(kind = requireNotNull(kind),
                 requestId = (normalized["requestId"] as? JsonPrimitive)?.takeIf { it.isString }?.content)
         }
-        // 新管理响应平铺完整任务，target 为对象，与旧设置响应的字符串 target 不同。
+        // 任务的 target 为对象，time 为本地时间字符串，不能按通用帧的字符串目标和数字时间戳解码。
         if (kind in setOf("schedule-view", "schedule-create", "schedule-edit", "schedule-run")) {
-            normalized = JsonObject((normalized - "target") + ("schedule" to normalized))
+            val rule = (normalized["scheduleKind"] as? JsonPrimitive)?.takeIf { it.isString }
+            val schedule = if (rule == null) normalized else JsonObject((normalized - "scheduleKind") + ("kind" to rule))
+            normalized = JsonObject((normalized - "target" - "time") + ("schedule" to schedule))
         }
         if (kind == "schedule-delete-inactive") {
             normalized = JsonObject((normalized - "deleted") + ("deletedCount" to (normalized["deleted"] ?: JsonPrimitive(0))))

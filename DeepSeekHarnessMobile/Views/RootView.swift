@@ -1163,14 +1163,15 @@ private struct ScheduledTaskEditSheet: View {
 
 struct ScheduleTargetForm: Equatable {
     var kind: String
-    var cwd: String
+    var selectionKey: String
 
     init(task: ScheduledTask) {
         let draft = ScheduleTargetEditor.shared.fromRecord(recordJson: task.raw.displayText)
         kind = draft.kind
-        cwd = draft.cwd
+        selectionKey = draft.selectionKey
     }
-    private var shared: ScheduleTargetDraft { ScheduleTargetDraft(kind: kind, cwd: cwd) }
+    private var shared: ScheduleTargetDraft { ScheduleTargetEditor.shared.select(kind: kind, key: selectionKey) }
+    var destinationFallback: String { shared.workspaceId.isEmpty ? shared.cwd : shared.workspaceId }
     func change(task: ScheduledTask) -> JSONValue? {
         guard let json = ScheduleTargetEditor.shared.changeJson(draft: shared, recordJson: task.raw.displayText) else { return nil }
         return try? JSONDecoder().decode(JSONValue.self, from: Data(json.utf8))
@@ -1187,8 +1188,8 @@ struct ScheduleTargetControls: View {
     let workspaces: [GatewayWorkspace]
     @State private var selectingWorkspace = false
     private var workspaceTitle: String {
-        if form.cwd.isEmpty { return String(localized: "使用默认工作区") }
-        return workspaces.first(where: { $0.path == form.cwd }).map { scheduleWorkspaceTitle($0.title) } ?? form.cwd
+        if form.selectionKey.isEmpty { return String(localized: "使用默认工作区") }
+        return workspaces.first(where: { $0.scheduleKey == form.selectionKey }).map { scheduleWorkspaceTitle($0.title) } ?? form.destinationFallback
     }
     private var currentSessionAvailable: Bool {
         ScheduleTargetEditor.shared.currentSessionId(recordJson: task.raw.displayText) != nil
@@ -1246,7 +1247,7 @@ struct ScheduleTargetControls: View {
         .padding(14)
         .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
         .sheet(isPresented: $selectingWorkspace) {
-            ScheduleWorkspacePicker(selection: $form.cwd, workspaces: workspaces)
+            ScheduleWorkspacePicker(selection: $form.selectionKey, fallback: form.destinationFallback, workspaces: workspaces)
         }
     }
 
@@ -1256,14 +1257,21 @@ private func scheduleWorkspaceTitle(_ title: String) -> String {
     title == "default-workspace" ? String(localized: "默认工作区") : title
 }
 
+extension GatewayWorkspace {
+    var scheduleKey: String {
+        ScheduleTargetEditor.shared.workspaceKey(workspaceId: workspaceId, path: path, defaultEnvironmentId: defaultEnvironmentId)
+    }
+}
+
 private struct ScheduleWorkspacePicker: View {
     @Binding var selection: String
+    let fallback: String
     let workspaces: [GatewayWorkspace]
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     private var choices: [GatewayWorkspace] {
-        var paths = Set<String>()
-        return workspaces.filter { !$0.path.isEmpty && paths.insert($0.path).inserted &&
+        var keys = Set<String>()
+        return workspaces.filter { !$0.path.isEmpty && keys.insert($0.scheduleKey).inserted &&
             (query.isEmpty || scheduleWorkspaceTitle($0.title).localizedCaseInsensitiveContains(query) || $0.path.localizedCaseInsensitiveContains(query)) }
     }
     var body: some View {
@@ -1272,13 +1280,13 @@ private struct ScheduleWorkspacePicker: View {
                 Button { selection = ""; dismiss() } label: {
                     HStack(spacing: 12) { ScheduleSelectionMark(isSelected: selection.isEmpty); Text("使用默认工作区"); Spacer() }
                 }
-                if !selection.isEmpty && !workspaces.contains(where: { $0.path == selection }) {
-                    HStack(spacing: 12) { ScheduleSelectionMark(isSelected: true); Text(selection); Spacer() }
+                if !selection.isEmpty && !workspaces.contains(where: { $0.scheduleKey == selection }) {
+                    HStack(spacing: 12) { ScheduleSelectionMark(isSelected: true); Text(fallback); Spacer() }
                 }
                 ForEach(choices) { workspace in
-                    Button { selection = workspace.path; dismiss() } label: {
+                    Button { selection = workspace.scheduleKey; dismiss() } label: {
                         HStack(spacing: 12) {
-                            ScheduleSelectionMark(isSelected: selection == workspace.path)
+                            ScheduleSelectionMark(isSelected: selection == workspace.scheduleKey)
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(scheduleWorkspaceTitle(workspace.title))
                                 Text(workspace.path).appFont(.caption).foregroundStyle(.secondary)

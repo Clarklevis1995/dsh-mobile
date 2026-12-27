@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import Combine
 import ChatLayout
 import class DeepSeekHarnessShared.FileIconCatalog
 #if DEBUG
@@ -41,6 +42,7 @@ struct ConversationViewportEntry: Identifiable {
         }
 
         let text: String
+        var voiceFlight: VoiceBubbleFlight?
         let images: [Image]
         let files: [PresentedFile]
         var onOpenFile: ((PresentedFile) -> Void)?
@@ -54,10 +56,12 @@ struct ConversationViewportEntry: Identifiable {
             self.showsCopyButton = showsCopyButton
         }
 
-        init(item: ConversationItem, imageData: (String) -> Data?, showsCopyButton: Bool, onOpenFile: ((PresentedFile) -> Void)? = nil) {
+        init(item: ConversationItem, imageData: (String) -> Data?, showsCopyButton: Bool, onOpenFile: ((PresentedFile) -> Void)? = nil,
+             voiceFlight: VoiceBubbleFlight? = nil) {
             self.init(text: item.text, images: item.images.map {
                 Image(id: $0.id, data: imageData($0.id), width: $0.width, height: $0.height, name: $0.name)
             }, files: item.files, showsCopyButton: showsCopyButton, onOpenFile: onOpenFile)
+            self.voiceFlight = voiceFlight
         }
     }
 
@@ -3394,6 +3398,15 @@ private final class UserMessageCell: StableSelfSizingCollectionViewCell {
     private var renderedFileWidth: CGFloat = 0
     private var renderedFileFontSize: CGFloat = 0
     private let bubbleView = UIView()
+    private var voiceReveal: AnyCancellable?
+    private weak var voiceFlight: VoiceBubbleFlight? {
+        didSet {
+            if oldValue?.bubble === bubbleView { oldValue?.bubble = nil }
+            voiceFlight?.bubble = bubbleView
+            voiceReveal = voiceFlight?.$reveal.sink { [weak self] alpha in self?.stack.alpha = alpha }
+            if voiceFlight == nil { stack.alpha = 1 }
+        }
+    }
     private let messageLabel = UILabel()
     private let copyButton = UIButton(type: .system)
     private let actions = UIStackView()
@@ -3531,6 +3544,7 @@ private final class UserMessageCell: StableSelfSizingCollectionViewCell {
         super.prepareForReuse()
         copyResetWorkItem?.cancel()
         copyResetWorkItem = nil
+        voiceFlight = nil
         messageLabel.text = nil
         onOpenImagePreview = nil
         onOpenFile = nil
@@ -3548,6 +3562,7 @@ private final class UserMessageCell: StableSelfSizingCollectionViewCell {
     }
 
     func apply(_ payload: ConversationViewportEntry.UserMessage, containerWidth: CGFloat) {
+        voiceFlight = payload.voiceFlight
         onOpenFile = payload.onOpenFile
         messageLabel.font = .appPreferredFont(forTextStyle: .body)
         if messageLabel.text != payload.text {

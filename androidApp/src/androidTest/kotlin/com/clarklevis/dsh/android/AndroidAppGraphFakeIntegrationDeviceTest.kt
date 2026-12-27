@@ -285,13 +285,16 @@ class AndroidAppGraphFakeIntegrationDeviceTest {
     @Test
     fun botCameraStagesConfirmedPhotoInBotDraftOnly() {
         org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("systemCamera") == "true")
-        verifyBotPhotoSend(withVoice = false)
+        verifyBotSend(withVoice = false)
     }
 
     @Test
-    fun botImageVoiceSendsTranscriptWithPhotoOnce() = verifyBotPhotoSend(withVoice = true)
+    fun botImageVoiceSendsTranscriptWithPhotoOnce() = verifyBotSend(withVoice = true)
 
-    private fun verifyBotPhotoSend(withVoice: Boolean) = runBlocking<Unit> {
+    @Test
+    fun botVoiceBubbleHandoff() = verifyBotSend(withVoice = true, voiceOnly = true)
+
+    private fun verifyBotSend(withVoice: Boolean, voiceOnly: Boolean = false) = runBlocking<Unit> {
         val transport = FakeTransport()
         val graph = AndroidAppGraph(
             application = ApplicationProvider.getApplicationContext<Application>(),
@@ -320,7 +323,7 @@ class AndroidAppGraphFakeIntegrationDeviceTest {
             val preferences = graph.application.getSharedPreferences("bot-camera-ui-test", android.content.Context.MODE_PRIVATE)
             val appearance = AppearanceSettings(preferences).apply {
                 selectFontScale(1.5f)
-                selectUiEffectsReduced(true)
+                selectUiEffectsReduced(!voiceOnly)
             }
             compose.setContent {
                 val view = androidx.compose.ui.platform.LocalView.current
@@ -343,6 +346,68 @@ class AndroidAppGraphFakeIntegrationDeviceTest {
             transport.receive("""{"kind":"bot-result","endpoint":"chat","requestId":"$chat","value":{"sessionId":"camera-chat","items":[{"kind":"bot","id":"welcome","text":"可以。我会先整理项目中已有的交互，再补充需要的截图和说明。你也可以在这条对话里添加照片，让我根据图片里的细节继续处理。"}]}}""")
             waitUntil("Bot 历史已显示") { holder.botSnapshot.messages.any { it.text.contains("添加照片") } }
 
+            suspend fun capture(name: String) {
+                compose.waitForIdle()
+                delay(180) // 等待模拟器合成最新画面，移动阶段由测试时钟固定在中间帧。
+                graph.application.cacheDir.resolve("$name.png").outputStream().use { stream ->
+                    InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot()
+                        .compress(Bitmap.CompressFormat.PNG, 100, stream)
+                }
+            }
+            if (voiceOnly) {
+                val voice = holder.voiceInput
+                val shared = holder.voiceStore
+                val catalog = transport.payloadsOfType("speech-catalog").single().getValue("requestId").jsonPrimitive.content
+                transport.receive("""{"kind":"speech-catalog","requestId":"$catalog","available":true,"selection":{"providerId":"p"},"providers":[{"id":"p","preparation":{"phase":"ready"}}]}""")
+                waitUntil { voice.state.ready }
+                val pcm = Base64.encodeToString(ByteArray(48000) { 1 }, Base64.NO_WRAP)
+                val text = "来体验一下更丝滑流畅的语音录入吧"
+                val token = compose.runOnIdle {
+                    shared.setVoiceMode(true)
+                    val id = shared.press(1000).effects.first { it.action == "permission" }.recordingId
+                    shared.permissionResult(id, true, 1001)
+                    shared.captureStarted(id, 1002)
+                    shared.level(id, 0.1f, 2400)
+                    shared.tick(2400)
+                    val preview = shared.previewCaptured(id, pcm).requests.single().correlationId
+                    voice.accept("""{"kind":"speech-transcript","requestId":"$preview","text":"$text"}""")
+                    id
+                }
+                val window = compose.onNodeWithTag("voice-live-window")
+                compose.mainClock.advanceTimeBy(1600)
+                window.assertIsDisplayed()
+                capture("voice-send-preview")
+                compose.runOnIdle {
+                    shared.release(2600)
+                    shared.captureFinished(token, pcm, 2800)
+                    voice.draftChanged("")
+                }
+                compose.mainClock.advanceTimeBy(350)
+                window.assertIsDisplayed()
+                val source = window.fetchSemanticsNode().boundsInRoot.center
+                assertTrue(botCall("send") == null)
+                capture("voice-send-waiting")
+                compose.mainClock.autoAdvance = false
+                try {
+                    compose.runOnIdle {
+                        repeat(2) { voice.accept("""{"kind":"speech-transcript","requestId":"$token","text":"$text。"}""") }
+                    }
+                    repeat(8) {
+                        compose.mainClock.advanceTimeByFrame()
+                        compose.waitForIdle()
+                    }
+                    capture("voice-send-moving")
+                    assertTrue((window.fetchSemanticsNode().boundsInRoot.center - source).getDistance() > 1f)
+                } finally {
+                    compose.mainClock.autoAdvance = true
+                }
+                compose.mainClock.advanceTimeBy(600)
+                window.assertDoesNotExist()
+                compose.onNodeWithText("$text。").assertIsDisplayed()
+                capture("voice-send-sent")
+                assertEquals(1, transport.payloadsOfType("bot-call").count { it["endpoint"]?.jsonPrimitive?.content == "send" })
+                return@runBlocking
+            }
             if (withVoice) {
                 compose.onNode(hasContentDescription("添加附件") or hasContentDescription("Add attachment")).performClick()
                 compose.onNode(hasText("图片") or hasText("Image")).performClick()
@@ -350,13 +415,6 @@ class AndroidAppGraphFakeIntegrationDeviceTest {
                 val hold = compose.onNodeWithTag("bot.image-voice")
                 val send = compose.onNodeWithTag("bot.composer-action")
                 val editor = compose.onNodeWithTag("bot.composer")
-                fun capture(name: String) {
-                    compose.waitForIdle()
-                    graph.application.cacheDir.resolve("$name.png").outputStream().use { stream ->
-                        InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot()
-                            .compress(Bitmap.CompressFormat.PNG, 100, stream)
-                    }
-                }
                 compose.waitUntil(5_000) {
                     compose.onAllNodesWithContentDescription(appText("正在加载图片…")).fetchSemanticsNodes().isEmpty()
                 }
@@ -794,8 +852,26 @@ class AndroidAppGraphFakeIntegrationDeviceTest {
     @Test
     fun voiceSideSwipeEditsDraft() = verifyVoiceRelease(edit = true)
 
-    private fun verifyVoiceRelease(edit: Boolean) = runBlocking<Unit> {
-        withFilePreview(showConversation = true, systemCamera = true) { holder, transport ->
+    @Test
+    fun workspaceLongVoiceHandoff() = verifyVoiceRelease(edit = false, longText = true)
+
+    private fun verifyVoiceRelease(edit: Boolean, longText: Boolean = false) = runBlocking<Unit> {
+        withFilePreview(showConversation = true, systemCamera = true, historyFormat = 3) { holder, transport ->
+            val sampleText = "来体验一下更丝滑流畅的语音录入吧。"
+            val finalText = if (edit) "松手发送" else sampleText.repeat(if (longText) 4 else 1)
+            if (!edit) {
+                waitUntil { transport.payloadsOfType("history").isNotEmpty() }
+                transport.receive("""{"kind":"history","sessionId":"android-demo","historyFormatVersion":3,"events":[{"type":"user/message","seq":1,"time":101,"data":{"content":[{"type":"text","text":"$sampleText"}]}}],"hasMore":false,"bytes":0}""")
+                waitUntil { holder.snapshot.conversation.any { it.text == sampleText } }
+            }
+            suspend fun capture(name: String) {
+                compose.waitForIdle()
+                delay(180)
+                val instrumentation = InstrumentationRegistry.getInstrumentation()
+                instrumentation.targetContext.cacheDir.resolve("$name.png").outputStream().use { stream ->
+                    instrumentation.uiAutomation.takeScreenshot().compress(Bitmap.CompressFormat.PNG, 100, stream)
+                }
+            }
             compose.waitForIdle()
             val voice = holder.voiceInput
             val shared = holder.voiceStore
@@ -811,27 +887,27 @@ class AndroidAppGraphFakeIntegrationDeviceTest {
                 shared.tick(2400)
                 val pcm = Base64.encodeToString(ByteArray(48000), Base64.NO_WRAP)
                 val preview = shared.previewCaptured(id, pcm).requests.single().correlationId
-                val sample = "这里是录音过程中刚刚识别出来的文字。".repeat(5)
+                val sample = if (!edit) finalText.dropLast(1) else "这里是录音过程中刚刚识别出来的文字。".repeat(5)
                 voice.accept("""{"kind":"speech-transcript","requestId":"$preview","text":"$sample"}""")
                 assertEquals(sample, voice.state.liveTranscript)
                 id
             }
             compose.onNodeWithTag("voice-live-transcript").assertIsDisplayed()
             compose.onNodeWithText("2:00", substring = true, useUnmergedTree = true).assertDoesNotExist()
-            delay(450) // 等待蒙层入场动画及系统合成完成。
-            val instrumentation = InstrumentationRegistry.getInstrumentation()
-            instrumentation.targetContext.cacheDir.resolve("voice-ui.png").outputStream().use { stream ->
-                instrumentation.uiAutomation.takeScreenshot()?.compress(Bitmap.CompressFormat.PNG, 100, stream)
-            }
+            compose.mainClock.advanceTimeBy(if (longText) 3800 else 1500)
+            capture(if (edit) "voice-ui" else "voice-send-preview")
             assertTrue(transport.payloadsOfType("message").isEmpty())
             compose.runOnIdle {
                 if (edit) voice.move(90f, 0f)
                 shared.release(2500)
                 shared.captureFinished(token, Base64.encodeToString(ByteArray(48000), Base64.NO_WRAP), 2501)
-                repeat(2) { voice.accept("""{"kind":"speech-transcript","requestId":"$token","text":"  松手发送  "}""") }
+                voice.draftChanged("")
             }
-            compose.onNodeWithTag("voice-live-transcript").assertDoesNotExist()
+            compose.runOnIdle {
+                repeat(2) { voice.accept("""{"kind":"speech-transcript","requestId":"$token","text":"  $finalText  "}""") }
+            }
             if (edit) {
+                compose.onNodeWithTag("voice-live-transcript").assertDoesNotExist()
                 compose.runOnIdle {
                     assertEquals("松手发送", holder.composerText)
                     assertTrue(transport.payloadsOfType("message").isEmpty())
@@ -841,8 +917,37 @@ class AndroidAppGraphFakeIntegrationDeviceTest {
             }
             waitUntil("确认发送语音草稿") { transport.payloadsOfType("message").isNotEmpty() }
             val message = transport.payloadsOfType("message").single()
-            assertEquals("松手发送", message.getValue("text").jsonPrimitive.content)
+            assertEquals(finalText, message.getValue("text").jsonPrimitive.content)
             assertEquals("android-demo", message.getValue("sessionId").jsonPrimitive.content)
+            if (!edit) {
+                val request = message.getValue("requestId").jsonPrimitive.content
+                transport.receive("""{"kind":"sent","sessionId":"android-demo","requestId":"$request"}""")
+                delay(650)
+                val window = compose.onNodeWithTag("voice-live-window")
+                window.assertIsDisplayed()
+                val source = window.fetchSemanticsNode().boundsInRoot.center
+                capture("voice-send-waiting")
+                compose.mainClock.autoAdvance = false
+                try {
+                    transport.receive("""{"kind":"event","sessionId":"android-demo","seq":2,"time":102,"event":{"type":"user/message","text":"$finalText","source":"user"}}""")
+                    waitUntil { holder.snapshot.conversation.count { it.text == finalText } == (if (longText) 1 else 2) }
+                    compose.waitUntil(5000) {
+                        compose.mainClock.advanceTimeByFrame()
+                        compose.onAllNodesWithTag("user-text-bubble", useUnmergedTree = true).fetchSemanticsNodes().size == 2
+                    }
+                    repeat(7) {
+                        compose.mainClock.advanceTimeByFrame()
+                        compose.waitForIdle()
+                    }
+                    capture("voice-send-moving")
+                    assertTrue((window.fetchSemanticsNode().boundsInRoot.center - source).getDistance() > 1f)
+                } finally {
+                    compose.mainClock.autoAdvance = true
+                }
+                compose.mainClock.advanceTimeBy(600)
+                window.assertDoesNotExist()
+                capture("voice-send-sent")
+            }
         }
     }
 

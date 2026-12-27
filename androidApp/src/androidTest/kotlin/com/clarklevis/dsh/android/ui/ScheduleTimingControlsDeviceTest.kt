@@ -31,7 +31,10 @@ class ScheduleTimingControlsDeviceTest {
 
     @Test fun destinationModesShowWorkspaceOnlyForNewConversations() {
         var draft by mutableStateOf(ScheduleTargetDraft("session", ""))
-        val workspaces = listOf(GatewayWorkspace("b", "/projects/b", "测试项目 B", emptyList(), "", ""))
+        val workspaces = listOf(
+            GatewayWorkspace("a", "/projects/shared", "测试项目 A", emptyList(), "", "", "env-a"),
+            GatewayWorkspace("b", "/projects/shared", "测试项目 B", emptyList(), "", "", "env-b")
+        )
         compose.setContent {
             DshTheme { ScheduleTheme {
                 DshMenuHost {
@@ -53,7 +56,7 @@ class ScheduleTimingControlsDeviceTest {
         compose.onNodeWithTag("schedule-workspace-picker").assertIsDisplayed().performClick()
         compose.onNodeWithText("搜索工作区").performTextInput("B")
         compose.onNodeWithText("测试项目 B").performClick()
-        compose.runOnIdle { assertEquals(ScheduleTargetDraft("new_once", "/projects/b"), draft) }
+        compose.runOnIdle { assertEquals(ScheduleTargetDraft("new_once", "", "b"), draft) }
         compose.onNodeWithTag("schedule-target-picker").performClick()
         compose.onNodeWithText("每次新建会话").performClick()
         compose.onNodeWithTag("schedule-workspace-picker").assertIsDisplayed().performClick()

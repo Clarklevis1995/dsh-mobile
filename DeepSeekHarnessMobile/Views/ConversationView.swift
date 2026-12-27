@@ -91,13 +91,58 @@ struct ComposerCameraPicker: UIViewControllerRepresentable {
 
 #if DEBUG
 struct ComposerCameraUITestHarness: View {
-    @StateObject private var store = AppStore(gatewayLocalID: "composer-camera-ui-test", chatHistoryCache: nil)
+    // 测试传输只模拟语音、历史和消息。不要让无关的控制请求超时弹窗打断长按。
+    @StateObject private var store = AppStore(gatewayLocalID: "composer-camera-ui-test",
+        backgroundExecutionController: AgentBackgroundExecutionController(application: UIApplication.shared),
+        sessionControlRequestTimeout: .seconds(60), chatHistoryCache: nil)
     @State private var activeView = 0
+
+    private func prepareVoiceSession() async {
+        func receive(_ json: String) {
+            if let frame = try? GatewayWireDecoder.decode(Data(json.utf8)) { store.gateway.onFrame?(frame) }
+        }
+        store.gateway.installConnectedTransportForTesting { [weak store] json in
+            guard let request = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+                  request["type"] as? String == "message", let id = request["requestId"] as? String,
+                  let text = request["text"] as? String else { return }
+            Task { @MainActor in
+                guard let store else { return }
+                try? await Task.sleep(for: .milliseconds(100))
+                if let sent = try? GatewayWireDecoder.decode(Data(#"{"kind":"sent","sessionId":"voice-workspace","requestId":"\#(id)"}"#.utf8)) {
+                    store.gateway.onFrame?(sent)
+                }
+                // 普通会话的事件独立于发送回执，可晚于本地行的布局等待窗口。
+                try? await Task.sleep(for: .milliseconds(650))
+                let event: [String: Any] = ["kind": "event", "sessionId": "voice-workspace", "seq": 2, "time": 102,
+                    "event": ["type": "user/message", "text": text, "source": "user"]]
+                if let data = try? JSONSerialization.data(withJSONObject: event), let frame = try? GatewayWireDecoder.decode(data) {
+                    store.gateway.onFrame?(frame)
+                }
+            }
+        }
+        let session = SessionSummary(id: "voice-workspace", title: "Voice", lastActivity: .now, isRunning: false, hasUnread: false)
+        _ = await store.prepareConversation(for: session)
+        receive(#"{"kind":"hello","historyFormatVersion":3,"capabilities":["speech-input-v1"]}"#)
+        await store.awaitPendingKMPEventDeliveriesForTesting()
+        let sample = "来体验一下更丝滑流畅的语音录入吧。" // i18n-ignore: 重复发送测试样本
+        receive(#"""
+        {"kind":"history","sessionId":"voice-workspace","historyFormatVersion":3,"hasMore":false,
+         "events":[{"type":"user/message","seq":1,"time":101,"data":{
+            "content":[{"type":"text","text":"\#(sample)"}],"source":{"kind":"user"}}}],
+         "projections":{"asOfSeq":1,"values":{
+            "contextPressure":{"pressureTokens":250000,"contextWindow":1000000},
+            "contextBreakdown":{"systemTokens":5900,"toolsTokens":26900,"messageTokens":217200}}}}
+        """#)
+    }
 
     var body: some View {
         ConversationView(activeView: $activeView)
             .environmentObject(store)
             .task {
+                if ProcessInfo.processInfo.environment["DSH_WORKSPACE_VOICE_TEST"] == "1" {
+                    await prepareVoiceSession()
+                    return
+                }
                 let hello = Data(#"{"kind":"hello","authenticated":true,"protocol":3,"capabilities":["images"]}"#.utf8)
                 if let frame = try? GatewayWireDecoder.decode(hello) { store.gateway.onFrame?(frame) }
             }
@@ -478,6 +523,7 @@ struct VoiceHoldInput: UIViewRepresentable {
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         var parent: VoiceHoldInput
+        private weak var activeTouch: UITouch?
         private var origin = CGPoint.zero
         init(_ parent: VoiceHoldInput) { self.parent = parent }
         var canBegin: Bool {
@@ -487,8 +533,10 @@ struct VoiceHoldInput: UIViewRepresentable {
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-            origin = touch.location(in: nil)
-            return canBegin
+            guard canBegin else { return false }
+            activeTouch = touch
+            origin = touch.location(in: touch.window)
+            return true
         }
 
         @objc func shortPress() { parent.voice.shortImagePress() }
@@ -504,8 +552,11 @@ struct VoiceHoldInput: UIViewRepresentable {
                     parent.voice.pressWithImages()
                 } else { parent.voice.press() }
             case .changed, .ended:
-                let point = gesture.location(in: nil)
-                parent.voice.move(horizontal: point.x - origin.x, vertical: point.y - origin.y)
+                // 始终读取同一根手指在窗口内的坐标。横屏松手时识别器的触点中心可能已经失效。
+                if let touch = activeTouch {
+                    let point = touch.location(in: touch.window)
+                    parent.voice.move(horizontal: point.x - origin.x, vertical: point.y - origin.y)
+                }
                 if gesture.state == .ended {
                     parent.voice.release()
                     parent.onHoldingChanged(false)
@@ -753,6 +804,7 @@ struct ConversationView: View {
     @State private var initialDraftFocusPending = false
     @State private var draftSelection = NSRange(location: NSNotFound, length: 0)
     @State private var voiceSnapshot: SharedVoiceInputSnapshot?
+    @State private var voiceFlight: VoiceBubbleFlight?
     @State private var voiceTouchActive = false
     @State private var voiceToast: String?
     @State private var showsPhotoPicker = false
@@ -1135,8 +1187,11 @@ struct ConversationView: View {
                 }
             }
             .zIndex(2)
-            if voiceState.overlayVisible {
-                VoiceTranscriptBackdrop(state: voiceState).allowsHitTesting(false).zIndex(2.5)
+            if voiceState.overlayVisible || !voiceState.releasePreview.isEmpty || voiceFlight != nil {
+                let current = voiceFlight
+                VoiceTranscriptBackdrop(state: voiceState, flight: current) {
+                    if voiceFlight === current { voiceFlight = nil }
+                }.allowsHitTesting(false).zIndex(2.5)
             }
             ZStack {
                 if voiceState.overlayVisible {
@@ -1266,11 +1321,18 @@ struct ConversationView: View {
         }
         .onDisappear {
             voiceTouchActive = false
+            voiceFlight = nil
             store.voiceInput.output.stop()
             store.voiceInput.leave()
             store.leaveSessionAgentPreset()
         }
+        .onChangeCompat(of: store.messageSubmissionPending) { _, pending in
+            if !pending, let flight = voiceFlight, store.messageAcceptedRequestID != flight.target.requestId {
+                voiceFlight = nil
+            }
+        }
         .onChangeCompat(of: store.selectedSessionId) { previous, current in
+            if previous != nil { voiceFlight = nil }
             if store.isDraftWorkspaceReplacement(from: previous, to: current) {
                 store.copyComposerDraft(from: previous, to: current)
             }
@@ -1704,8 +1766,8 @@ struct ConversationView: View {
         composerIsFocused || voiceState.inputBlocked || voiceState.pendingTranscript != nil
     }
 
-    private var keepsComposerActionWhenCollapsed: Bool {
-        voiceState.supported || voiceState.voiceMode || showsSessionStopButton || composerHasContent
+    private var showsComposerAction: Bool {
+        composerExpanded || voiceState.supported || voiceState.voiceMode || showsSessionStopButton || composerHasContent
     }
 
     private var composerLayoutAnimation: Animation {
@@ -1763,7 +1825,8 @@ struct ConversationView: View {
             } content: {
                 VStack(alignment: .leading, spacing: 12) {
                     ComposerMorphLayout(expansion: composerExpanded ? 1 : 0,
-                                        keepActionWhenCollapsed: keepsComposerActionWhenCollapsed, centerEditor: voiceState.voiceMode) {
+                                        keepActionWhenCollapsed: true, centerEditor: voiceState.voiceMode,
+                                        actionWidth: showsComposerAction ? 80 : 32) {
                         attachmentMenu
                         VoiceComposerTextInput(
                             text: composerTextBinding,
@@ -1785,10 +1848,11 @@ struct ConversationView: View {
                             if composerExpanded { composerTools.transition(.opacity) }
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        ZStack {
-                            if composerExpanded || keepsComposerActionWhenCollapsed { composerAction.transition(.opacity) }
+                        // 圆环与操作按钮共用固定的尾部区域，收起工具栏时保留同一个弹窗锚点。
+                        HStack(spacing: 6) {
+                            contextUsageButton
+                            if showsComposerAction { composerAction.transition(.opacity) }
                         }
-                        .frame(width: 42, height: 42)
                     }
                     .animation(composerLayoutAnimation, value: composerExpanded)
                     if let pending = voiceState.pendingTranscript {
@@ -1833,26 +1897,6 @@ struct ConversationView: View {
             else {
                 Text(store.selectedSession?.title ?? String(localized: "成员会话")).appFont(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
-
-            Button { showsContextUsage = true } label: {
-                if contextIsLoading && store.selectedContextSnapshot == nil {
-                    ProgressView().controlSize(.small).frame(width: 26, height: 26)
-                } else {
-                    ContextUsageRing(progress: contextProgress)
-                }
-            }
-            .buttonStyle(.plain)
-            .disabled(store.selectedContextSnapshot == nil)
-            .accessibilityLabel(String(localized: "a11y.context.percent", defaultValue: "上下文已用 \(Int(contextProgress * 100))%"))
-            .popover(isPresented: $showsContextUsage, arrowEdge: .bottom) {
-                if #available(iOS 16.4, *) {
-                    ContextUsagePopover(snapshot: store.selectedContextSnapshot)
-                        .presentationCompactAdaptation(.popover)
-                } else {
-                    ContextUsagePopover(snapshot: store.selectedContextSnapshot)
-                        .background(.ultraThinMaterial)
-                }
-            }
         }
         .overlay(alignment: .top) {
             if voiceState.voiceMode {
@@ -1867,14 +1911,48 @@ struct ConversationView: View {
         }
     }
 
-    private func submitVoiceTranscript(context: String, text: String) {
+    private var contextUsageButton: some View {
+        Button { showsContextUsage = true } label: {
+            Group {
+                if contextIsLoading && store.selectedContextSnapshot == nil {
+                    ProgressView().controlSize(.small)
+                } else {
+                    ContextUsageRing(progress: contextProgress)
+                }
+            }
+            .frame(width: 32, height: 42)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(store.selectedContextSnapshot == nil)
+        .accessibilityIdentifier("context-usage-ring")
+        .accessibilityLabel(String(localized: "a11y.context.percent", defaultValue: "上下文已用 \(Int(contextProgress * 100))%"))
+        .popover(isPresented: $showsContextUsage, arrowEdge: .bottom) {
+            let details = ContextUsagePopover(snapshot: store.selectedContextSnapshot)
+            if #available(iOS 18.0, *) {
+                details.presentationSizing(.fitted).presentationCompactAdaptation(.popover)
+            } else if #available(iOS 16.4, *) {
+                details.presentationCompactAdaptation(.popover)
+            } else {
+                details.background(.ultraThinMaterial)
+            }
+        }
+    }
+
+    private func submitVoiceTranscript(context: String, text: String, preview: String) {
         guard context == (store.selectedSessionId ?? "new-session"), composerEditableText.isEmpty else { return }
         let canSubmit = !composerHasContent && !isImportingImages && !store.fileUploads.preparing &&
             !store.waitingForNewSession && !store.messageSubmissionPending && !store.commandSubmissionPending
         composerTextBinding.wrappedValue = text
         guard canSubmit, store.gateway.state.isConnected else { return }
         // 语音始终按消息文本发送，不能把识别出的斜杠指令当作命令执行。
+        let sessionID = store.selectedSessionId
+        let ids = conversationItems.compactMap { $0.kind == .user ? $0.id : nil }
         submitComposer(text, allowCommands: false)
+        guard !preview.isEmpty, !reduceMotion, store.messageSubmissionPending,
+              let requestID = store.messageSubmissionRequestID else { return }
+        let target = VoiceSendTarget(requestId: requestID, sessionId: sessionID, text: text, previousUserIds: ids)
+        voiceFlight = VoiceBubbleFlight(target: target, preview: preview)
     }
 
     private func submitComposer(_ content: String, allowCommands: Bool = true) {
@@ -2766,9 +2844,11 @@ struct ConversationView: View {
         }
     }
 
-    private func messageRow(_ item: ConversationItem, speech: [String]?, showsCopyButton: Bool, sessionID: String, isSearchContext: Bool = false) -> some View {
+    private func messageRow(_ item: ConversationItem, speech: [String]?, showsCopyButton: Bool, sessionID: String, isSearchContext: Bool = false,
+                            flight: VoiceBubbleFlight? = nil) -> some View {
         ConversationRow(
             item: item,
+            voiceFlight: flight,
             showsCopyButton: showsCopyButton,
             speech: speech,
             onFork: showsCopyButton && !isSearchContext ? forkAction(item, sessionID: sessionID) : nil,
@@ -2810,10 +2890,16 @@ struct ConversationView: View {
     private func makeConversationViewportEntries(from items: [ConversationItem]) -> [ConversationViewportEntry] {
         guard let sessionID = store.selectedSessionId else { return [] }
         let isSearchContext = store.isShowingSearchContext
+        let destination = voiceFlight.flatMap { flight in
+            items.last { $0.kind == .user && flight.target.matchesUserRow(sessionId: sessionID, id: $0.id, text: $0.text) }?.id
+        }
         var entries = ConversationDisplayEntry.make(from: items, imageReference: { url in
             store.galleryImageReference(url: url, sessionID: sessionID)
         }).flatMap { entry in
             let revision = viewportEntryRevision(entry, isSearchContext: isSearchContext)
+            let flight: VoiceBubbleFlight?
+            if case .message(let item) = entry.content, item.id == destination { flight = voiceFlight }
+            else { flight = nil }
             if case .message(let item) = entry.content,
                item.kind == .user,
                item.textParts?.contains(where: { $0.type == "quote" }) != true {
@@ -2821,8 +2907,8 @@ struct ConversationView: View {
                     id: entry.id,
                     revision: revision,
                     userMessage: .init(item: item, imageData: { store.imageData(for: $0, sessionID: sessionID) },
-                        showsCopyButton: entry.showsCopyButton, onOpenFile: uploadedFileOpener()),
-                    markdownContent: AnyView(messageRow(item, speech: entry.speech, showsCopyButton: entry.showsCopyButton, sessionID: sessionID, isSearchContext: isSearchContext)),
+                        showsCopyButton: entry.showsCopyButton, onOpenFile: uploadedFileOpener(), voiceFlight: flight),
+                    markdownContent: AnyView(messageRow(item, speech: entry.speech, showsCopyButton: entry.showsCopyButton, sessionID: sessionID, isSearchContext: isSearchContext, flight: flight)),
                     layoutRevision: viewportEntryRevision(entry, includesImageState: false)
                 )]
             }
@@ -2831,7 +2917,7 @@ struct ConversationView: View {
                 return [ConversationViewportEntry(
                     id: entry.id,
                     revision: revision,
-                    content: AnyView(messageRow(item, speech: entry.speech, showsCopyButton: entry.showsCopyButton, sessionID: sessionID, isSearchContext: isSearchContext)),
+                    content: AnyView(messageRow(item, speech: entry.speech, showsCopyButton: entry.showsCopyButton, sessionID: sessionID, isSearchContext: isSearchContext, flight: flight)),
                     // 生成中与完成态共用 MarkdownUI；高度按正文版本更新，根视图身份保持稳定。
                     clipsContentToBounds: !markdownContainsAppLinkCards(item.text),
                     layoutRevision: viewportEntryRevision(entry, includesImageState: false),
@@ -4337,16 +4423,30 @@ private struct ContextUsagePopover: View {
         return min(1, max(0, Double(pressureTokens) / Double(contextWindow)))
     }
 
+    private var usageTitle: some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text("上下文已用").foregroundStyle(.secondary)
+            Text("\(Int((progress * 100).rounded()))%").fontWeight(.semibold)
+        }
+    }
+
+    private var tokenCount: some View {
+        Text("~\(compact(pressureTokens)) / \(compact(contextWindow))")
+            .appFont(.subheadline.monospacedDigit())
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("上下文已用")
-                    .foregroundStyle(.secondary)
-                Text("\(Int((progress * 100).rounded()))%")
-                    .fontWeight(.semibold)
-                Spacer()
-                Text("~\(compact(pressureTokens)) / \(compact(contextWindow))")
-                    .appFont(.subheadline.monospacedDigit())
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline) {
+                    usageTitle
+                    Spacer()
+                    tokenCount
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    usageTitle
+                    tokenCount
+                }
             }
 
             ProgressView(value: progress)
@@ -4371,6 +4471,7 @@ private struct ContextUsagePopover: View {
         }
         .padding(18)
         .frame(width: 300)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private func usageRow(_ title: String, value: Int?, color: Color) -> some View {
@@ -5681,6 +5782,7 @@ struct AttachmentGallery: View {
 
 struct ConversationRow: View {
     let item: ConversationItem
+    var voiceFlight: VoiceBubbleFlight? = nil
     let showsCopyButton: Bool
     var speech: [String]? = nil
     var onFork: (() -> Void)? = nil
@@ -5707,10 +5809,12 @@ struct ConversationRow: View {
                 }
                 if let parts = item.textParts, parts.contains(where: { $0.type == "quote" }) {
                     SentReplyBubble(textParts: parts, knownFiles: item.knownFiles, onOpenFile: onOpenFile)
+                        .background { if let voiceFlight { VoiceBubbleAnchor(flight: voiceFlight, destination: true) } }
                 } else if !item.text.isEmpty {
                     MarkdownContent(item.text, knownFiles: item.knownFiles, onOpenFile: onOpenFile)
                         .padding(.horizontal, 10).padding(.vertical, 10)
                         .background(userBubbleFill, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                        .background { if let voiceFlight { VoiceBubbleAnchor(flight: voiceFlight, destination: true) } }
                         .overlay {
                             RoundedRectangle(cornerRadius: 15, style: .continuous).stroke(userBubbleEdge, lineWidth: 0.7)
                         }
@@ -5720,6 +5824,7 @@ struct ConversationRow: View {
                         .padding(.trailing, MessageActionLayout.bubbleTrailingInset)
                 }
             }
+            .modifier(VoiceBubbleDestination(flight: voiceFlight))
             .padding(.leading, 34)
             .frame(maxWidth: .infinity, alignment: .trailing)
             .padding(.vertical, 12)

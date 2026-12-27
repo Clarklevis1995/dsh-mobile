@@ -1816,6 +1816,41 @@ final class BotDesignUITests: XCTestCase {
     }
 
     @MainActor
+    func testVoiceBubbleHandoff() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["DSH_BOT_DESIGN_UI_TEST"] = "1"
+        app.launchEnvironment["DSH_BOT_DESIGN_STATE"] = "voice-send"
+        app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN",
+                                "-appearance.fontScale", "1.5", "-appearance.fontFollowsSystem", "NO"]
+        XCUIDevice.shared.orientation = UIDevice.current.userInterfaceIdiom == .pad ? .landscapeLeft : .portrait
+        defer { XCUIDevice.shared.orientation = .portrait }
+        app.launch()
+        XCTAssertTrue(app.buttons["bot.chief"].waitForExistence(timeout: 12))
+        app.buttons["bot.start-chat"].tap()
+        app.buttons["切换到语音输入"].tap()
+        let hold = app.buttons["composer-voice-hold"]
+        XCTAssertTrue(hold.waitForExistence(timeout: 5))
+        hold.press(forDuration: 1.8)
+        capture(app, "松手等待")
+        let message = app.staticTexts["来体验一下更丝滑流畅的语音录入吧。"]
+        XCTAssertTrue(message.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["voice-live-transcript"].waitForNonExistence(timeout: 3))
+        capture(app, "语音已发送")
+        XCTAssertEqual(app.staticTexts.matching(identifier: message.label).count, 1)
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(waitForWindow(app, landscape: false))
+        app.buttons["切换到语音输入"].tap()
+        XCTAssertTrue(hold.waitForExistence(timeout: 5))
+        let start = hold.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.5))
+        start.press(forDuration: 0.8, thenDragTo: start.withOffset(CGVector(dx: -110, dy: 0)))
+        let editor = app.textViews["bot.composer"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        XCTAssertEqual(editor.value as? String, message.label)
+        XCTAssertEqual(app.staticTexts.matching(identifier: message.label).count, 1)
+    }
+
+    @MainActor
     func testImageHoldBesideSend() {
         continueAfterFailure = false
         let app = XCUIApplication()

@@ -2813,13 +2813,15 @@ class AndroidSharedStateHolder(
         applySlashCommandTransition(slashCommandStore.clearActiveCommand())
     }
 
-    fun submitVoiceTranscript(context: String, text: String) {
+    fun submitVoiceTranscript(context: String, text: String): String? {
         if (context != (pendingSelectedSessionId ?: snapshot.selectedSessionId ?: "new-session") ||
-            composerText.isNotEmpty()) return
+            composerText.isNotEmpty()) return null
         val canSubmit = messageDraft.isBlank() && preparedImages.isEmpty() && !preparingImages &&
             fileUploads.drafts.isEmpty() && !fileUploads.preparing
         composerText = text
-        if (canSubmit && canSend) sendMessage(allowCommands = false)
+        if (!canSubmit || !canSend) return null
+        sendMessage(allowCommands = false)
+        return pendingMessageSubmission?.requestId
     }
 
     fun sendMessage(mode: String = "queue", allowCommands: Boolean = true) {
@@ -3027,6 +3029,7 @@ class AndroidSharedStateHolder(
 
     private fun applyMessageSendResult(submission: MessageSubmission, sent: Boolean) {
         if (!sent) return
+        messageAcceptedRequestId = submission.requestId
         fileUploads.accepted(submission.fileIds)
         if (submission.preserveComposer) return
         if (submission.sessionId != (pendingSelectedSessionId ?: snapshot.selectedSessionId)) {
@@ -3217,6 +3220,8 @@ class AndroidSharedStateHolder(
     }
 
     val messageSubmissionPending: Boolean get() = pendingMessageSubmission != null
+    var messageAcceptedRequestId: String? by mutableStateOf(null)
+        private set
 
     val canSend: Boolean
         get() = gatewayState.connection == GatewayConnectionState.CONNECTED && selectedMemberCanSend &&

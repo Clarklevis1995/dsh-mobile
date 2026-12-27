@@ -722,8 +722,11 @@ enum GatewayWireDecoder {
             if header.kind == "schedule-delete-inactive" {
                 object["deletedCount"] = object.removeValue(forKey: "deleted")
             } else {
-                object["schedule"] = object
+                var schedule = object
+                if let rule = schedule.removeValue(forKey: "scheduleKind") as? String { schedule["kind"] = rule }
+                object["schedule"] = schedule
                 object.removeValue(forKey: "target")
+                object.removeValue(forKey: "time")
             }
             return try JSONDecoder().decode(GatewayFrame.self, from: JSONSerialization.data(withJSONObject: object))
         }
@@ -754,6 +757,7 @@ struct GatewayWorkspace: Codable, Hashable, Sendable, Identifiable {
     var sessionIds: [String]
     var createdAt: String
     var updatedAt: String
+    var defaultEnvironmentId: String?
     var id: String { workspaceId }
 }
 

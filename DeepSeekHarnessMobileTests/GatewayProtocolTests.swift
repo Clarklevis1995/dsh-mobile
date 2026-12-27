@@ -17622,6 +17622,13 @@ final class Gateway022ProtocolTests: XCTestCase {
     func testFlatTaskAndCleanupResponsesDoNotConflictWithLegacyFields() throws {
         let task = try GatewayWireDecoder.decode(Data(#"{"kind":"schedule-view","id":"task","target":{"kind":"new"}}"#.utf8))
         XCTAssertEqual(task.schedule?["target"]?["kind"]?.stringValue, "new")
+        let edit = try GatewayWireDecoder.decode(Data(#"{"kind":"schedule-edit","requestId":"r","scheduleKind":"daily","time":"08:30:00.000","target":{"kind":"new","create":{"workspaceId":"w"}}}"#.utf8))
+        XCTAssertEqual(edit.kind, "schedule-edit")
+        XCTAssertEqual(edit.requestId, "r")
+        XCTAssertEqual(edit.schedule?["kind"]?.stringValue, "daily")
+        XCTAssertEqual(edit.schedule?["time"]?.stringValue, "08:30:00.000")
+        XCTAssertNil(edit.time)
+        XCTAssertEqual(edit.schedule?["target"]?["create"]?["workspaceId"]?.stringValue, "w")
         let cleanup = try GatewayWireDecoder.decode(Data(#"{"kind":"schedule-delete-inactive","deleted":3}"#.utf8))
         XCTAssertEqual(cleanup.deletedCount, 3)
         XCTAssertNil(cleanup.deleted)
@@ -18236,7 +18243,7 @@ final class ScheduleTimingEditorTests: XCTestCase {
             await store.awaitPendingKMPEventDeliveriesForTesting()
             var form = ScheduleTargetForm(task: original)
             XCTAssertNil(form.change(task: original))
-            form.kind = kind; form.cwd = "/projects/中文 space"
+            form.kind = kind; form.selectionKey = "/projects/中文 space"
             let target = try XCTUnwrap(form.change(task: original))
             XCTAssertNotNil(store.updateScheduledTask(original, title: original.title, prompt: original.prompt, change: nil, target: target))
             let request = try XCTUnwrap(requests.last { $0["type"] as? String == "schedule-edit" })
@@ -18255,12 +18262,30 @@ final class ScheduleTimingEditorTests: XCTestCase {
         }
     }
 
+    func testScheduleWorkspaceIdentitySurvivesSharedDirectory() throws {
+        let original = try task()
+        let items = try JSONDecoder().decode([GatewayWorkspace].self, from: Data(#"""
+        [{"workspaceId":"a","defaultEnvironmentId":"ea","title":"A","path":"/same","createdAt":"","updatedAt":"","sessionIds":[]},
+         {"workspaceId":"b","defaultEnvironmentId":"eb","title":"B","path":"/same","createdAt":"","updatedAt":"","sessionIds":[]}]
+        """#.utf8))
+        var form = ScheduleTargetForm(task: original)
+        form.kind = "new"
+        form.selectionKey = items[1].scheduleKey
+        XCTAssertNotEqual(items[0].scheduleKey, items[1].scheduleKey)
+        let target = try XCTUnwrap(form.change(task: original))
+        XCTAssertEqual(target["create"]?["workspaceId"]?.stringValue, "b")
+        XCTAssertNil(target["create"]?["cwd"])
+        var updated = try XCTUnwrap(original.raw.objectValue)
+        updated["target"] = target
+        XCTAssertEqual(ScheduleTargetForm(task: try XCTUnwrap(ScheduledTask(.object(updated)))), form)
+    }
+
     func testDestinationControlsFitBothThemesWithLongWorkspaceNames() throws {
         let workspace = GatewayWorkspace(workspaceId: "project-b", path: "/projects/中文 space",
             title: "测试工作区：用于执行自动化任务", sessionIds: [], createdAt: "", updatedAt: "")
         for dark in [false, true] {
             var form = ScheduleTargetForm(task: try task())
-            form.kind = "new_once"; form.cwd = workspace.path
+            form.kind = "new_once"; form.selectionKey = workspace.path
             let host = UIHostingController(rootView: ScheduleTargetControls(form: .constant(form), task: try task(),
                 workspaces: [workspace]).padding(20).environment(\.locale, Locale(identifier: "zh_Hans"))
                 .preferredColorScheme(dark ? .dark : .light))

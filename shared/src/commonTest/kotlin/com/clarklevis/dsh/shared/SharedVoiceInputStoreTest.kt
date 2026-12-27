@@ -2,6 +2,7 @@ package com.clarklevis.dsh.shared
 
 import com.clarklevis.dsh.shared.facade.SharedVoiceInputStore
 import com.clarklevis.dsh.shared.facade.VoicePreviewPacer
+import com.clarklevis.dsh.shared.facade.VoiceSendTarget
 import com.clarklevis.dsh.shared.i18n.UiMessage
 import com.clarklevis.dsh.shared.protocol.GatewayWireDecoder
 import kotlinx.serialization.json.jsonObject
@@ -183,11 +184,46 @@ class SharedVoiceInputStoreTest {
         assertTrue(store.captureFinished(token, audio, 5800).requests.isEmpty())
         val final = store.requestFailed(second, UiMessage.raw("cancelled"))
         assertEquals(token, final.requests.single().correlationId)
+        assertEquals("实时文字", final.snapshot.releasePreview)
         assertEquals("", final.snapshot.liveTranscript)
         assertNull(final.snapshot.alertMessage)
         val result = store.acceptJson("""{"kind":"speech-transcript","requestId":"$token","text":"最终文字"}""")
         assertEquals("session-1", result.submitContext)
         assertEquals("最终文字", result.draftUpdate)
+        assertEquals("实时文字", result.submitPreview)
+        assertEquals("", result.snapshot.releasePreview)
+    }
+
+    @Test fun workspaceVoiceWaitsForANewMatchingUserMessage() {
+        val target = VoiceSendTarget("send", "workspace", "终稿", listOf("old"))
+        assertFalse(target.matchesUserRow("workspace", "old", "终稿"))
+        assertFalse(target.matchesUserRow("elsewhere", "new", "终稿"))
+        assertFalse(target.matchesUserRow("workspace", "new", "预览"))
+        assertTrue(target.matchesUserRow("workspace", "new", " 终稿 "))
+        assertTrue(VoiceSendTarget("send", null, "首句", emptyList()).matchesUserRow("created", "1", "首句"))
+    }
+
+    @Test fun onlyAnUninterruptedSendKeepsThePreview() {
+        fun release(dx: Float = 0f, dy: Float = 0f): SharedVoiceInputStore {
+            val store = ready()
+            val token = capture(store)
+            store.level(token, 0.1f, 2400)
+            store.tick(2400)
+            val id = store.previewCaptured(token, Base64.encode(ByteArray(32000))).requests.single().correlationId
+            store.acceptJson("""{"kind":"speech-transcript","requestId":"$id","text":"预览"}""")
+            store.drag(dx, dy)
+            store.release(3000)
+            return store
+        }
+        assertEquals("预览", release().snapshot().releasePreview)
+        assertEquals("", release(dx = 100f).snapshot().releasePreview)
+        assertEquals("", release(dy = -100f).snapshot().releasePreview)
+        assertEquals("", release().cancel().snapshot.releasePreview)
+        val slow = release().tick(6100).snapshot
+        assertEquals("", slow.releasePreview)
+        assertTrue(slow.active)
+        assertEquals("", release().keyboardChanged(true).snapshot.releasePreview)
+        assertEquals("", release().attachmentsChanged().snapshot.releasePreview)
     }
 
     @Test fun rapidCorrectionsCannotRestartOrAccelerateTheCurrentStep() {

@@ -925,7 +925,7 @@ final class SpeechGatewayTests: XCTestCase {
         var focused = false
         voice.onDraftUpdate = { draft = $0 }
         voice.onFocusEditor = { focused = true }
-        voice.onSubmitTranscript = { _, _ in XCTFail("侧滑不得发送") }
+        voice.onSubmitTranscript = { _, _, _ in XCTFail("侧滑不得发送") }
         gateway.onFrame = { frame in
             if frame.kind == "hello" { voice.hello(frame.capabilities ?? []) }
         }

@@ -1,5 +1,6 @@
 package com.clarklevis.dsh.shared
 
+import com.clarklevis.dsh.shared.facade.VoiceSendTarget
 import com.clarklevis.dsh.shared.facade.BotCreationRules
 import com.clarklevis.dsh.shared.facade.BotChat
 import com.clarklevis.dsh.shared.facade.BotChatImage
@@ -24,6 +25,19 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class SharedBotStoreTest {
+    @Test fun voiceBubbleFollowsTheNewRowThroughAcknowledgement() {
+        val old = BotChatMessage("old", "user", "你好")
+        val before = SharedBotSnapshot(selectedChatId = "chief", messages = listOf(old))
+        val target = VoiceSendTarget("request", before, "你好")
+        fun after(message: BotChatMessage) = before.copy(messages = listOf(old, message))
+        assertNull(target.messageId(before))
+        assertEquals("request", target.messageId(after(old.copy(id = "request", delivery = "sending"))))
+        assertNull(target.messageId(after(old.copy(id = "request", delivery = "unknown"))))
+        val refreshed = after(old.copy(id = "new"))
+        assertEquals("new", target.messageId(refreshed))
+        assertNull(target.messageId(refreshed.copy(selectedChatId = "other")))
+    }
+
     @Test
     fun onlyCaptionedOutgoingPhotosShareTheTextBubble() {
         val image = BotChatImage("photo", "chief")

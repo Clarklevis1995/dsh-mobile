@@ -66,6 +66,13 @@ class Gateway022IntegrationTest {
     fun flatScheduleAndNumericCleanupDecodeWithoutLegacyTypeConflicts() {
         val task = GatewayWireDecoder.decode("""{"kind":"schedule-create","id":"t","target":{"kind":"new_once"},"updatedAt":"rev"}""")
         assertEquals("new_once", task.schedule?.get("target")?.get("kind")?.stringValue)
+        val edit = GatewayWireDecoder.decode("""{"kind":"schedule-edit","requestId":"r","scheduleKind":"daily","time":"08:30:00.000","target":{"kind":"new","create":{"workspaceId":"w"}}}""")
+        assertEquals("schedule-edit", edit.kind)
+        assertEquals("r", edit.requestId)
+        assertEquals("daily", edit.schedule?.get("kind")?.stringValue)
+        assertEquals("08:30:00.000", edit.schedule?.get("time")?.stringValue)
+        assertNull(edit.time)
+        assertEquals("w", edit.schedule?.get("target")?.get("create")?.get("workspaceId")?.stringValue)
         val cleanup = GatewayWireDecoder.decode("""{"kind":"schedule-delete-inactive","deleted":7}""")
         assertEquals(7, cleanup.deletedCount)
         assertNull(cleanup.deleted)

@@ -18,6 +18,64 @@ func voiceOverlayAnimation(active: Bool, reduceMotion: Bool = false) -> Animatio
     return .easeInOut(duration: Double(VoiceInputInteraction.shared.OVERLAY_FADE_OUT_MILLISECONDS) / 1000)
 }
 
+/// 聊天行由 UICollectionView 单独托管。通过两个原生坐标锚点跟随滚动和回执换行。
+@MainActor
+final class VoiceBubbleFlight: ObservableObject {
+    let target: VoiceSendTarget
+    let preview: String
+    weak var surface: UIView?
+    weak var bubble: UIView?
+    @Published var reveal = 0.0
+
+    init(target: VoiceSendTarget, preview: String) {
+        self.target = target
+        self.preview = preview
+    }
+
+    var bounds: CGRect? {
+        guard let surface, let bubble, let window = surface.window, window === bubble.window,
+              !bubble.bounds.isEmpty else { return nil }
+        let frame = bubble.convert(bubble.bounds, to: surface)
+        return surface.bounds.intersects(frame) ? frame : nil
+    }
+}
+
+struct VoiceBubbleAnchor: UIViewRepresentable {
+    let flight: VoiceBubbleFlight
+    var destination = false
+    final class Anchor: UIView {
+        var attach: ((UIView) -> Void)?
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window != nil { attach?(self) }
+        }
+    }
+    func makeUIView(context: Context) -> Anchor { Anchor() }
+    func updateUIView(_ view: Anchor, context: Context) {
+        view.isUserInteractionEnabled = false
+        let isDestination = destination
+        view.attach = { [weak flight] anchor in
+            if isDestination { flight?.bubble = anchor } else { flight?.surface = anchor }
+        }
+        if view.window != nil { view.attach?(view) }
+    }
+}
+
+struct VoiceBubbleDestination: ViewModifier {
+    let flight: VoiceBubbleFlight?
+    func body(content: Content) -> some View {
+        if let flight { content.modifier(VoiceBubbleReveal(flight: flight)) }
+        else { content }
+    }
+}
+
+private struct VoiceBubbleReveal: ViewModifier {
+    @ObservedObject var flight: VoiceBubbleFlight
+    func body(content: Content) -> some View {
+        content.opacity(flight.reveal)
+    }
+}
+
 struct VoiceTranscriptBackdrop: View {
     let state: SharedVoiceInputSnapshot
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -25,6 +83,44 @@ struct VoiceTranscriptBackdrop: View {
     @State private var target: [Character] = []
     @State private var shown = 0
     @State private var bubbleSize = CGSize.zero
+
+    var flight: VoiceBubbleFlight? = nil
+    var completed: () -> Void = {}
+    @State private var landing: CGRect?
+    @State private var fraction = 0.0
+    private var preview: String {
+        if let flight { return flight.preview }
+        return state.overlayVisible ? state.liveTranscript : state.releasePreview
+    }
+
+    @MainActor private func animateSend() async {
+        guard let flight else {
+            fraction = 0
+            landing = nil
+            return
+        }
+        defer {
+            flight.reveal = 1
+            completed()
+        }
+        guard !reduceMotion else { return }
+        let interaction = VoiceInputInteraction.shared
+        let deadline = CACurrentMediaTime() + Double(flight.target.layoutTimeoutMs) / 1000
+        while (flight.bounds == nil || bubbleSize == .zero) && CACurrentMediaTime() < deadline && !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(16))
+        }
+        guard flight.bounds != nil, bubbleSize != .zero else { return }
+        let start = CACurrentMediaTime()
+        while !Task.isCancelled {
+            let t = (CACurrentMediaTime() - start) * 1000 / Double(interaction.BUBBLE_SEND_MILLISECONDS)
+            if t >= 1 { return }
+            if let frame = flight.bounds { landing = frame }
+            fraction = t
+            let reveal = interaction.bubbleReveal(fraction: t)
+            if flight.reveal != reveal { flight.reveal = reveal }
+            try? await Task.sleep(for: .milliseconds(8))
+        }
+    }
 
     private var transcript: some View {
         Text(verbatim: String(target.prefix(shown)))
@@ -37,10 +133,18 @@ struct VoiceTranscriptBackdrop: View {
     var body: some View {
         GeometryReader { proxy in
             let visible = shown > 0 && bubbleSize != .zero
-            Color.black.opacity(visible ? 0.30 : 0).ignoresSafeArea()
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: visible)
+            let dimmed = visible && state.overlayVisible
+            Color.black.opacity(dimmed ? 0.30 : 0).ignoresSafeArea()
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: dimmed)
             if shown > 0 {
-                let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
+                let t = CGFloat(VoiceInputInteraction.shared.bubbleProgress(fraction: fraction))
+                let reveal = VoiceInputInteraction.shared.bubbleReveal(fraction: fraction)
+                let source = CGRect(x: (proxy.size.width - bubbleSize.width) / 2,
+                                    y: proxy.size.height * 0.39 - bubbleSize.height / 2,
+                                    width: bubbleSize.width, height: bubbleSize.height)
+                let end = landing ?? source
+                let fit = min(1, max(0.01, end.width - 24) / max(1, source.width - 44))
+                let shape = RoundedRectangle(cornerRadius: 24 - 4 * t, style: .continuous)
                 let inset: CGFloat = proxy.size.height < 440 ? 12 : 18
                 let width = min(580, max(1, proxy.size.width - 44))
                 let height = proxy.size.height * 0.42
@@ -61,21 +165,27 @@ struct VoiceTranscriptBackdrop: View {
                 .onGeometryChange(for: CGSize.self) { $0.size } action: { bubbleSize = $0 }
                 // 内层始终按可用空间排版，外层玻璃独立伸缩，避免动画过程中反复换行。
                 .frame(width: width, height: height)
-                .frame(width: visible ? bubbleSize.width : 44, height: visible ? bubbleSize.height : 36)
+                .scaleEffect(1 - (1 - fit) * t)
+                .opacity(VoiceInputInteraction.shared.bubblePreviewAlpha(fraction: fraction))
+                .frame(width: visible ? source.width + (end.width - source.width) * t : 44,
+                       height: visible ? source.height + (end.height - source.height) * t : 36)
                 .clipShape(shape)
                 .background(.thinMaterial, in: shape)
                 .overlay(shape.strokeBorder(.white.opacity(0.35), lineWidth: 0.7))
-                .shadow(color: .black.opacity(0.12), radius: 12, y: 4)
-                .opacity(visible ? 1 : 0)
+                .shadow(color: .black.opacity(0.12 * (1 - t)), radius: 12, y: 4)
+                .opacity(visible ? 1 - reveal : 0)
                 .animation(reduceMotion ? nil : .interactiveSpring(response: 0.145, dampingFraction: 1), value: bubbleSize)
-                .position(x: proxy.size.width / 2, y: proxy.size.height * 0.39)
-                .accessibilityLabel(Text(verbatim: state.liveTranscript))
+                .position(x: source.midX + (end.midX - source.midX) * t,
+                          y: source.midY + (end.midY - source.midY) * t)
+                .accessibilityLabel(Text(verbatim: preview))
                 .accessibilityIdentifier("voice-live-transcript")
             }
         }
-        .task(id: state.liveTranscript) {
+        .background { if let flight { VoiceBubbleAnchor(flight: flight) } }
+        .task(id: flight?.target.requestId) { await animateSend() }
+        .task(id: preview) {
             // 已显示的部分立即采用云端修订稿。新增字素共用同一个时钟，回包不会重置可用额度。
-            target = Array(state.liveTranscript)
+            target = Array(preview)
             shown = reduceMotion ? target.count : min(shown, target.count)
             if target.isEmpty { bubbleSize = .zero }
             while !Task.isCancelled && shown < target.count {
