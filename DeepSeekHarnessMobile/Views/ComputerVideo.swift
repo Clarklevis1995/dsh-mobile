@@ -307,11 +307,11 @@ struct ComputerVideoCard: View {
                     Divider()
                     Label("接管期间不再更新窗口快照。", systemImage: "lock").foregroundStyle(.secondary).font(.footnote)
                     if s.canResume {
-                        VideoButton(title: "交还给 Agent", prominent: true) { model.present("resume") }
+                        VideoButton(title: LocalizedStringKey("交还给 Agent"), prominent: true) { model.present("resume") }
                     }
                 case "offline":
                     Label("连接已断开，尚未确认电脑状态", systemImage: "wifi.slash")
-                    VideoButton(title: "重新连接并检查状态", prominent: true) { model.reconnect += 1 }
+                    VideoButton(title: LocalizedStringKey("重新连接并检查状态"), prominent: true) { model.reconnect += 1 }
                 default:
                     Button { model.present("preview") } label: {
                         VStack(alignment: .leading, spacing: 12) {
@@ -341,7 +341,7 @@ struct ComputerVideoCard: View {
                         }.contentShape(Rectangle())
                     }.buttonStyle(.plain).accessibilityIdentifier("computer.video.preview")
                     if (model.inPip || s.phase == "unavailable") && s.canPause {
-                        VideoButton(title: "接管电脑") { model.present("pause") }
+                        VideoButton(title: LocalizedStringKey("接管电脑")) { model.present("pause") }
                     }
                 }
             }
@@ -436,7 +436,7 @@ private struct ComputerVideoSheet: View {
             ZStack {
                 RoundedRectangle(cornerRadius: 12).fill(Color(uiColor: .secondarySystemBackground))
                 if s.phase == "unavailable" {
-                    VideoButton(title: "预览不可用，点按重试", fullWidth: false) { model.command("live") }
+                    VideoButton(title: LocalizedStringKey("预览不可用，点按重试"), fullWidth: false) { model.command("live") }
                 } else {
                     VideoSurfaceView(view: model.surface)
                     if !model.playing { ProgressView() }
@@ -470,11 +470,11 @@ private struct ComputerVideoSheet: View {
             }
         }.background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20))
         VStack(spacing: 12) {
-            VideoButton(title: returning ? "已停止操作，交还给 Agent" : "暂停 Agent 并接管", prominent: true) {
+            VideoButton(title: returning ? LocalizedStringKey("已停止操作，交还给 Agent") : LocalizedStringKey("暂停 Agent 并接管"), prominent: true) {
                 model.command(returning ? "resume" : "pause")
                 model.sheet = false
             }.disabled(returning ? !s.canResume : !s.canPause)
-            VideoButton(title: returning ? "暂不交还" : "继续观看") {
+            VideoButton(title: returning ? LocalizedStringKey("暂不交还") : LocalizedStringKey("继续观看")) {
                 if returning { model.sheet = false } else { model.present("preview") }
             }
         }.padding(.horizontal, 18)
