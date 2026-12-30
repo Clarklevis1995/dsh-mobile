@@ -25,6 +25,18 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class SharedBotStoreTest {
+    @Test
+    fun privateChatTimesFollowConversationGaps() {
+        val state = SharedBotSnapshot(messages = listOf(
+            BotChatMessage("1", "user", "a", timeMs = 10L),
+            BotChatMessage("2", "bot", "b", timeMs = 300009L),
+            BotChatMessage("3", "event", "c", timeMs = 500000L),
+            BotChatMessage("4", "user", "d", timeMs = 600009L),
+            BotChatMessage("5", "bot", "e")
+        ))
+        assertEquals(listOf("1", "4"), state.messages.map { it.id }.filter(state::showsPrivateTime))
+    }
+
     @Test fun voiceBubbleFollowsTheNewRowThroughAcknowledgement() {
         val old = BotChatMessage("old", "user", "你好")
         val before = SharedBotSnapshot(selectedChatId = "chief", messages = listOf(old))
@@ -115,7 +127,8 @@ class SharedBotStoreTest {
         val envelope = Json.parseToJsonElement(request.payload).jsonObject
         assertEquals("send", envelope["endpoint"]?.jsonPrimitive?.content)
         val payload = envelope.getValue("payload").jsonObject
-        assertEquals(setOf("sessionId", "text"), payload.keys)
+        assertEquals(setOf("sessionId", "text", "requestId"), payload.keys)
+        assertEquals(envelope.getValue("requestId"), payload.getValue("requestId"))
         assertEquals("chief", payload.getValue("sessionId").jsonPrimitive.content)
         assertEquals("""[genui-action] verify {"fields":{"answer":"test"}}""", payload.getValue("text").jsonPrimitive.content)
         val copy = """{"version":1,"action":"copy","payload":{"text":"copied"}}"""
@@ -314,6 +327,114 @@ class SharedBotStoreTest {
             """{"revision":4,"unchanged":true,"work":{}}""").snapshot
         assertEquals("刚收到的回复", olderHost.chats.first().preview)
         assertFalse(olderHost.chats.first().running)
+    }
+
+    @Test
+    fun dissolveOnlyAfterMatchingAcknowledgementAndKeepAllChats() {
+        val store = SharedBotStore()
+        val start = store.activate(true, true)
+        val sub = start.requests.first { "bot-subscribe" in it.payload }.correlationId
+        response(store, start, "state", """{"revision":1,"mainBotId":"a",
+            "sections":[{"id":"s","name":"Study"},{"id":"keep","name":"Other"}],
+            "bots":[{"id":"a","name":"Chief"},{"id":"b","name":"Bob","sectionId":"s","sessionId":"private"},
+                {"id":"h","name":"Hidden","hidden":true,"sectionId":"s"},{"id":"c","name":"C","sectionId":"keep"}],
+            "rooms":[{"id":"r","name":"Group","sectionId":"s","sessionId":"group"}]}""")
+        val ready = store.acceptJson("""{"kind":"bot-subscribed","requestId":"$sub","hello":{"capabilities":["bot-sections","bot-section-delete"]}}""").snapshot
+        assertTrue(ready.canDeleteSections)
+        assertFalse(ready.copy(writable = false).canDeleteSections)
+        assertTrue(store.deleteSection("missing").requests.isEmpty())
+        val attempt = store.deleteSection("s")
+        assertEquals(ready.chats, attempt.snapshot.chats)
+        assertTrue(attempt.snapshot.sectionSaving)
+        assertTrue(store.deleteSection("s").requests.isEmpty())
+        assertTrue(store.moveToSection("b", "keep").requests.isEmpty())
+        val failed = store.requestFailed(attempt.requests.single().correlationId!!, "timeout")
+        assertTrue(failed.snapshot.sectionFailed)
+        assertTrue(failed.requests.none { "section-delete" in it.payload })
+        val wrong = response(store, store.deleteSection("s"), "section-delete", """{"id":"keep"}""").snapshot
+        assertTrue(wrong.sectionFailed)
+        assertEquals(ready.sections, wrong.sections)
+        val done = response(store, store.deleteSection("s"), "section-delete", """{"id":"s"}""").snapshot
+        assertEquals("s", done.deletedSectionId)
+        assertEquals(listOf("keep"), done.sections.map { it.id })
+        assertEquals(ready.chats.map { if (it.sectionId == "s") it.copy(sectionId = null) else it }, done.chats)
+        assertFalse(done.sectionFailed || done.sectionSaving)
+        assertEquals(done.chats, done.teamChats(done.chats, "s"))
+        val cached = SharedBotStore().restoreCacheJson(store.exportCacheJson()).snapshot
+        assertEquals(done.sections, cached.sections)
+        assertNull(cached.deletedSectionId)
+        assertFalse(cached.canDeleteSections)
+    }
+
+    @Test
+    fun sidebarSectionsKeepEmptyAndOrphanChatsAndSearchCollapsedMembers() {
+        val store = SharedBotStore()
+        val start = store.activate(true, true)
+        val sub = start.requests.first { "bot-subscribe" in it.payload }.correlationId
+        val grouped = response(store, start, "state", """{"revision":1,"mainBotId":"a",
+            "sections":[{"id":"empty","name":"Empty"},{"id":"s","name":"Study","collapsed":true}],
+            "bots":[{"id":"a","name":"Chief"},{"id":"b","name":"Bob","sectionId":"s"},
+                {"id":"c","name":"Lost","sectionId":"gone"},{"id":"d","name":"Hidden","sectionId":"s","hidden":true}],
+            "rooms":[{"id":"r","name":"QA","sectionId":"s"}]}""").snapshot
+        assertFalse(grouped.canEditSections)
+        assertEquals(listOf("empty", "s"), grouped.teams.map { it.section.id })
+        assertTrue(grouped.teams.first().members.isEmpty())
+        assertEquals(listOf("b", "d"), grouped.teamCover.map { it.id })
+        assertEquals(listOf("b", "d"), grouped.teams.last().members.map { it.id })
+        assertEquals("r", grouped.teams.last().rooms.single().id)
+        assertEquals("s", grouped.teamForChat("b")?.id)
+        assertNull(grouped.teamForChat("r"))
+        assertNull(grouped.teamForChat("gone"))
+        val visible = store.searchChats("")
+        assertEquals(visible, grouped.teamChats(visible, "gone"))
+        assertEquals(listOf("b", "r"), grouped.teamChats(visible, "s").map { it.id })
+        assertEquals("b", grouped.teamChats(store.searchChats("bob"), "s").single().id)
+        val state = store.acceptJson("""{"kind":"bot-subscribed","requestId":"$sub","hello":{"capabilities":["bot-sections","bot-conversations"]}}""").snapshot
+        assertTrue(state.canEditSections)
+        assertFalse(state.sectionUpdateRequired)
+        assertFalse(state.canDeleteSections)
+        assertTrue(store.deleteSection("s").requests.isEmpty())
+        val legacy = state.copy(sectionsSupported = false)
+        assertFalse(legacy.canEditSections)
+        assertTrue(legacy.sectionUpdateRequired)
+        assertFalse(legacy.copy(writable = false).sectionUpdateRequired)
+        assertFalse(legacy.copy(connected = false).sectionUpdateRequired)
+        assertEquals("c", state.teamCandidates("s", "los").single().id)
+        assertEquals(listOf("b", "d"), store.beginTeamConversation("s").snapshot.conversation.memberIds)
+        store.toggleConversationMember("d")
+        assertEquals(listOf("b"), store.beginTeamConversation("empty").snapshot.conversation.memberIds)
+        assertFalse(state.copy(writable = false).canEditSections)
+        assertFalse(state.copy(hasSectionList = false).canEditSections)
+        assertFalse(state.canMoveChat("a"))
+        assertFalse(state.validSectionName(" study ", null))
+        assertFalse(state.validSectionName("x".repeat(33), null))
+        assertTrue(store.moveToSection("a", "s").requests.isEmpty())
+        assertTrue(store.moveToSection("b", "gone").requests.isEmpty())
+        val create = store.saveSectionName("  New  team ", null, "b")
+        assertTrue(create.requests.single().payload.contains("New team"))
+        assertTrue(store.moveToSection("b", "empty").requests.isEmpty())
+        val saved = response(store, create, "section-save", """{"id":"n","name":"New team"}""").snapshot
+        assertEquals("n", saved.chats.single { it.id == "b" }.sectionId)
+        assertNull(saved.conversation.openedId)
+        assertFalse(saved.sectionSaving)
+        assertEquals("n", saved.savedSectionId)
+        val move = store.moveToSection("b", "empty")
+        assertTrue("add" in move.requests.single().payload)
+        response(store, move, "section-save", """{"id":"empty","name":"Empty"}""")
+        val remove = store.moveToSection("b", null)
+        assertTrue("remove" in remove.requests.single().payload)
+        assertNull(response(store, remove, "section-save", """{"id":"empty","name":"Empty"}""").snapshot.chats.single { it.id == "b" }.sectionId)
+        val rename = store.saveSectionName("Renamed", "empty", null)
+        response(store, rename, "section-save", """{"id":"empty","name":"Renamed"}""")
+        val restored = SharedBotStore().restoreCacheJson(store.exportCacheJson()).snapshot
+        assertEquals("Renamed", restored.sections.first().name)
+        assertFalse(restored.canEditSections)
+        val toggle = store.saveSectionName("Updated", "s", null)
+        val failure = store.requestFailed(toggle.requests.single().correlationId!!, "timeout")
+        assertTrue(failure.snapshot.sectionFailed)
+        assertTrue(failure.snapshot.sections.single { it.id == "s" }.collapsed)
+        assertFalse(failure.snapshot.sectionSaving)
+        assertTrue(failure.requests.none { "section-save" in it.payload })
     }
 
     @Test
@@ -826,7 +947,7 @@ class SharedBotStoreTest {
             assertEquals(quote, optimistic.quoteParts.first().text)
             response(store, sent, "send", "true")
             response(store, history, endpoint, """
-                {"items":[{"kind":"user","seq":1,"text":"> $quote\n\n请继续"}]}
+                {"items":[{"kind":"user","seq":1,"requestId":${body.getValue("requestId")},"text":"> $quote\n\n请继续"}]}
             """.trimIndent())
             val restored = SharedBotStore()
             restored.restoreCacheJson(store.exportCacheJson())
@@ -1067,7 +1188,29 @@ class SharedBotStoreTest {
         assertFalse(restored.canCreateBot)
     }
 
-    private fun creationStore(): SharedBotStore {
+    @Test
+    fun optionalRoleTravelsWithCreationAndIsNotSilentlyDroppedByAnOldGateway() {
+        val store = creationStore(roleSupported = true)
+        fun create(role: String, target: SharedBotStore = store) =
+            target.createBot("Labelled", "star", "violet", null, null, null, false, role)
+        val old = creationStore()
+        assertTrue(create("QA", old).requests.isEmpty())
+        val blank = create("  ", old).requests.single()
+        assertNull(Json.parseToJsonElement(blank.payload).jsonObject.getValue("payload").jsonObject["role"])
+        assertTrue(create("a".repeat(25)).requests.isEmpty())
+        assertTrue(create("a\nb").requests.isEmpty())
+        val label = "研".repeat(24)
+        val request = create("  $label  ")
+        val body = Json.parseToJsonElement(request.requests.single().payload).jsonObject.getValue("payload").jsonObject
+        assertEquals(label, body.getValue("role").jsonPrimitive.content)
+        val refresh = response(store, request, "create-bot", """{"id":"qa"}""")
+        val after = response(store, refresh, "state",
+            """{"revision":2,"bots":[{"id":"qa","name":"Labelled","role":"$label"},{"id":"blank","name":"Blank","role":"  "}]}""")
+        assertEquals(label, after.snapshot.roster.first { it.id == "qa" }.role)
+        assertEquals("", after.snapshot.roster.first { it.id == "blank" }.role)
+    }
+
+    private fun creationStore(roleSupported: Boolean = false): SharedBotStore {
         val store = SharedBotStore()
         val start = store.activate(true, true)
         val subscription = start.requests.first { it.requestType == "bot-subscribe" }.correlationId
@@ -1076,7 +1219,8 @@ class SharedBotStoreTest {
           "models":[{"ref":"provider/host"},{"ref":"provider/team"},{"ref":"provider/unavailable","needsKey":true},{"ref":"local-codex-cli/default"}],
           "defaultModel":"provider/host","prefs":{"defaultBotModel":"provider/team"}
         }""")
-        store.acceptJson("""{"kind":"bot-subscribed","requestId":"$subscription","hello":{"capabilities":["bot-creation"]}}""")
+        val capabilities = if (roleSupported) """["bot-creation","bot-creation-role"]""" else """["bot-creation"]"""
+        store.acceptJson("""{"kind":"bot-subscribed","requestId":"$subscription","hello":{"capabilities":$capabilities}}""")
         response(store, store.openCreation(), "creation-appearance", """{
           "shapes":[{"id":"star","images":{"violet":"data:image/svg+xml;base64,AA=="}}],
           "colors":[{"id":"violet","stops":["#8766FF"]}]
@@ -1178,6 +1322,79 @@ class SharedBotStoreTest {
         assertNull(confirmed.snapshot.roleError)
         assertTrue(confirmed.requests.any { it.payload.contains("\"endpoint\":\"state\"") })
         assertTrue(response(store, staleRead, "state", roster).snapshot.roster.none { it.id == "worker" })
+    }
+
+    @Test
+    fun lostSendReceiptReconcilesWithHistoryWithoutMovingUnknownAfterNewReplies() {
+        for ((chat, endpoint) in listOf("chief" to "chat", "room" to "room-chat")) {
+            val store = connected()
+            response(store, store.selectChat(chat), endpoint, """{"items":[{"kind":"bot","seq":1,"text":"之前"}]}""")
+            val sent = store.sendMessage("继续")
+            val id = sent.requests.single().correlationId!!
+            store.connectionChanged(true, false)
+            val next = response(store, store.connectionChanged(true, true), endpoint,
+                """{"items":[{"kind":"bot","seq":1,"text":"之前"},{"kind":"user","seq":2,"text":"继续","requestId":"other"},{"kind":"bot","seq":3,"text":"新回复"}]}""")
+            assertEquals(listOf("之前", "继续", "继续", "新回复"), next.snapshot.messages.map { it.text })
+            assertEquals("unknown", next.snapshot.messages[1].delivery)
+            val synced = response(store, store.selectChat(chat), endpoint,
+                """{"items":[{"kind":"user","seq":2,"text":"继续","requestId":"other"},{"kind":"user","seq":4,"text":"继续","requestId":"$id"},{"kind":"bot","seq":5,"text":"已完成"}]}""")
+            assertTrue(synced.snapshot.messages.none { it.delivery != null })
+            assertEquals(2, synced.snapshot.messages.count { it.text == "继续" })
+            assertTrue(synced.requests.none { it.payload.contains("\"endpoint\":\"send\"") })
+        }
+    }
+
+    @Test
+    fun historyBeforeTimeoutDoesNotResurrectLocalCopyAfterRestart() {
+        val store = connected()
+        val read = store.selectChat("chief")
+        val sent = store.sendMessage("同一句")
+        val id = sent.requests.single().correlationId!!
+        response(store, read, "chat", """{"items":[{"kind":"user","seq":1,"text":"同一句","requestId":"$id"}]}""")
+        store.requestFailed(id, "bot-timeout")
+        val restored = SharedBotStore()
+        restored.restoreCacheJson(store.exportCacheJson())
+        assertNull(restored.selectChat("chief").snapshot.messages.single().delivery)
+    }
+
+    @Test
+    fun cachedUnknownIsRemovableOfflineWithoutDeletingHistoryOrOtherSends() {
+        val store = SharedBotStore()
+        val row = """{"id":"bot-5","kind":"user","text":"同一句","delivery":"unknown"}"""
+        store.restoreCacheJson("""{"snapshot":{},"histories":{"chief":[{"id":"real","kind":"user","text":"同一句"}]},
+            "optimistic":{"chief":[$row,$row]}}""")
+        val messages = store.selectChat("chief").snapshot.messages
+        assertEquals(3, messages.map { it.id }.distinct().size)
+        assertEquals(messages, store.dismissUnconfirmedMessage("other", "bot-5").snapshot.messages)
+        assertEquals(messages, store.dismissUnconfirmedMessage("chief", "real").snapshot.messages)
+        val removed = store.dismissUnconfirmedMessage("chief", "bot-5")
+        assertTrue(removed.requests.isEmpty())
+        assertEquals(listOf(messages.first(), messages.last()), removed.snapshot.messages)
+        val restored = SharedBotStore()
+        restored.restoreCacheJson(store.exportCacheJson())
+        assertEquals(removed.snapshot.messages, restored.selectChat("chief").snapshot.messages)
+    }
+
+    @Test
+    fun timeoutRefreshesWithoutResubmittingAndSurvivesRestartUntilExactReceipt() {
+        val store = connected()
+        response(store, store.selectChat("chief"), "chat", """{"items":[]}""")
+        val sent = store.sendMessage("继续")
+        val id = sent.requests.single().correlationId!!
+        assertEquals("sending", store.dismissUnconfirmedMessage("chief", id).snapshot.messages.single().delivery)
+        val read = store.requestFailed(id, "bot-timeout")
+        assertTrue(read.requests.single().payload.contains("\"endpoint\":\"chat\""))
+        val restored = SharedBotStore()
+        restored.restoreCacheJson(store.exportCacheJson())
+        restored.selectChat("chief")
+        val active = restored.activate(true, true)
+        val next = restored.sendMessage("继续")
+        val other = next.requests.single().correlationId!!
+        assertTrue(id != other)
+        val history = response(restored, active, "chat",
+            """{"items":[{"kind":"user","seq":1,"text":"继续","requestId":"$id"}]}""")
+        assertEquals(listOf(null, "sending"), history.snapshot.messages.map { it.delivery })
+        assertEquals(other, history.snapshot.messages.last().id)
     }
 
     @Test

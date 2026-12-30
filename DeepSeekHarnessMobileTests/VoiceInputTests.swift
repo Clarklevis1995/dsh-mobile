@@ -50,7 +50,7 @@ final class VoiceInputTests: XCTestCase {
             try recorder.prepare()
             XCTAssertFalse(engine.isRunning, "预热不得启动音频采集")
             XCTAssertTrue(engine.attachedNodes.contains(engine.inputNode), "必须先建立真实输入节点")
-            XCTAssertNil(try recorder.stop(id: "not-recording", discard: false))
+            try recorder.stop(id: "not-recording", discard: false) { _ in XCTFail("未录音时不能交付 PCM") }
             recorder.release()
             XCTAssertFalse(engine.isRunning)
         }
@@ -304,6 +304,64 @@ final class VoiceInputTests: XCTestCase {
         XCTAssertEqual(draft, "原草稿\n后台回填文字")
         XCTAssertFalse(voice.state.active)
         XCTAssertFalse(voice.state.keyboardVisible)
+    }
+
+    @MainActor
+    func testReleaseDeliversCompleteAudioOnControlChannel() async throws {
+        let (shared, token) = try recordingStore()
+        let pcm = Data(repeating: 0x42, count: 32000) + Data(count: 9600)
+        let voice = VoiceInputAdapter(shared: shared, recorder: SpeechSampleRecorder(data: pcm))
+        let gateway = GatewayClient()
+        let sent = expectation(description: "整段录音只发送一次")
+        sent.assertForOverFulfill = true
+        var payload = ""
+        gateway.installConnectedTransportForTesting { payload = $0; sent.fulfill() }
+        gateway.requestDecorator = { _ in XCTFail("语音无需工作区修饰"); return nil }
+        voice.bind(gateway)
+        let now = Int64(ProcessInfo.processInfo.systemUptime * 1000)
+        for offset in [250, 200, 150, 100, 50, 0] {
+            _ = shared.level(id: token, rms: 0, nowMilliseconds: now - Int64(offset))
+        }
+        voice.release()
+        await fulfillment(of: [sent], timeout: 3)
+        let request = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: String])
+        XCTAssertEqual(request["requestId"], token)
+        XCTAssertEqual(request["type"], "speech-transcribe")
+        let wav = try XCTUnwrap(Data(base64Encoded: request["audioBase64"] ?? ""))
+        XCTAssertEqual(Data(wav.dropFirst(6444).dropLast(16000)), pcm)
+        voice.accept(#"{"kind":"speech-transcript","requestId":"\#(token)","text":"测试"}"#)
+        XCTAssertFalse(voice.state.active)
+        voice.leave()
+    }
+
+    @MainActor
+    func testVoiceReleaseBenchmark() async throws {
+        for seconds in [1, 10, 60, 119] {
+            let pcm = Data(repeating: 0x42, count: seconds * 32000) + Data(count: 9600)
+            for _ in 0..<5 {
+                let (shared, token) = try recordingStore()
+                let now = Int64(1302 + seconds * 1000)
+                _ = shared.level(id: token, rms: 0.5, nowMilliseconds: now - 300)
+                for offset in [250, 200, 150, 100, 50, 0] {
+                    _ = shared.level(id: token, rms: 0, nowMilliseconds: now - Int64(offset))
+                }
+                let release = shared.release(nowMilliseconds: now)
+                let stop = try XCTUnwrap(release.effects.first { $0.action == "stop" })
+                XCTAssertEqual(stop.delayMilliseconds, 0)
+                let plan = try XCTUnwrap(shared.transcriptionPlan(id: token, preview: false))
+                let begin = ProcessInfo.processInfo.systemUptime
+                let (prepared, payload) = await Task.detached(priority: .userInitiated) {
+                    let prepared = IosVoiceAudio.shared.prepare(plan: plan, pcm: pcm)
+                    return (prepared, prepared.request?.payload ?? "")
+                }.value
+                let commit = ProcessInfo.processInfo.systemUptime
+                let result = shared.transcriptionReady(prepared: prepared, nowMilliseconds: now)
+                XCTAssertEqual(result.requests.first?.correlationId, token)
+                let end = ProcessInfo.processInfo.systemUptime
+                print("BENCH seconds=\(seconds) tail=\(stop.delayMilliseconds) total=\((end-begin)*1000) main=\((end-commit)*1000) bytes=\(payload.utf8.count)")
+                XCTAssertGreaterThan(payload.utf8.count, pcm.count)
+            }
+        }
     }
 
     private func recordingStore() throws -> (SharedVoiceInputStore, String) {
@@ -816,13 +874,13 @@ private final class SlowVoiceRecorder: VoiceAudioCapturing, @unchecked Sendable 
         startupFinished.fulfill()
         ready()
     }
-    func stop(id: String, discard: Bool) -> Data? {
+    func stop(id: String, discard: Bool, deliver: (Data) -> Void) {
         lock.lock()
-        guard token == id else { lock.unlock(); return nil }
+        guard token == id else { lock.unlock(); return }
         token = nil; didDiscard = discard
         lock.unlock()
         stopped.fulfill()
-        return discard ? nil : Data(repeating: 0, count: 16000)
+        if !discard { deliver(Data(repeating: 0, count: 16000)) }
     }
 }
 
@@ -848,12 +906,11 @@ private final class ControlledVoiceRecorder: VoiceAudioCapturing, @unchecked Sen
         lock.lock(); let ready = ready; lock.unlock()
         ready?()
     }
-    func stop(id: String, discard: Bool) -> Data? {
+    func stop(id: String, discard: Bool, deliver: (Data) -> Void) {
         lock.lock()
-        guard token == id else { lock.unlock(); return nil }
+        guard token == id else { lock.unlock(); return }
         token = nil; didDiscard = discard; lock.unlock()
         stopped.fulfill()
-        return nil
     }
 }
 
@@ -874,7 +931,7 @@ private final class DelayedPreparationVoiceRecorder: VoiceAudioCapturing, @unche
     func start(id: String, ready: @escaping @Sendable () -> Void, level: @escaping @Sendable (Float) -> Void, failure: @escaping @Sendable () -> Void) throws {
         lock.lock(); starts += 1; lock.unlock(); ready()
     }
-    func stop(id: String, discard: Bool) throws -> Data? { nil }
+    func stop(id: String, discard: Bool, deliver: (Data) -> Void) {}
 }
 
 private final class VoiceModeRecorderSpy: VoiceAudioCapturing, @unchecked Sendable {
@@ -897,7 +954,7 @@ private final class VoiceModeRecorderSpy: VoiceAudioCapturing, @unchecked Sendab
     func start(id: String, ready: @escaping @Sendable () -> Void, level: @escaping @Sendable (Float) -> Void, failure: @escaping @Sendable () -> Void) throws {
         lock.lock(); starts += 1; lock.unlock()
     }
-    func stop(id: String, discard: Bool) throws -> Data? { nil }
+    func stop(id: String, discard: Bool, deliver: (Data) -> Void) {}
 }
 
 /// 仅使用模拟器私有缓存中的一次性配对码和固定语音样本。凭据保存在测试内存中。
@@ -1018,7 +1075,7 @@ private final class SpeechSampleRecorder: VoiceAudioCapturing {
         previewCount += 1
         return data.prefix(previewCount == 1 ? min(limit, 192000) : limit)
     }
-    func stop(id: String, discard: Bool) throws -> Data? { discard ? nil : data }
+    func stop(id: String, discard: Bool, deliver: (Data) -> Void) { if !discard { deliver(data) } }
 }
 
 private actor SpeechTestCredentials: GatewayCredentialStoring {

@@ -23,6 +23,8 @@ final class VoiceInputAdapter: ObservableObject {
     private let recorder: any VoiceAudioCapturing
     // AVAudioSession 激活和 AVAudioEngine 启停会阻塞；硬件操作串行执行，不能占用 UI 线程。
     private let recorderQueue = DispatchQueue(label: "ai.dsh.mobile.voice-capture", qos: .userInitiated)
+    // 转写请求可能需要等旧预览退出。缓存后台已桥接的 Swift 字符串，避免发送时在主线程复制整段音频。
+    private var pendingAudio: (id: String, payload: String)?
     private let permissionGranted: () -> Bool
     private let captureRequests = VoiceCaptureRequestGate()
     private let requestPermission: (@escaping @Sendable (Bool) -> Void) -> Void
@@ -177,6 +179,23 @@ final class VoiceInputAdapter: ObservableObject {
         apply(shared.acceptJson(json: json))
     }
 
+    nonisolated private func prepareAudio(_ pcm: Data, plan: VoiceTranscriptionPlan, preview: Bool) {
+        DispatchQueue.global(qos: preview ? .utility : .userInitiated).async { [weak self] in
+            let prepared = IosVoiceAudio.shared.prepare(plan: plan, pcm: pcm)
+            let payload = prepared.request?.payload
+            Task { @MainActor in
+                guard let self else { return }
+                let result = self.shared.transcriptionReady(prepared: prepared, nowMilliseconds: self.now)
+                if let id = prepared.request?.correlationId, let payload,
+                   result.requests.contains(where: { $0.correlationId == id }) ||
+                    (!preview && self.state.phase == "stopping" && result.snapshot.phase == "transcribing") {
+                    self.pendingAudio = (id, payload)
+                }
+                self.apply(result)
+            }
+        }
+    }
+
     private func apply(_ transition: SharedVoiceInputTransition) {
         // 等值 snapshot 不重新发布，避免转写等待期的时钟重绘整个对话页面。
         let previousPhase = state.phase
@@ -190,7 +209,16 @@ final class VoiceInputAdapter: ObservableObject {
                 onDraftUpdate?(text)
             }
         }
-        for request in transition.requests { gateway?.sendRequestPayload(request.payload) }
+        if !state.active { pendingAudio = nil }
+        for request in transition.requests {
+            if request.requestType == "speech-transcribe" {
+                let payload = pendingAudio.flatMap { $0.id == request.correlationId ? $0.payload : nil } ?? request.payload
+                pendingAudio = nil
+                gateway?.sendTranscriptionPayload(payload)
+            } else {
+                gateway?.sendRequestPayload(request.payload)
+            }
+        }
         for effect in transition.effects {
             switch effect.action {
             case "focusEditor": onFocusEditor?()
@@ -198,13 +226,10 @@ final class VoiceInputAdapter: ObservableObject {
                 let recorder = self.recorder
                 let token = effect.recordingId
                 let limit = Int(effect.previewBytes)
+                guard let plan = shared.transcriptionPlan(id: token, preview: true) else { continue }
                 recorderQueue.async { [weak self] in
                     let pcm = recorder.preview(id: token, limit: limit)
-                    let audio = VoiceAudioFormat.shared.previewAudio(pcmBase64: pcm.base64EncodedString(), limit: Int32(limit))
-                    Task { @MainActor in
-                        guard let self else { return }
-                        self.apply(self.shared.previewReady(id: token, audio: audio))
-                    }
+                    self?.prepareAudio(pcm, plan: plan, preview: true)
                 }
             case "hapticStart":
                 traceVoiceHaptic("hapticStart")
@@ -291,14 +316,12 @@ final class VoiceInputAdapter: ObservableObject {
                 let discard = effect.discard
                 if discard { captureRequests.cancel(token) }
                 let recorder = self.recorder
+                let plan = discard ? nil : shared.transcriptionPlan(id: token, preview: false)
                 let delay = discard ? 0 : Int(effect.delayMilliseconds)
                 recorderQueue.asyncAfter(deadline: .now() + .milliseconds(delay)) { [weak self] in
                     do {
-                        guard let pcm = try recorder.stop(id: token, discard: discard) else { return }
-                        let encoded = pcm.base64EncodedString()
-                        Task { @MainActor in
-                            guard let self else { return }
-                            self.apply(self.shared.captureFinished(id: token, pcmBase64: encoded, nowMilliseconds: self.now))
+                        try recorder.stop(id: token, discard: discard) { pcm in
+                            if let plan { self?.prepareAudio(pcm, plan: plan, preview: false) }
                         }
                     } catch {
                         guard !discard else { return }
@@ -342,7 +365,8 @@ private final class VoiceCaptureRequestGate: @unchecked Sendable {
 protocol VoiceAudioCapturing: AnyObject, Sendable {
     func preview(id: String, limit: Int) -> Data
     func start(id: String, ready: @escaping @Sendable () -> Void, level: @escaping @Sendable (Float) -> Void, failure: @escaping @Sendable () -> Void) throws
-    func stop(id: String, discard: Bool) throws -> Data?
+    /// 同步交付完整 PCM，编码与音频会话释放可以并行。
+    func stop(id: String, discard: Bool, deliver: (Data) -> Void) throws
     func prepare() throws
     func release()
 }
@@ -428,7 +452,7 @@ final class IOSVoiceRecorder: VoiceAudioCapturing, @unchecked Sendable {
     }
 
     func release() {
-        if let old = capture { _ = try? stop(id: old.id, discard: true) }
+        if let old = capture { try? stop(id: old.id, discard: true) }
         try? performVoiceAudioOperation { engine.stop(); engine.reset() }
         // 切回文字输入或离开页面后，让系统听写和其他音频会话恢复。
         invalidateSessionPreparation()
@@ -448,7 +472,7 @@ final class IOSVoiceRecorder: VoiceAudioCapturing, @unchecked Sendable {
 
     private func startCapture(id: String, ready: @escaping @Sendable () -> Void, level: @escaping @Sendable (Float) -> Void, failure: @escaping @Sendable () -> Void) throws {
         let requestedAt = ProcessInfo.processInfo.systemUptime
-        if let old = capture { _ = try? stop(id: old.id, discard: true) }
+        if let old = capture { try? stop(id: old.id, discard: true) }
         let session = AVAudioSession.sharedInstance()
         do { try prepareSession() }
         catch { release(); throw error }
@@ -514,7 +538,7 @@ final class IOSVoiceRecorder: VoiceAudioCapturing, @unchecked Sendable {
             // start 成功后音频已流入 tap 的系统缓冲；不用等第一批 PCM 或转换器输出才反馈。
             ready()
         }
-        catch { _ = try? stop(id: id, discard: true); invalidateSessionPreparation(); throw error }
+        catch { try? stop(id: id, discard: true); invalidateSessionPreparation(); throw error }
     }
     func preview(id: String, limit: Int) -> Data {
         guard let current = capture, current.id == id else { return Data() }
@@ -524,8 +548,8 @@ final class IOSVoiceRecorder: VoiceAudioCapturing, @unchecked Sendable {
         return current.bytes.prefix(limit)
     }
 
-    func stop(id: String, discard: Bool) throws -> Data? {
-        guard let current = capture, current.id == id else { return nil }
+    func stop(id: String, discard: Bool, deliver: (Data) -> Void = { _ in }) throws {
+        guard let current = capture, current.id == id else { return }
         capture = nil
         current.lock.lock(); current.stopped = true; current.lock.unlock()
         // 清理不能依赖安装是否成功；失败也必须移除 observer 并释放 session。
@@ -546,12 +570,12 @@ final class IOSVoiceRecorder: VoiceAudioCapturing, @unchecked Sendable {
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         }
         current.lock.lock(); defer { current.lock.unlock() }
-        guard !discard else { return nil }
+        guard !discard else { return }
         if let cleanupError { throw cleanupError }
         let tail = try finishVoicePCMConversion(current.converter, format: current.format)
         let remainingBytes = Int(VoiceAudioFormat.shared.MAX_CAPTURE_BYTES) - current.bytes.count
         current.bytes.append(tail.prefix(remainingBytes))
-        return current.bytes
+        deliver(current.bytes)
     }
 }
 

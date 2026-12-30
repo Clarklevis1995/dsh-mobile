@@ -997,14 +997,15 @@ private fun WorkspaceSessionListIcon(
 @Composable
 internal fun SessionSearch(query: String, onChange: (String) -> Unit,
     placeholder: String = appText("搜索会话内容"), appearanceDark: Boolean = true, modifier: Modifier = Modifier,
-    foreground: Color = Color.White, clearable: Boolean = false) {
+    foreground: Color = Color.White, clearable: Boolean = false, fieldTint: Color? = null) {
     val focus = androidx.compose.ui.platform.LocalFocusManager.current
     val ink = foreground
     val fieldShape = RoundedCornerShape(13.dp)
     var focused by remember { mutableStateOf(false) }
     Row(
         modifier = modifier.fillMaxWidth().heightIn(min = if (appearanceDark) 42.dp else 44.dp)
-            .dshWorkspaceGlass(fieldShape, DshGlassStyle.FIELD)
+            .then(if (fieldTint == null) Modifier.dshWorkspaceGlass(fieldShape, DshGlassStyle.FIELD)
+                else Modifier.background(fieldTint, CircleShape))
             .padding(horizontal = 12.dp)
             .then(if (appearanceDark) Modifier.testTag("workspace-session-search") else Modifier),
         verticalAlignment = Alignment.CenterVertically,

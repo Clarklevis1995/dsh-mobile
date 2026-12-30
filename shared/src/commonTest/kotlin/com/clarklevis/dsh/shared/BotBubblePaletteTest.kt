@@ -3,6 +3,7 @@ package com.clarklevis.dsh.shared
 import com.clarklevis.dsh.shared.facade.BotBubblePalette
 import com.clarklevis.dsh.shared.facade.BotApprovalColors
 import com.clarklevis.dsh.shared.facade.BotChat
+import com.clarklevis.dsh.shared.facade.BotTeamPalette
 import kotlin.math.pow
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -26,6 +27,33 @@ class BotBubblePaletteTest {
                 buttons.confirmFillRgb
             }
             assertEquals(colors.size, colors.distinct().size)
+        }
+    }
+
+    @Test
+    fun dayPocketUsesMatchingBadgeTintsAndEngravedLettering() {
+        val inks = listOf(0x332571, 0x772F13, 0x104D45)
+        inks.forEachIndexed { index, ink ->
+            val tone = BotTeamPalette(index, false)
+            assertEquals(ink, tone.inkRgb)
+            assertEquals(tone.photoTopRgb, tone.faceTopRgb)
+            assertEquals(tone.photoBottomRgb, tone.faceBottomRgb)
+        }
+    }
+
+    @Test
+    fun teamLabelsStayLegibleAcrossBothEndsOfEachPocketGradient() {
+        for (dark in listOf(false, true)) {
+            val tones = (0..2).map { BotTeamPalette(it, dark) }
+            assertEquals(3, tones.map { it.baseRgb }.distinct().size)
+            assertEquals(3, tones.map { it.strapRgb }.distinct().size)
+            for (tone in tones) {
+                assertTrue(contrast(tone.badgeChatRgb, tone.cardRgb) >= 4.5)
+                assertTrue(contrast(tone.inkRgb, tone.faceTopRgb) >= 4.5)
+                assertTrue(contrast(tone.inkRgb, tone.faceBottomRgb) >= 4.5)
+                assertTrue(contrast(tone.cardInkRgb, tone.cardRgb) >= 4.5)
+                if (dark) assertTrue(contrast(tone.accentRgb, 0x292733) >= 4.5)
+            }
         }
     }
 

@@ -130,7 +130,8 @@ class AndroidSharedStateHolder(
         }
         if (botConversationTest != null) {
             activation.requests.firstOrNull { it.payload.contains("bot-subscribe") }?.correlationId?.let { id ->
-                val capabilities = if (botConversationTest == "conversation-room-legacy")
+                val capabilities = if (botConversationTest == "teams") listOf("bot-conversations", "bot-sections", "bot-section-delete")
+                else if (botConversationTest == "conversation-room-legacy")
                     listOf("write-state", "bot-conversations", "room-avatars")
                 else listOf("bot-conversations", "bot-creation", "bot-room-rename", "bot-room-avatar")
                 botSnapshot = botStore.acceptJson(org.json.JSONObject().put("kind", "bot-subscribed").put("requestId", id)
@@ -165,6 +166,8 @@ class AndroidSharedStateHolder(
         if (botDesignPreview) botSnapshot = transition.snapshot else applyBotTransition(transition)
     }
     internal fun setBotForeground(active: Boolean) = applyBotTransition(botStore.setForeground(active))
+    internal fun dismissUnconfirmedBotMessage(chatId: String, messageId: String) =
+        applyBotTransition(botStore.dismissUnconfirmedMessage(chatId, messageId))
     fun loadEarlierBotMessages() = applyBotTransition(botStore.loadEarlier())
     internal fun searchBotChats(query: String) = botStore.searchChats(query)
     fun refreshBotMode() {
@@ -181,6 +184,12 @@ class AndroidSharedStateHolder(
     internal fun openConversationBot(id: String) = applyBotTransition(botStore.openConversationBot(id))
     internal fun toggleConversationMember(id: String) = applyBotTransition(botStore.toggleConversationMember(id))
     internal fun updateConversationMessage(text: String) = applyBotTransition(botStore.updateConversationMessage(text))
+    internal fun saveSectionName(name: String, id: String?, chatId: String?) =
+        applyBotTransition(botStore.saveSectionName(name, id, chatId))
+    internal fun moveToSection(chatId: String, id: String?) = applyBotTransition(botStore.moveToSection(chatId, id))
+    internal fun beginTeamConversation(id: String) = applyBotTransition(botStore.beginTeamConversation(id))
+    internal fun deleteSection(id: String) = applyBotTransition(botStore.deleteSection(id))
+    internal fun clearSectionError() = applyBotTransition(botStore.clearSectionError())
     internal fun renameBotRoom(id: String, name: String) = applyBotTransition(botStore.renameRoom(id, name))
     internal fun setBotRoomAvatar(id: String, image: String?) = applyBotTransition(botStore.setRoomAvatar(id, image))
     internal fun clearBotRoomError() = applyBotTransition(botStore.clearRoomError())
@@ -194,8 +203,8 @@ class AndroidSharedStateHolder(
     internal fun loadBotCreationAgentModels(route: String) = applyBotTransition(botStore.loadCreationAgentModels(route))
     internal fun loadBotCreationPhotos(reset: Boolean) = applyBotTransition(botStore.loadCreationPhotos(reset))
     internal fun importBotCreationPhoto(image: String, name: String) = applyBotTransition(botStore.importCreationPhoto(image, name))
-    internal fun createBot(name: String, shape: String, color: String, image: String?, model: String?, effort: String?, agentAppearance: Boolean) =
-        applyBotTransition(botStore.createBot(name, shape, color, image, model, effort, agentAppearance))
+    internal fun createBot(name: String, shape: String, color: String, image: String?, model: String?, effort: String?, agentAppearance: Boolean, role: String) =
+        applyBotTransition(botStore.createBot(name, shape, color, image, model, effort, agentAppearance, role))
 
     internal fun loadBotRoleEfforts(ref: String) = applyBotTransition(botStore.loadRoleEfforts(ref))
     internal fun saveBotMemory(id: String, entryId: String?, value: String) = applyBotTransition(botStore.saveRoleMemory(id, entryId, value))
@@ -272,11 +281,14 @@ class AndroidSharedStateHolder(
                 val body = runCatching { org.json.JSONObject(request.payload) }.getOrNull() ?: return@forEach
                 val endpoint = body.optString("endpoint")
                 val id = request.correlationId ?: return@forEach
-                if (endpoint in setOf("set-flags", "create-room", "update-room", "send")) {
+                if (endpoint in setOf("section-save", "section-delete", "set-flags", "create-room", "update-room", "send")) {
                     val payload = body.optJSONObject("payload")
                     val value = if (endpoint == "create-room") org.json.JSONObject().put("id", "created-room")
                         .put("name", "大主管、研究员").put("members", payload?.optJSONArray("members")) // i18n-ignore: 隔离 UI 验收的主机样本
-                        else org.json.JSONObject().put("id", payload?.optString("id")).put("name", payload?.optString("name"))
+                        else if (endpoint == "section-save") {
+                            val key = payload?.optString("id", id)
+                            org.json.JSONObject().put("id", key).put("name", payload?.optString("name", botSnapshot.sections.find { it.id == key }?.name.orEmpty()))
+                        } else org.json.JSONObject().put("id", payload?.optString("id")).put("name", payload?.optString("name"))
                     val reply = if (botConversationTest == "conversation-error") org.json.JSONObject().put("kind", "error")
                         .put("requestId", id).put("code", "bot/test-failure").put("message", "主机暂时无法创建群聊") // i18n-ignore: 隔离 UI 验收的主机样本
                         else org.json.JSONObject().put("kind", "bot-result").put("requestId", id).put("endpoint", endpoint).put("value", value)

@@ -8,6 +8,7 @@ import androidx.navigation.navArgument
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import android.os.Build
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -61,6 +62,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.dropShadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -85,6 +89,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -153,7 +158,7 @@ import com.clarklevis.dsh.shared.projection.MarkdownSegment
 import com.clarklevis.dsh.shared.protocol.PresentedFile
 import com.clarklevis.dsh.shared.protocol.GatewayImageAttachment
 
-private data class BotColors(
+internal data class BotColors(
     val background: Color = Color(0xFFF4F1FA),
     val panel: Color = Color(0xFFF2F2F7),
     val row: Color = Color.White,
@@ -177,10 +182,9 @@ private val botNightColors = BotColors(
     soft = Color(0xFF333044), line = Color(0xFF484354)
 )
 private val botNightUserBubble = Color(0xFF2A3D57)
-private val botNightSend = Color(0xFF101A42)
 private val botMessageAvatarSize = 28.dp
 private val botMessageAvatarSpacing = 8.dp
-@Composable private fun botColors() = if (isSystemInDarkTheme()) botNightColors else botLightColors
+@Composable internal fun botColors() = if (isSystemInDarkTheme()) botNightColors else botLightColors
 internal val BotDesignColorScheme = lightColorScheme(primary = botLightColors.blue, background = botLightColors.background,
     surface = botLightColors.row, onBackground = botLightColors.text, onSurface = botLightColors.text)
 
@@ -251,7 +255,29 @@ internal fun BotModeScreen(holder: AndroidSharedStateHolder, onStandardMode: () 
     var schedules by rememberSaveable { mutableStateOf(false) }
     var roleId by rememberSaveable { mutableStateOf<String?>(null) }
     var renameRoomId by rememberSaveable { mutableStateOf<String?>(null) }
+    var teamAction by rememberSaveable { mutableStateOf<TeamRequest?>(null) }
+    var teamNotice by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(teamNotice) {
+        if (teamNotice != null) { kotlinx.coroutines.delay(3000); teamNotice = null }
+    }
+    var teamFilter by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(state.sections) {
+        if (state.sections.none { it.id == teamFilter }) teamFilter = null
+    }
+    val editTeam: (TeamRequest) -> Unit = { teamAction = it }
     val roomContext = LocalContext.current
+    var disbanding by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(state.sectionFailed, state.deletedSectionId) {
+        if (state.sectionFailed) {
+            val message = if (disbanding != null) appText("未能确认解散结果，请同步后核对") else appText("保存失败，请重试")
+            android.widget.Toast.makeText(roomContext, message, android.widget.Toast.LENGTH_SHORT).show()
+            disbanding = null
+            holder.clearSectionError()
+        } else if (disbanding != null && state.deletedSectionId == disbanding) {
+            teamNotice = appText("团队已解散，成员已保留")
+            disbanding = null
+        }
+    }
     LaunchedEffect(state.roomErrorId) {
         if (state.roomErrorId != null) {
             android.widget.Toast.makeText(roomContext, appText("保存失败，请重试"), android.widget.Toast.LENGTH_SHORT).show()
@@ -266,6 +292,7 @@ internal fun BotModeScreen(holder: AndroidSharedStateHolder, onStandardMode: () 
                 schedules = false
                 roleId = null
                 renameRoomId = null
+                teamAction = null
                 memberRoomId = null
             }
             focus.clearFocus()
@@ -304,6 +331,35 @@ internal fun BotModeScreen(holder: AndroidSharedStateHolder, onStandardMode: () 
                     }
                 }
                 BotNavigationHost(navigation, "home", Modifier.fillMaxSize()) {
+                    composable("teams") {
+                        BotDestinationSurface(colors.background) {
+                            TeamWallet(state, closeChat, { navigation.pushBotPage("roster") }, editTeam, disband = { id ->
+                                disbanding = id
+                                holder.deleteSection(id)
+                            }) {
+                                navigation.pushBotPage("team/" + Uri.encode(it))
+                            }
+                        }
+                    }
+                    composable("team-members/{teamId}") { page ->
+                        val id = requireNotNull(page.arguments?.getString("teamId"))
+                        BotDestinationSurface(colors.background) {
+                            TeamMemberPicker(holder, id, closeChat)
+                        }
+                    }
+                    composable("team/{teamId}") { page ->
+                        val id = page.arguments?.getString("teamId")
+                        val team = state.teams.firstOrNull { it.section.id == id }
+                        LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { holder.selectBotChat(null) }
+                        if (team != null) BotDestinationSurface(colors.background) {
+                            TeamDetail(team, state, closeChat, showProfile, select, editTeam, add = {
+                                navigation.pushBotPage("team-members/" + Uri.encode(team.section.id))
+                            }) {
+                                holder.beginTeamConversation(team.section.id)
+                                navigation.pushBotPage("group")
+                            }
+                        } else LaunchedEffect(id) { navigation.popBotPage() }
+                    }
                     composable("group") {
                         BotDestinationSurface(chatSurface) { BotConversationPicker(holder, true) { navigation.popBotPage() } }
                     }
@@ -335,15 +391,34 @@ internal fun BotModeScreen(holder: AndroidSharedStateHolder, onStandardMode: () 
                             MaterialTheme(colorScheme = MaterialTheme.colorScheme.copy(background = chatSurface, surface = chatSurface)) {
                                 KeyboardDismissHost(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)
                                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
-                                    SpeechOutputHost(holder.voiceInput.output, chatId) {
-                                        BotChatContent(holder, chatId, colors, Modifier.fillMaxSize().layerBackdrop(backdrop),
-                                            topInset, showProfile) { imagePreview = it }
+                                    val chat = state.chats.firstOrNull { it.id == chatId }
+                                    val personal = chat?.room == false
+                                    val header: @Composable () -> Unit = {
+                                        BotChatHeader(state, chatId, closeChat, { schedules = true }, holder::refreshBotMode,
+                                            showMembers = { memberRoomId = chatId }, showProfile = showProfile) { teamId ->
+                                            focus.clearFocus()
+                                            if (navigation.previousBackStackEntry?.arguments?.getString("teamId") == teamId) {
+                                                navigation.popBotPage()
+                                            } else navigation.pushBotPage("team/" + Uri.encode(teamId))
+                                        }
                                     }
-                                    ConversationTopGlass(backdrop, topInset)
-                                    Box(Modifier.onSizeChanged { topInset = with(density) { it.height.toDp() } }) {
-                                        BotChatHeader(state, chatId, closeChat,
-                                            { schedules = true }, holder::refreshBotMode, showProfile) { memberRoomId = chatId }
+                                    // 同时采样壁纸和气泡，顶栏只覆盖滚动内容，不挤占消息视口。
+                                    Box(Modifier.fillMaxSize().layerBackdrop(backdrop).background(chatSurface)) {
+                                        if (personal && !night) {
+                                            HarnessAnimatedBackground(Modifier.fillMaxSize(), animationEnabled = false, lavender = true)
+                                            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(
+                                                Color(0x85F9F7FF), Color(0xEBFAF9FE), Color(0xDBF9F7FF)
+                                            ))))
+                                        }
+                                        SpeechOutputHost(holder.voiceInput.output, chatId) {
+                                            BotChatContent(holder, chatId, colors, Modifier.fillMaxSize(), topInset, showProfile) {
+                                                imagePreview = it
+                                            }
+                                        }
                                     }
+                                    val blur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !LocalUiEffectsReduced.current
+                                    ConversationTopGlass(backdrop, topInset, surfaceAlpha = if (personal && blur) .16f else .95f)
+                                    Box(Modifier.onSizeChanged { topInset = with(density) { it.height.toDp() } }) { header() }
                                 }
                             }
                         }
@@ -358,20 +433,24 @@ internal fun BotModeScreen(holder: AndroidSharedStateHolder, onStandardMode: () 
                                     animationEnabled = scrollEnabled && !holder.botDesignPreview,
                                     lavender = true, modeWave = modeWave)
                             }) {
-                            val chats = holder.searchBotChats(chatSearch)
+                            val chats = state.teamChats(holder.searchBotChats(chatSearch), teamFilter)
                             val safePadding = WindowInsets.safeDrawing.asPaddingValues()
                             val direction = LocalLayoutDirection.current
                             val assistant: @Composable (Modifier) -> Unit = { modifier ->
                                 BotAssistantContent(state, colors, modifier, wide, select, { schedules = true },
-                                    { navigation.pushBotPage("roster") }, holder::refreshBotMode, showProfile)
+                                    { navigation.pushBotPage(if (state.hasSectionList) "teams" else "roster") }, holder::refreshBotMode, showProfile)
                             }
                             val chatHeader: @Composable () -> Unit = {
-                                BotChatSectionHeader(colors, chats.size, chatSearch, wide,
+                                BotChatSectionHeader(colors, chats.size, chatSearch,
                                     error = state.conversation.error?.let { state.conversation.errorDetail ?: it }, actions = {
+                                    if (state.sections.isNotEmpty()) TeamFilter(state, teamFilter) { teamFilter = it }
                                     BotNewConversationMenu(holder, colors, {
                                         holder.openBotCreation(); navigation.pushBotPage("create")
                                     }, {
                                         holder.beginBotConversation(); navigation.pushBotPage("group")
+                                    }, {
+                                        if (state.sectionUpdateRequired) teamNotice = appText("请更新并重启主机端网关，然后重新连接。")
+                                        else editTeam(TeamRequest())
                                     }, { holder.beginBotConversation(); navigation.pushBotPage("find") })
                                 }) { chatSearch = it }
                             }
@@ -394,7 +473,7 @@ internal fun BotModeScreen(holder: AndroidSharedStateHolder, onStandardMode: () 
                                             contentPadding = PaddingValues(bottom = 24.dp),
                                         ) {
                                             item(key = "bot-chat-heading", contentType = "heading") { chatHeader() }
-                                            botChatItems(chats, state, searching, select) { renameRoomId = it }
+                                            botChatItems(chats, state, searching, teamFilter != null, select, editTeam) { renameRoomId = it }
                                         }
                                     }
                                 }
@@ -413,14 +492,14 @@ internal fun BotModeScreen(holder: AndroidSharedStateHolder, onStandardMode: () 
                                     item(key = "bot-home-header", contentType = "header") {
                                         Column {
                                             homeHeader()
-                                            Spacer(Modifier.height(76.dp))
+                                            Spacer(Modifier.height(26.dp))
                                         }
                                     }
                                     item(key = "bot-home-assistant", contentType = "assistant") {
                                         assistant(Modifier.fillMaxWidth().padding(bottom = 16.dp))
                                     }
                                     item(key = "bot-chat-heading", contentType = "heading") { chatHeader() }
-                                    botChatItems(chats, state, searching, select) { renameRoomId = it }
+                                    botChatItems(chats, state, searching, teamFilter != null, select, editTeam) { renameRoomId = it }
                                 }
                             }
                         }
@@ -433,6 +512,27 @@ internal fun BotModeScreen(holder: AndroidSharedStateHolder, onStandardMode: () 
                 }
                 state.chats.firstOrNull { it.room && it.id == memberRoomId }?.let { room ->
                     BotGroupMembersPanel(holder, room, showProfile, { renameRoomId = room.id }) { memberRoomId = null }
+                }
+                if (showingHome || entry?.destination?.route == "teams") teamNotice?.let { message ->
+                    Text(message, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(22.dp)
+                        .background(Color.Black.copy(alpha = .78f), CircleShape).padding(horizontal = 24.dp, vertical = 14.dp),
+                        color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                }
+                teamAction?.let { request ->
+                    TeamEditor(holder, request, { teamAction = null }) { saved, created ->
+                        teamAction = null
+                        if (created) {
+                            if (entry?.destination?.route == "home") { teamFilter = null; navigation.navigate("teams") }
+                            navigation.navigate("team/" + Uri.encode(saved)) { popUpTo("teams") }
+                        } else if (request.move != null) {
+                            val member = state.chats.firstOrNull { it.id == request.move }
+                            val target = state.sections.firstOrNull { it.id == member?.sectionId }
+                            if (member != null) teamNotice = if (target == null)
+                                appText("%1\$s已移出团队，保留在全部 Bot", member.name)
+                            else appText("%1\$s已加入%2\$s", member.name, target.name)
+                            if (entry?.destination?.route == "team/{teamId}") navigation.popBotPage()
+                        }
+                    }
                 }
                 state.chats.firstOrNull { it.room && it.id == renameRoomId }?.let { room ->
                     var name by rememberSaveable(room.id) { mutableStateOf(room.name) }
@@ -467,38 +567,36 @@ private fun BotAssistantContent(
 ) {
     val chief = state.chats.firstOrNull { it.id == state.mainBotId }
     val running = state.chats.count { it.running }
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(if (wide) 16.dp else 12.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(if (wide) 6.dp else 3.dp)) {
             Text(appText("个人助理"), fontSize = 32.sp, lineHeight = 38.sp, fontWeight = FontWeight.Bold, color = colors.text)
             Text(appText("今天也交给我吧。"), fontSize = 15.sp, lineHeight = 21.sp, color = colors.cardSecondary)
         }
-        Row(Modifier.fillMaxWidth().heightIn(min = 66.dp).dshWorkspaceGlass(RoundedCornerShape(22.dp))
-            .clickable(enabled = chief != null, role = Role.Button) { chief?.let { showProfile(it.id) } }.testTag("bot.chief")
-            .padding(horizontal = 16.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            BotAvatar(chief, 44.dp, main = true)
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(chief?.name ?: appText("个人助理"), fontSize = 17.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold, color = colors.text)
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Box(Modifier.size(5.dp).background(if (chief?.running == true) DshColors.Success else colors.purple, CircleShape))
-                    Text(if (chief?.running == true) appText("正在为你推进 %1\$s 件事", running) else appText("随时可以找我聊聊"), fontSize = 12.sp, lineHeight = 17.sp, color = colors.cardAccent)
+        val chiefName = chief?.name ?: appText("个人助理")
+        val chatLabel = chief?.let { appText("与 %1\$s 聊聊", it.name) } ?: appText("与助理聊聊")
+        val profileLabel = appText("查看%1\$s详情", chiefName)
+        Box(Modifier.fillMaxWidth().botHomeGlass(RoundedCornerShape(22.dp)), contentAlignment = Alignment.CenterStart) {
+            Row(Modifier.fillMaxWidth().testTag("bot.start-chat").semantics { contentDescription = chatLabel }
+                .clickable(enabled = chief != null, role = Role.Button) { chief?.let { select(it.id) } }
+                .padding(18.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.weight(1f).padding(start = 44.dp + 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(chiefName, fontSize = 17.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold, color = colors.text)
+                    Text(if (chief?.running == true) appText("正在为你推进 %1\$s 件事", running) else appText("随时可以找我聊聊"),
+                        fontSize = 12.sp, lineHeight = 17.sp, color = colors.cardAccent)
+                }
+                Box(contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(44.dp).dshGlassControl(), contentAlignment = Alignment.Center) {
+                        Icon(painterResource(R.drawable.ic_bot_conversation), null, Modifier.size(22.dp, 18.dp), tint = colors.text)
+                    }
+                    if (chief != null) state.chatIndicator(chief.id)?.let {
+                        BotChatStatusMark(chief.id, it, Modifier.align(Alignment.TopEnd))
+                    }
                 }
             }
-        }
-        DshGlassButton(chief?.let { appText("与 %1\$s 聊聊", it.name) } ?: appText("与助理聊聊"),
-            { chief?.let { select(it.id) } }, Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("bot.start-chat"),
-            enabled = chief != null, shape = RoundedCornerShape(26.dp), appearanceDark = isSystemInDarkTheme(),
-            workspaceStyle = DshGlassStyle.ACTION) {
-            val indicator = chief?.let { state.chatIndicator(it.id) }
-            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Row(Modifier.padding(horizontal = if (indicator != null) 64.dp else 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Icon(painterResource(R.drawable.ic_bot_conversation), null, Modifier.size(25.2422.dp, 20.1094.dp), tint = colors.text)
-                    Text(chief?.let { appText("与 %1\$s 聊聊", it.name) } ?: appText("与助理聊聊"), fontSize = 17.sp, lineHeight = 22.sp,
-                        fontWeight = FontWeight.SemiBold, color = colors.text)
-                }
-                if (chief != null && indicator != null) {
-                    BotChatStatusMark(chief.id, indicator, Modifier.align(Alignment.CenterEnd).padding(end = 16.dp))
-                }
+            Box(Modifier.padding(start = 18.dp).size(44.dp).testTag("bot.chief")
+                .semantics { contentDescription = profileLabel }
+                .clickable(enabled = chief != null, role = Role.Button) { chief?.let { showProfile(it.id) } }) {
+                BotAvatar(chief, 44.dp, main = true)
             }
         }
         if (!state.connected || !state.supported || state.error != null) {
@@ -515,70 +613,91 @@ private fun BotAssistantContent(
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            BotShortcut(appText("我的 Bot"), state.chats.count { !it.room }, appText("查看与创建"), Modifier.weight(1f).testTag("bot.roster"), roster)
+            TeamShortcut(state, Modifier.weight(1.437f).testTag("bot.roster"), roster)
             BotShortcut(appText("定时任务"), state.schedules.size, state.schedules.firstOrNull()?.next?.let { appText("下次 %1\$s", it) } ?: appText("查看安排"), Modifier.weight(1f).testTag("bot.schedules"), schedules)
         }
     }
 }
 
 @Composable
-private fun BotChatSectionHeader(colors: BotColors, resultCount: Int, query: String, wide: Boolean,
+internal fun Modifier.botHomeGlass(shape: androidx.compose.ui.graphics.Shape, style: DshGlassStyle = DshGlassStyle.CARD): Modifier {
+    val surface = dshWorkspaceGlass(shape, style)
+    return if (isSystemInDarkTheme()) surface else surface.background(Color.White.copy(alpha = .62f), shape)
+}
+
+@Composable
+private fun BotChatSectionHeader(colors: BotColors, resultCount: Int, query: String,
     error: String?, actions: @Composable () -> Unit, onQueryChange: (String) -> Unit) {
-    val spacing = if (wide) 16.dp else 10.dp
-    Column(Modifier.padding(bottom = spacing), verticalArrangement = Arrangement.spacedBy(spacing)) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(appText("聊天"), fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = colors.text, modifier = Modifier.weight(1f))
+    Column(Modifier.padding(bottom = 12.dp)) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(appText("聊天"), fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = colors.text, modifier = Modifier.weight(1f))
             if (query.isNotBlank()) Text(appText("%1\$s 个结果", resultCount), fontSize = 12.sp, color = colors.secondary,
                 modifier = Modifier.padding(end = 8.dp))
             actions()
         }
         if (error != null) Text(error, fontSize = 13.sp, color = Color.Red)
         SessionSearch(query, onQueryChange, placeholder = appText("搜索聊天名称或内容"), appearanceDark = false,
-            modifier = Modifier.testTag("bot.chat-search"), foreground = colors.text, clearable = true)
+            modifier = Modifier.testTag("bot.chat-search"), foreground = colors.text, clearable = true,
+            fieldTint = if (isSystemInDarkTheme()) colors.glass else colors.purple.copy(alpha = .20f))
     }
 }
 
 @Composable
 private fun BotNewConversationMenu(holder: AndroidSharedStateHolder, colors: BotColors,
-    createBot: () -> Unit, createGroup: () -> Unit, searchBots: () -> Unit) {
+    createBot: () -> Unit, createGroup: () -> Unit, createSection: () -> Unit, searchBots: () -> Unit) {
     val state = holder.botSnapshot
     var expanded by remember { mutableStateOf(false) }
     Box {
-        DshGlassButton(appText("新建对话"), { expanded = !expanded }, Modifier.size(44.dp).testTag("bot.conversation.new"), enabled = !state.conversation.saving) {
-            Icon(painterResource(R.drawable.ic_add), null, Modifier.size(20.dp), tint = colors.text)
+        Box(Modifier.size(44.dp).dshWorkspaceGlass(CircleShape, DshGlassStyle.CONTROL)
+            .testTag("bot.conversation.new")
+            .clickable(enabled = !state.conversation.saving, role = Role.Button) { expanded = !expanded },
+            contentAlignment = Alignment.Center) {
+            Icon(painterResource(R.drawable.ic_add), appText("新建对话"), Modifier.size(24.dp), tint = colors.text)
         }
         if (state.conversation.saving) CircularProgressIndicator(Modifier.size(18.dp).align(Alignment.Center), color = colors.purple, strokeWidth = 2.dp)
-        DshMenu(expanded, { expanded = false }, Modifier.width(250.dp).heightIn(max = 520.dp), alignToEnd = true) {
+        DshMenu(expanded, { expanded = false }, Modifier.width(if (state.hasSectionList) 220.dp else 250.dp).heightIn(max = 520.dp),
+            alignToEnd = true, expandFromAnchor = true) {
             DshMenuItem({ Text(appText("新建 Bot"), fontSize = 17.sp) }, { expanded = false; createBot() },
-                enabled = state.canCreateBot, minHeight = 44.dp)
+                enabled = state.canCreateBot, minHeight = 44.dp,
+                leadingIcon = { Icon(painterResource(R.drawable.ic_add), null, Modifier.size(21.dp)) })
             DshMenuItem({ Text(appText("新建群聊"), fontSize = 17.sp) }, { expanded = false; createGroup() },
                 enabled = state.connected && state.writable && state.conversation.supported, minHeight = 44.dp,
-                modifier = Modifier.testTag("bot.conversation.group"))
+                modifier = Modifier.testTag("bot.conversation.group"),
+                leadingIcon = { Icon(painterResource(R.drawable.bot_group_avatar), null, Modifier.size(21.dp)) })
+            if (state.hasSectionList) DshMenuItem({ Text(appText("新建团队"), fontSize = 17.sp) },
+                { expanded = false; createSection() },
+                enabled = !state.sectionSaving && (state.canEditSections || state.sectionUpdateRequired), minHeight = 44.dp,
+                modifier = Modifier.testTag("bot.conversation.team"),
+                leadingIcon = { Icon(painterResource(R.drawable.ic_workspace_session_group), null, Modifier.size(21.dp)) })
             DshMenuItem({ Text(appText("查找 Bot…"), fontSize = 17.sp) }, { expanded = false; searchBots() }, minHeight = 44.dp,
-                modifier = Modifier.testTag("bot.conversation.find"))
-            HorizontalDivider(color = colors.line.copy(alpha = .45f), thickness = .5.dp)
-            state.roster.forEach { bot ->
-                DshMenuItem(text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text(bot.name, fontSize = 17.sp)
-                        if (bot.role.isNotBlank()) Text(bot.role, color = colors.secondary, fontSize = 13.sp)
-                    }
-                }, onClick = { expanded = false; holder.beginBotConversation(); holder.openConversationBot(bot.id) },
-                    leadingIcon = { BotAvatar(bot, 28.dp, state.isMainBot(bot.id)) }, minHeight = 56.dp,
-                    enabled = !state.conversation.saving && (!bot.hidden || state.connected && state.writable && state.conversation.supported),
-                    modifier = Modifier.testTag("bot.conversation.open.${bot.id}"))
+                modifier = Modifier.testTag("bot.conversation.find"),
+                leadingIcon = { Icon(painterResource(R.drawable.ic_search), null, Modifier.size(20.dp)) })
+            if (!state.hasSectionList) {
+                HorizontalDivider(color = colors.line.copy(alpha = .45f), thickness = .5.dp)
+                state.roster.forEach { bot ->
+                    DshMenuItem(text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(bot.name, fontSize = 17.sp)
+                            if (bot.role.isNotBlank()) Text(bot.role, color = colors.secondary, fontSize = 13.sp)
+                        }
+                    }, onClick = { expanded = false; holder.beginBotConversation(); holder.openConversationBot(bot.id) },
+                        leadingIcon = { BotAvatar(bot, 28.dp, state.isMainBot(bot.id)) }, minHeight = 56.dp,
+                        enabled = !state.conversation.saving && (!bot.hidden || state.connected && state.writable && state.conversation.supported),
+                        modifier = Modifier.testTag("bot.conversation.open.${bot.id}"))
+                }
             }
         }
     }
 }
 
 private fun LazyListScope.botChatItems(
-    chats: List<BotChat>, state: SharedBotSnapshot, searching: Boolean, select: (String) -> Unit, rename: (String) -> Unit,
+    chats: List<BotChat>, state: SharedBotSnapshot, searching: Boolean, filtered: Boolean, select: (String) -> Unit,
+    editTeam: (TeamRequest) -> Unit, rename: (String) -> Unit,
 ) {
     if (chats.isEmpty()) {
         item(key = "bot-chat-empty", contentType = "empty") {
             val colors = botColors()
-            Column(Modifier.fillMaxWidth().dshWorkspaceGlass(RoundedCornerShape(24.dp), DshGlassStyle.SUBTLE)
+            Column(Modifier.fillMaxWidth().botHomeGlass(RoundedCornerShape(24.dp), DshGlassStyle.SUBTLE)
                 .then(if (searching) Modifier.heightIn(min = 170.dp).testTag("bot.search-empty") else Modifier)
                 .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
@@ -587,7 +706,7 @@ private fun LazyListScope.botChatItems(
                     Text(appText("没有找到相关聊天"), fontSize = 17.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold, color = colors.text)
                     Text(appText("换个关键词试试"), fontSize = 15.sp, lineHeight = 21.sp, color = colors.cardSecondary)
                 } else {
-                    Text(appText("还没有可用的 Bot，请先在主机上配置助理"), fontSize = 15.sp, color = colors.cardSecondary)
+                    Text(if (filtered) appText("该团队暂无聊天") else appText("还没有可用的 Bot，请先在主机上配置助理"), fontSize = 15.sp, color = colors.cardSecondary)
                 }
             }
         }
@@ -611,24 +730,12 @@ private fun LazyListScope.botChatItems(
                 placeable.place(0, -topOffset)
             }
         }
-        Column(Modifier.fillMaxWidth().then(segmentBounds).dshWorkspaceGlass(shape, DshGlassStyle.SUBTLE)
+        Column(Modifier.fillMaxWidth().then(segmentBounds).botHomeGlass(shape, DshGlassStyle.SUBTLE)
             .padding(top = extraTop, bottom = extraBottom)) {
-            section.forEachIndexed { row, chat ->
+            section.forEach { chat ->
                 key(chat.id) {
-                    var menu by remember { mutableStateOf(false) }
-                    val canRename = chat.room && state.canRenameRoom
-                    Box {
-                        BotChatRow(chat, state, colors, select, if (canRename) ({ menu = true }) else null)
-                        if (canRename) BotRoomMenu(menu, { menu = false }) {
-                            DshMenuItem({ Text(appText("重命名"), fontSize = 17.sp) },
-                                { menu = false; rename(chat.id) }, enabled = state.roomSavingId == null,
-                                leadingIcon = { Icon(painterResource(R.drawable.ic_session_rename), null, Modifier.size(20.dp)) },
-                                modifier = Modifier.testTag("bot.room.rename"), minHeight = 44.dp)
-                        }
-                    }
-                }
-                if (index < sections.lastIndex || row < section.lastIndex) {
-                    HorizontalDivider(Modifier.padding(start = 76.dp), thickness = .5.dp,
+                    BotChatMenuRow(chat, state, colors, select, rename) { editTeam(TeamRequest(move = chat.id)) }
+                    if (chat.id != chats.last().id) HorizontalDivider(Modifier.padding(start = 76.dp), thickness = .5.dp,
                         color = if (isSystemInDarkTheme()) colors.line else colors.text.copy(alpha = 0.13f))
                 }
             }
@@ -637,7 +744,27 @@ private fun LazyListScope.botChatItems(
 }
 
 @Composable
-private fun BoxScope.BotRoomMenu(
+private fun BotChatMenuRow(chat: BotChat, state: SharedBotSnapshot, colors: BotColors,
+    select: (String) -> Unit, rename: (String) -> Unit, move: () -> Unit) {
+    var menu by remember { mutableStateOf(false) }
+    val canRename = chat.room && state.canRenameRoom
+    val canMove = state.canMoveChat(chat.id)
+    Box {
+        BotChatRow(chat, state, colors, select, if (canRename || canMove) ({ menu = true }) else null)
+        if (canRename || canMove) BotContextMenu(menu, { menu = false }) {
+            if (canMove) DshMenuItem({ Text(appText("调动团队"), fontSize = 17.sp) }, { menu = false; move() },
+                enabled = !state.sectionSaving, minHeight = 44.dp,
+                leadingIcon = { Icon(painterResource(R.drawable.ic_folder_outline), null, Modifier.size(20.dp)) })
+            if (canRename) DshMenuItem({ Text(appText("重命名"), fontSize = 17.sp) },
+                { menu = false; rename(chat.id) }, enabled = state.roomSavingId == null,
+                leadingIcon = { Icon(painterResource(R.drawable.ic_session_rename), null, Modifier.size(20.dp)) },
+                modifier = Modifier.testTag("bot.room.rename"), minHeight = 44.dp)
+        }
+    }
+}
+
+@Composable
+internal fun BoxScope.BotContextMenu(
     expanded: Boolean, dismiss: () -> Unit, overlayItems: Int = 0, content: @Composable ColumnScope.() -> Unit,
 ) {
     // 长按菜单紧邻群聊行，头像菜单以头像中心为锚点。每项最小高度 44dp，上下各留 8dp。
@@ -645,18 +772,20 @@ private fun BoxScope.BotRoomMenu(
     val offsetY = if (overlayItems == 0) 8.dp else -(22.dp * overlayItems + 8.dp)
     Box(Modifier.matchParentSize(), contentAlignment = Alignment.Center) {
         Box(Modifier.width(248.dp).then(anchorHeight)) {
-            DshMenu(expanded, dismiss, Modifier.width(248.dp), offset = DpOffset(0.dp, offsetY), content = content)
+            DshMenu(expanded, dismiss, Modifier.width(248.dp),
+                offset = DpOffset(0.dp, offsetY), content = content)
         }
     }
 }
 
 @Composable
 private fun BotChatRow(chat: BotChat, state: SharedBotSnapshot, colors: BotColors, select: (String) -> Unit,
-    onRename: (() -> Unit)?) {
-    Row(Modifier.fillMaxWidth().combinedClickable(role = Role.Button, onLongClick = onRename,
-        onLongClickLabel = if (onRename != null) appText("重命名") else null, onClick = { select(chat.id) }).testTag("bot.chat.${chat.id}")
-        .padding(horizontal = 14.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        BotAvatar(chat, 48.dp, main = chat.id == state.mainBotId, roster = state.chats)
+    onMenu: (() -> Unit)?) {
+    Row(Modifier.fillMaxWidth().combinedClickable(role = Role.Button, onLongClick = onMenu,
+        onLongClickLabel = if (state.canMoveChat(chat.id)) appText("调动团队") else if (onMenu != null) appText("重命名") else null, onClick = { select(chat.id) }).testTag("bot.chat.${chat.id}")
+        .heightIn(min = 75.dp).padding(start = 14.dp, end = 16.dp, top = 12.dp, bottom = 12.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        BotAvatar(chat, 46.dp, main = chat.id == state.mainBotId, roster = state.chats)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(chat.name, style = TextStyle(platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false)), fontSize = 17.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold, color = colors.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(chat.preview.ifBlank { if (chat.room) appText("群聊") else chat.role }, style = TextStyle(platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false)), fontSize = 15.sp, lineHeight = 21.sp, color = colors.cardSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -696,7 +825,7 @@ private fun BotChatStatusMark(chatId: String, indicator: BotChatIndicator, modif
 
 @Composable private fun BotShortcut(title: String, count: Int, subtitle: String, modifier: Modifier, onClick: () -> Unit) {
     val colors = botColors()
-    Column(modifier.heightIn(min = 66.dp).dshWorkspaceGlass(RoundedCornerShape(20.dp)).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+    Column(modifier.heightIn(min = 88.dp).botHomeGlass(RoundedCornerShape(24.dp)).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(title, Modifier.weight(1f), fontSize = 15.sp, lineHeight = 21.sp, color = colors.text)
             Text(count.toString(), fontSize = 17.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold, color = colors.text)
@@ -719,7 +848,7 @@ private fun BotChatStatusMark(chatId: String, indicator: BotChatIndicator, modif
     content: @Composable ColumnScope.() -> Unit
 ) {
     val shape = RoundedCornerShape(20.dp)
-    val surface = if (homeGlass) Modifier.dshWorkspaceGlass(shape) else Modifier.clip(shape).background(colors.row)
+    val surface = if (homeGlass) Modifier.botHomeGlass(shape) else Modifier.clip(shape).background(colors.row)
     Column(modifier.fillMaxWidth().then(surface)
         .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
         .padding(horizontal = 16.dp, vertical = vertical), verticalArrangement = Arrangement.spacedBy(4.dp), content = content)
@@ -745,31 +874,97 @@ internal fun BotAvatar(
                     if (index == 3 && members.size > 4) {
                         Text("+${members.size - 3}", fontSize = (part.value * .36f).sp)
                     } else {
-                        BotFace(members[index], part, main = false)
+                        BotFace(members[index].image, part, members[index].name)
                     }
                 }
             }
         }
-    } else BotFace(members.firstOrNull() ?: chat, size, main)
+    } else {
+        val face = members.firstOrNull() ?: chat
+        BotFace(face?.image, size, face?.name ?: if (main) appText("个人助理") else "?", room = face?.room == true)
+    }
 }
 
 @Composable
-private fun BotFace(chat: BotChat?, size: Dp, main: Boolean) {
-    val colors = botColors()
+internal fun BotFace(image: String?, size: Dp, name: String? = null, room: Boolean = false, tile: Color? = null) {
     val cache = PluginIconImageCache.shared(LocalContext.current)
-    val data = chat?.image
-    val bitmap by key(chat?.id, data) {
-        produceState(cache.peekDataUrl(data), data) { value = cache.loadDataUrl(data) }
+    val bitmap by key(image) {
+        produceState(cache.peekDataUrl(image), image) { value = cache.loadDataUrl(image) }
     }
-    Box(Modifier.size(size).clip(RoundedCornerShape(size / 3)), contentAlignment = Alignment.Center) {
-        when {
-            bitmap != null -> Image(requireNotNull(bitmap).asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = if (chat?.room == true) ContentScale.Crop else ContentScale.Fit)
-            main || chat?.id == "chief" -> WhalenessOrcaIcon(Modifier.size(size * .58f), tint = colors.text)
-            chat?.room == true -> Image(painterResource(R.drawable.bot_group_avatar), null, Modifier.size(size))
-            else -> {
-                val scale = LocalDensity.current.fontScale
-                Text(chat?.name?.take(1) ?: "C", fontSize = (size.value * .42f / scale).sp,
-                    lineHeight = (size.value * .62f / scale).sp, fontWeight = FontWeight.SemiBold, color = colors.blue)
+    val rendered = bitmap
+    Box(Modifier.size(size), contentAlignment = Alignment.Center) {
+        if (tile != null && (rendered != null || name == null)) {
+            Spacer(Modifier.fillMaxSize().background(tile, RoundedCornerShape(size * .28f)))
+        }
+        if (rendered != null) {
+            Image(rendered.asImageBitmap(), null, Modifier.fillMaxSize().clip(RoundedCornerShape(size / 3)),
+                contentScale = if (room) ContentScale.Crop else ContentScale.Fit)
+        } else if (name != null) {
+            BotAvatarPlaceholder(name, size)
+        }
+    }
+}
+
+@Composable
+private fun BotAvatarPlaceholder(name: String, size: Dp) {
+    val initial = remember(name) {
+        val text = name.trim()
+        if (text.isEmpty()) "?" else {
+            // 与 Swift Character 一样按完整字素截取，保留组合字符和表情。
+            val iterator = android.icu.text.BreakIterator.getCharacterInstance()
+            iterator.setText(text)
+            text.substring(0, iterator.next())
+        }
+    }
+    val dark = isSystemInDarkTheme()
+    val colors = botColors()
+    val tint = Brush.linearGradient(listOf(
+        Color.White.copy(alpha = if (dark) .12f else .55f),
+        colors.purple.copy(alpha = if (dark) .23f else .16f),
+        colors.blue.copy(alpha = if (dark) .22f else .18f)
+    ))
+    val scale = LocalDensity.current.fontScale
+    Box(Modifier.size(size).clearAndSetSemantics { }
+        .dshAppCardGlass(CircleShape, dark, shadowStrength = 0f)
+        .background(tint, CircleShape)
+        .border(minOf(1.dp, size * .025f), Color.White.copy(alpha = if (dark) .24f else .75f), CircleShape),
+        contentAlignment = Alignment.Center) {
+        Text(initial, fontSize = (size.value * .44f / scale).sp, lineHeight = (size.value * .62f / scale).sp,
+            maxLines = 1, fontWeight = FontWeight.SemiBold, color = if (dark) colors.text else colors.cardAccent)
+    }
+}
+
+@Composable
+private fun BotChatProfile(state: SharedBotSnapshot, chat: BotChat, showProfile: (String) -> Unit, openTeam: (String) -> Unit) {
+    val colors = botColors()
+    val team = state.teamForChat(chat.id)
+    BoxWithConstraints(Modifier.padding(start = 4.dp, end = 12.dp).widthIn(max = if (team == null) 220.dp else 340.dp).fillMaxWidth()) {
+        val teamMaxWidth = minOf(148.dp, maxWidth * .46f)
+        Row(Modifier.fillMaxWidth().height(44.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.weight(1f).fillMaxHeight().testTag("bot.chat-identity")
+                .clickable(role = Role.Button) { showProfile(chat.id) },
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                BotAvatar(chat, 36.dp, chat.id == state.mainBotId, state.chats)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(chat.name, fontSize = 17.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold,
+                        color = colors.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (with(LocalDensity.current) { 36.sp.toDp() + 2.dp <= 44.dp }) {
+                        Text(chat.role.ifEmpty { appText("随时为你效劳") }, fontSize = 12.sp, lineHeight = 15.sp,
+                            color = colors.text.copy(alpha = .60f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+            if (team != null) {
+                DshGlassButton(team.name, { openTeam(team.id) },
+                    Modifier.widthIn(min = 44.dp, max = teamMaxWidth).heightIn(min = 30.dp).testTag("bot.chat-team")) {
+                    Row(Modifier.padding(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text(team.name, Modifier.weight(1f, fill = false), fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                            color = colors.purple, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Icon(painterResource(R.drawable.ic_chevron_right), null, Modifier.size(12.dp), tint = colors.purple)
+                    }
+                }
             }
         }
     }
@@ -782,8 +977,9 @@ private fun BotChatHeader(
     back: () -> Unit,
     schedules: () -> Unit,
     refresh: () -> Unit,
+    showMembers: () -> Unit,
     showProfile: (String) -> Unit,
-    showMembers: () -> Unit
+    openTeam: (String) -> Unit,
 ) {
     val chat = state.chats.firstOrNull { it.id == chatId }
     val colors = botColors()
@@ -794,20 +990,19 @@ private fun BotChatHeader(
                 Modifier.padding(horizontal = 8.dp).testTag("bot.chat-back"))
         },
         title = {
-            Row(Modifier.testTag("bot.chat-identity").clickable(enabled = chat != null, role = Role.Button) {
-                if (chat?.room == true) showMembers() else chat?.let { showProfile(it.id) }
-            }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (chat != null && !chat.room) BotChatProfile(state, chat, showProfile, openTeam)
+            else if (chat?.room == true) Row(Modifier.testTag("bot.chat-identity").clickable(role = Role.Button, onClick = showMembers), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 BotAvatar(chat, 36.dp, chatId == state.mainBotId, roster = state.chats)
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(chat?.name ?: appText("个人助理"), fontSize = 17.sp, lineHeight = 22.sp,
+                    Text(chat.name, fontSize = 17.sp, lineHeight = 22.sp,
                         fontWeight = FontWeight.SemiBold, color = colors.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(if (chat?.room == true) appText("群聊") else chat?.role?.ifEmpty { appText("随时为你效劳") } ?: appText("随时为你效劳"),
+                    Text(appText("群聊"),
                         fontSize = 12.sp, lineHeight = 17.sp, color = colors.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         },
         actions = {
-            Box(Modifier.padding(horizontal = 8.dp)) {
+            if (chat?.room == true) Box(Modifier.padding(horizontal = 8.dp)) {
                 TopBarCircleButton(R.drawable.ic_more_horizontal, appText("更多操作"), { menu = true }, Modifier.testTag("bot.chat-more"))
                 DshMenu(menu, { menu = false }, Modifier.width(248.dp), offset = DpOffset(0.dp, (-52).dp), alignToEnd = true) {
                     DshMenuItem(
@@ -930,9 +1125,11 @@ private fun BotChatHeader(
     }
     ComposerGlassBackdropHost { contentBackdrop ->
         Box(modifier) {
-            BoxWithConstraints(Modifier.fillMaxSize().then(contentBackdrop).background(MaterialTheme.colorScheme.surface)
-                .imePadding().padding(horizontal = 16.dp)) {
-                val bubbleAreaWidth = maxWidth.coerceAtMost(780.dp)
+            val personal = chat?.room == false
+            BoxWithConstraints(Modifier.fillMaxSize().then(contentBackdrop)
+                .then(if (personal) Modifier else Modifier.background(MaterialTheme.colorScheme.surface))
+                .imePadding().padding(horizontal = if (personal) 20.dp else 16.dp)) {
+                val bubbleAreaWidth = maxWidth.coerceAtMost(if (personal) 748.dp else 780.dp)
                 LazyColumn(Modifier.fillMaxSize().testTag("bot.timeline"), state = scroll,
                     contentPadding = ComposerViewportPadding(bottomHeight, topInset + 18.dp, 22.dp),
                     horizontalAlignment = Alignment.CenterHorizontally) {
@@ -945,6 +1142,14 @@ private fun BotChatHeader(
                         if (hasTimelineContent) Spacer(Modifier.height(18.dp))
                     }
                     items(state.messages, key = { it.id }, contentType = { it.kind }) { message ->
+                        if (personal && state.showsPrivateTime(message.id)) {
+                            message.timeMs?.let { time ->
+                                val label = conversationTimeLabel(time / 1_000.0, includesWeekday = true)
+                                Text(if (android.text.format.DateUtils.isToday(time)) appText("今天") + " " + label else label,
+                                    Modifier.padding(vertical = 20.dp).testTag("bot.message-time.${message.id}"),
+                                    color = colors.text.copy(alpha = .55f), fontSize = 12.sp, lineHeight = 15.sp)
+                            }
+                        }
                         val decoration = state.replyDecorations[message.id]
                         val footer = decoration?.footer
                         val openFile: (String) -> Unit = { path ->
@@ -969,7 +1174,7 @@ private fun BotChatHeader(
                         if (message.files.isNotEmpty()) {
                             Column(
                                 Modifier.width(bubbleAreaWidth).padding(
-                                    start = botMessageAvatarSize + botMessageAvatarSpacing,
+                                    start = (if (personal) 34.dp else botMessageAvatarSize) + botMessageAvatarSpacing,
                                     top = if (showsBody) 8.dp else 0.dp,
                                 ),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -978,7 +1183,7 @@ private fun BotChatHeader(
                                     FileReferenceCard(path = file.path, description = file.description, onClick = { openFile(file.path) })
                                 }
                                 if (footer != null && footer.bubbleSegmentIndex == null) {
-                                    BotReplyFooterContent(footer, message.id, colors, onReply)
+                                    BotReplyFooterContent(footer, message.id, colors, onReply, showTime = !personal)
                                 }
                             }
                         }
@@ -1121,23 +1326,26 @@ private fun BotLiveWorkElapsed(startedAt: Long, color: Color) {
         !message.streaming && message.text.isNotBlank() }
     val night = isSystemInDarkTheme()
     val footer = decoration?.footer
+    val personal = chat?.room == false
+    val avatarSize = if (personal) 34.dp else botMessageAvatarSize
+    val radius = if (personal) 21.dp else 20.dp
     val shape = RoundedCornerShape(
-        topStart = if (decoration?.joinsPrevious == true) 6.dp else 20.dp,
-        topEnd = 20.dp,
-        bottomStart = if (decoration?.joinsNext == true) 6.dp else 20.dp,
-        bottomEnd = 20.dp,
+        topStart = if (decoration?.joinsPrevious == true) 6.dp else radius,
+        topEnd = radius,
+        bottomStart = if (decoration?.joinsNext == true) 6.dp else radius,
+        bottomEnd = radius,
     )
     val parts = message.quoteParts
     val wide = bubbleAreaWidth >= 560.dp
     val maximumBubbleWidth = if (wide) 720.dp else if (user) 292.dp else 352.dp
     // 紧凑窗口和 iOS 一样，为头像与两处间距留出空间，再保留 4 dp 的尾部留白。
-    val reservedWidth = if (user) 40.dp else if (wide) 76.dp else botMessageAvatarSize + botMessageAvatarSpacing * 2 + 4.dp
+    val reservedWidth = if (user) 40.dp else avatarSize + botMessageAvatarSpacing * 2 + (if (wide) 40.dp else 4.dp)
     val width = minOf(maximumBubbleWidth, (bubbleAreaWidth - reservedWidth).coerceAtLeast(0.dp))
     Row(Modifier.width(bubbleAreaWidth).testTag("bot.message.${message.id}"),
         horizontalArrangement = if (user) Arrangement.End else Arrangement.Start, verticalAlignment = Alignment.Top) {
         if (!user) {
             Box(Modifier.clickable(enabled = author != null, role = Role.Button) { author?.let { showProfile(it.id) } }) {
-                BotAvatar(author, botMessageAvatarSize, mainAuthor)
+                BotAvatar(author, avatarSize, mainAuthor)
             }
             Spacer(Modifier.width(botMessageAvatarSpacing))
         }
@@ -1166,7 +1374,7 @@ private fun BotLiveWorkElapsed(startedAt: Long, color: Color) {
                     }
                 } else if (chat != null && message.genuiSegments.isNotEmpty()) {
                     val prose: @Composable (String) -> Unit = { text ->
-                        BotBubbleSurface(Modifier.testTag("bot.genui.prose"), user = false, night, bubbleRGB, shape) {
+                        BotBubbleSurface(Modifier.testTag("bot.genui.prose"), user = false, night, bubbleRGB, shape, personal) {
                             DshLazyMarkdownText(text, knownFiles = knownFiles, onOpenFile = onOpenFile,
                                 textSizeSp = 17f, wrapContent = true)
                         }
@@ -1189,39 +1397,69 @@ private fun BotLiveWorkElapsed(startedAt: Long, color: Color) {
                                 }
                             }
                             if (footer != null && footer.bubbleSegmentIndex == index) {
-                                BotReplyFooterContent(footer, message.id, colors, onReply)
+                                BotReplyFooterContent(footer, message.id, colors, onReply, showTime = !personal)
                             }
                         }
                     }
                 } else if (combined) {
-                    BotBubbleSurface(Modifier.testTag("bot.bubble.${message.id}").voiceDestination(flight), user, night, bubbleRGB, shape) {
+                    BotBubbleSurface(Modifier.testTag("bot.bubble.${message.id}").voiceDestination(flight), user, night, bubbleRGB, shape, personal) {
                         BotCaptionedPhotos(
                             caption = {
                                 if (parts.isNotEmpty()) SentReplyContent(parts, colors.glass.takeIf { night }, knownFiles, onOpenFile)
                                 else Text(body, color = MaterialTheme.colorScheme.onSurface, fontSize = 17.sp, lineHeight = 24.sp)
                             },
-                            photos = { BotAttachmentImages(holder, message, (width - botBubbleHorizontalPadding * 2).coerceAtLeast(0.dp)) }
+                            photos = { BotAttachmentImages(holder, message, (width - botBubblePadding(personal) * 2).coerceAtLeast(0.dp)) }
                         )
                     }
                 } else if (parts.isEmpty() && (message.text.isNotBlank() || message.images.isEmpty())) {
-                    BotBubbleSurface(Modifier.testTag("bot.bubble.${message.id}").voiceDestination(flight), user, night, bubbleRGB, shape) {
-                        if (user) Text(body, color = MaterialTheme.colorScheme.onSurface, fontSize = 17.sp, lineHeight = 24.sp)
+                    BotBubbleSurface(Modifier.testTag("bot.bubble.${message.id}").voiceDestination(flight), user, night, bubbleRGB, shape, personal) {
+                        if (user) Text(body, color = if (personal) colors.text else MaterialTheme.colorScheme.onSurface,
+                            fontSize = if (personal) 16.sp else 17.sp, lineHeight = if (personal) 20.sp else 24.sp)
                         else DshLazyMarkdownText(body, knownFiles = knownFiles, onOpenFile = onOpenFile,
                             textSizeSp = 17f, wrapContent = true)
                     }
                 }
                 if (confirmation == null && !combined) BotAttachmentImages(holder, message, width)
-                if (user && time != null) BotMessageTime(time, message.id, colors)
-                message.delivery?.let { Text(appText(when (it) { "unknown" -> "发送状态待确认，请同步聊天后核对"; "sending" -> "发送中"; else -> "已发送" }), color = colors.secondary, fontSize = 11.sp) }
+                if (!personal && user && time != null) BotMessageTime(time, message.id, colors)
+                when (message.delivery) {
+                    "unknown" -> UnconfirmedBotMessage(message.id, colors) {
+                        chat?.let { holder.dismissUnconfirmedBotMessage(it.id, message.id) }
+                    }
+                    "sending" -> Text(appText("发送中"), color = colors.secondary, fontSize = 11.sp)
+                    "sent" -> Text(appText("已发送"), color = colors.secondary, fontSize = 11.sp)
+                }
                 if (footer != null && footer.bubbleSegmentIndex == null && message.files.isEmpty()) {
-                    BotReplyFooterContent(footer, message.id, colors, onReply)
+                    BotReplyFooterContent(footer, message.id, colors, onReply, showTime = !personal)
                 }
             }
         }
     }
 }
 
-private val botBubbleHorizontalPadding = 14.dp
+@Composable
+private fun UnconfirmedBotMessage(messageId: String, colors: BotColors, remove: () -> Unit) {
+    var confirming by remember(messageId) { mutableStateOf(false) }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(appText("发送状态待确认"), Modifier.weight(1f, fill = false), color = colors.secondary, fontSize = 12.sp)
+        Box(Modifier.testTag("bot.dismiss-unconfirmed.$messageId")
+            .clickable(role = Role.Button) { confirming = true }
+            .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp), contentAlignment = Alignment.Center) {
+            Text(appText("移除"), color = colors.text, fontSize = 13.sp)
+        }
+    }
+    if (confirming) DshAlertDialog(
+        title = appText("移除本地记录？"),
+        dimAmount = 0.2f,
+        message = appText("只移除本机上的待确认记录，不会撤回消息或删除主机上的聊天记录。"),
+        dismissLabel = appText("取消"),
+        onDismissRequest = { confirming = false },
+        confirmLabel = appText("移除"),
+        confirmDestructive = true,
+        onConfirm = { confirming = false; remove() },
+    )
+}
+
+private fun botBubblePadding(personal: Boolean) = if (personal) 18.dp else 14.dp
 
 @Composable
 private fun BotAttachmentImages(holder: AndroidSharedStateHolder, message: BotChatMessage, width: Dp) {
@@ -1306,18 +1544,22 @@ private fun BotSentImageStack(holder: AndroidSharedStateHolder, images: List<Bot
 
 @Composable
 private fun BotBubbleSurface(
-    modifier: Modifier, user: Boolean, night: Boolean, bubbleRGB: Int, shape: RoundedCornerShape,
+    modifier: Modifier, user: Boolean, night: Boolean, bubbleRGB: Int, shape: RoundedCornerShape, personal: Boolean,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val surface = when {
+        personal && !night -> Modifier.background(if (user) Color(0xFFE4EAFE) else Color.White.copy(alpha = .91f), shape)
+            .border(1.dp, Color.White.copy(alpha = .85f), shape)
         !user -> Modifier.background(botPaletteColor(bubbleRGB), shape)
         night -> Modifier.background(botNightUserBubble, shape)
         else -> Modifier.userMessageBubbleBackground(shape, isDark = false)
     }
     // 连续回复的非对称圆角会让 Compose 用路径求交判断触摸，长气泡尾部可能误判为区域外。
     // 助手气泡的圆角由背景绘制，正文已有内边距，避免再用整条消息的圆角路径裁剪交互区域。
-    val bounds = if (user) modifier.clip(shape) else modifier.clipToBounds()
-    Column(bounds.then(surface).padding(horizontal = botBubbleHorizontalPadding, vertical = 12.dp),
+    val base = if (personal && !night) modifier.dropShadow(shape, Shadow(radius = 7.dp,
+        color = botLightColors.purple.copy(alpha = .07f), offset = DpOffset(0.dp, 4.dp))) else modifier
+    val bounds = if (user) base.clip(shape) else base.clipToBounds()
+    Column(bounds.then(surface).padding(horizontal = botBubblePadding(personal), vertical = if (personal) 16.dp else 12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
 }
 
@@ -1327,12 +1569,12 @@ private fun BotMessageTime(time: String, messageId: String, colors: BotColors) {
 }
 
 @Composable
-private fun BotReplyFooterContent(footer: BotReplyFooter, messageId: String, colors: BotColors, onReply: (String) -> Unit) {
+private fun BotReplyFooterContent(footer: BotReplyFooter, messageId: String, colors: BotColors, onReply: (String) -> Unit, showTime: Boolean) {
     val time = remember(footer.timeMs, LocalConfiguration.current) {
         footer.timeMs?.let { conversationTimeLabel(it / 1_000.0, includesWeekday = true) }
     }
     Column(Modifier.testTag("bot.reply-footer.$messageId"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        if (time != null) BotMessageTime(time, messageId, colors)
+        if (showTime && time != null) BotMessageTime(time, messageId, colors)
         CompositionLocalProvider(LocalMessageQuote provides onReply) {
             AssistantMessageActions(footer.actionText, messageId, listOf(footer.actionText))
         }
@@ -1398,7 +1640,7 @@ private fun BotConfirmationBubble(
     }
 }
 
-private fun botPaletteColor(rgb: Int) = Color(rgb or 0xFF000000.toInt())
+internal fun botPaletteColor(rgb: Int) = Color(rgb or 0xFF000000.toInt())
 
 @Composable
 private fun BotConfirmationButton(
@@ -1504,10 +1746,12 @@ private fun BotSchedulesPanel(state: SharedBotSnapshot, onRefresh: () -> Unit, o
 /** 固定区域和安全区均计入总预算；列表只使用剩余高度。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun BotPanel(title: String, onDismiss: () -> Unit, action: (@Composable () -> Unit)? = null,
+internal fun BotPanel(title: String, onDismiss: () -> Unit, action: (@Composable () -> Unit)? = null,
     subtitle: String? = null, roleStyle: Boolean = false, navigation: (@Composable () -> Unit)? = null,
     compactRole: Boolean = false, centerTitle: Boolean = false, systemGroupedColors: Boolean = false,
     onNavigateBack: (() -> Unit)? = null,
+    headerField: (@Composable () -> Unit)? = null,
+    preferredHeightFraction: Float? = null,
     content: @Composable ColumnScope.() -> Unit) {
     val colors = botColors()
     val night = isSystemInDarkTheme()
@@ -1528,7 +1772,7 @@ private fun BotPanel(title: String, onDismiss: () -> Unit, action: (@Composable 
             onSurface = foreground, onBackground = foreground)
     }
     val fullHeight = (windowHeight - roleTopGap).coerceAtLeast(100.dp)
-    val compactHeight = minOf(650.dp, fullHeight)
+    val compactHeight = minOf(preferredHeightFraction?.let { windowHeight * it } ?: 650.dp, fullHeight)
     val canExpand = compactRole && !tablet && !compactLandscape && compactHeight < fullHeight
     var expanded by rememberSaveable { mutableStateOf(false) }
     var dragDistance by remember { mutableFloatStateOf(0f) }
@@ -1588,11 +1832,20 @@ private fun BotPanel(title: String, onDismiss: () -> Unit, action: (@Composable 
                             }
                         }
                         val contentInset = if (roleStyle) 16.dp else 20.dp
+                        // 横屏表单正文的 imePadding 已包含导航区，避免二次扣减可见高度。
+                        val keyboardInBody = compactLandscape && headerField != null && WindowInsets.ime.getBottom(density) > 0
                         Column(Modifier.weight(1f).padding(start = contentInset, end = contentInset,
-                            top = if (compactLandscape) 28.dp else if (roleStyle) 0.dp else 10.dp,
-                            bottom = if (tablet) 20.dp else maxOf(20.dp, safeBottom)),
+                            top = if (headerField != null) 8.dp else if (compactLandscape) 28.dp else if (roleStyle) 0.dp else 10.dp,
+                            bottom = if (keyboardInBody) 0.dp else if (tablet) 20.dp else maxOf(20.dp, safeBottom)),
                             verticalArrangement = Arrangement.spacedBy(if (roleStyle) 14.dp else 18.dp)) {
-                            if (centerTitle) {
+                            if (headerField != null) {
+                                Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).testTag("bot.panel-title"),
+                                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    navigation?.invoke()
+                                    Box(Modifier.weight(1f)) { headerField() }
+                                    action?.invoke()
+                                }
+                            } else if (centerTitle) {
                                 BotPanelCenteredHeader(title, foreground, navigation, action, handleDrag)
                             } else Row(Modifier.fillMaxWidth().heightIn(min = if (roleStyle) 44.dp else 54.dp).testTag("bot.panel-title").then(handleDrag),
                                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1772,7 +2025,7 @@ private fun BotGroupMembersPanel(holder: AndroidSharedStateHolder, room: BotChat
                         }
                     }
                     val customPhoto = room.image != null || room.imageRef != null
-                    BotRoomMenu(menu, { menu = false }, overlayItems = if (customPhoto) 2 else 1) {
+                    BotContextMenu(menu, { menu = false }, overlayItems = if (customPhoto) 2 else 1) {
                         DshMenuItem({ Text(appText("从相册选择"), fontSize = 17.sp) }, { menu = false; pick() },
                             leadingIcon = { Icon(painterResource(R.drawable.ic_photo_outline), null, Modifier.size(20.dp)) },
                             modifier = Modifier.testTag("bot.room.pick"), minHeight = 44.dp)
@@ -2131,8 +2384,10 @@ private fun BotComposer(holder: AndroidSharedStateHolder, chatId: String, quoteR
             }
         }
         ComposerGlassSurface(Modifier.fillMaxWidth().testTag("bot.composer-card"), RoundedCornerShape(24.dp),
-            surfaceTint = colors.glass.takeIf { night }, edgeTint = colors.rim.copy(alpha = 0.7f).takeIf { night }) {
-            Box(Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
+            surfaceTint = if (night) colors.glass else null,
+            edgeTint = if (night) colors.rim.copy(alpha = 0.7f) else null) {
+            Box(Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                contentAlignment = Alignment.Center) {
                 val parts = remember(mentionDraft) { mentionDraft.quoteParts() }
                 ComposerQuoteStack(parts = parts, visible = focused || hasContent, onRemove = { index ->
                     if (!state.attachmentSending) mentionDraft = mentionDraft.removeQuote(index)
@@ -2212,7 +2467,7 @@ private fun BotComposer(holder: AndroidSharedStateHolder, chatId: String, quoteR
                                             keyboard?.hide()
                                         }
                                     }
-                                    Box(Modifier.size(42.dp).background(if (night) botNightSend else DshColors.Ocean, CircleShape).clip(CircleShape)
+                                    Box(Modifier.size(42.dp).background(botLightColors.purple, CircleShape).clip(CircleShape)
                                         .clickable(enabled = canSend || (voiceButton && state.connected && state.writable &&
                                             !state.attachmentSending), role = Role.Button) {
                                             if (voiceButton) {

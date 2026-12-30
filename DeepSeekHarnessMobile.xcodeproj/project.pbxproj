@@ -133,6 +133,7 @@
 		DA4200000000000000000001 /* NodeForwardingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA4200000000000000000002 /* NodeForwardingTests.swift */; };
 		DA4300000000000000000001 /* TunnelDiagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA4300000000000000000002 /* TunnelDiagnostics.swift */; };
 		DB0700000000000000000001 /* BotModeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB0700000000000000000002 /* BotModeView.swift */; };
+		D9A100000000000000000001 /* BotTeamViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = D9A100000000000000000002 /* BotTeamViews.swift */; };
 		DB0700000000000000000005 /* BotManagementView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB0700000000000000000006 /* BotManagementView.swift */; };
 		D32C00000000000000000003 /* ComputerVideoUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D32C00000000000000000004 /* ComputerVideoUITests.swift */; };
 		DB0700000000000000000003 /* BotModeUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB0700000000000000000004 /* BotModeUITests.swift */; };
@@ -320,6 +321,7 @@
 		DA4200000000000000000002 /* NodeForwardingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NodeForwardingTests.swift; sourceTree = "<group>"; };
 		DA4300000000000000000002 /* TunnelDiagnostics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TunnelDiagnostics.swift; sourceTree = "<group>"; };
 		DB0700000000000000000002 /* BotModeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BotModeView.swift; sourceTree = "<group>"; };
+		D9A100000000000000000002 /* BotTeamViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BotTeamViews.swift; sourceTree = "<group>"; };
 		DB0700000000000000000006 /* BotManagementView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BotManagementView.swift; sourceTree = "<group>"; };
 		D32C00000000000000000004 /* ComputerVideoUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComputerVideoUITests.swift; sourceTree = "<group>"; };
 		DB0700000000000000000004 /* BotModeUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BotModeUITests.swift; sourceTree = "<group>"; };
@@ -588,6 +590,7 @@
 				65009160A0642089906B54DF /* TrajectoryView.swift */,
 				D610757C1FF81FD953A9D000 /* WorkspaceView.swift */,
 				DB0700000000000000000002 /* BotModeView.swift */,
+				D9A100000000000000000002 /* BotTeamViews.swift */,
 				DB0700000000000000000006 /* BotManagementView.swift */,
 				A0C1234567890ABCDE0000002 /* WorkspaceChangesView.swift */,
 				DCB5E4921392A6503AD87B74 /* ConversationSidebar.swift */,
@@ -1051,6 +1054,7 @@
 				C5F737EBF5077A9BF35E9F64 /* TrajectoryView.swift in Sources */,
 				E7585B9F7F89A3084B6E0182 /* WorkspaceView.swift in Sources */,
 				DB0700000000000000000001 /* BotModeView.swift in Sources */,
+				D9A100000000000000000001 /* BotTeamViews.swift in Sources */,
 				DB0700000000000000000005 /* BotManagementView.swift in Sources */,
 				A0C1234567890ABCDE0000001 /* WorkspaceChangesView.swift in Sources */,
 				65B1D361C78618DBA4550C4F /* ConversationSidebar.swift in Sources */,

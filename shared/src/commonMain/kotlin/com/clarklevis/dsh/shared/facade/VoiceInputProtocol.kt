@@ -7,7 +7,6 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
-import kotlin.io.encoding.Base64
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
@@ -32,42 +31,38 @@ object VoiceAudioFormat {
     private const val MAXIMUM_GAIN = 8.0
     private const val MINIMUM_GAIN_CREST_FACTOR = 3.0
 
-    fun previewAudio(pcmBase64: String, limit: Int): String? {
-        val pcm = runCatching { Base64.decode(pcmBase64) }.getOrNull() ?: return null
-        return previewPcm(pcm, limit)
-    }
-
-    fun previewPcm(pcm: ByteArray, limit: Int): String? {
-        if (pcm.size !in (BYTES_PER_SECOND / 4)..minOf(limit, MAX_CAPTURE_BYTES) ||
-            pcm.size % PCM_SAMPLE_BYTES != 0) return null
-        return recognitionAudio(pcm, limit)
-    }
-
-    internal fun recognitionAudio(pcm: ByteArray, limit: Int): String =
-        Base64.encode(wav(prepareRecognitionPcm(pcm, limit)))
+    internal fun recognitionWav(pcm: ByteArray, limit: Int): ByteArray =
+        prepareRecognitionPcm(pcm, limit, WAV_HEADER_BYTES).also { writeWavHeader(it) }
 
     /** 给官方 VAD 留出首尾上下文；只补静音，不截掉已经采集的发音。 */
     internal fun prepareRecognitionPcm(
         pcm: ByteArray,
         maximumPcmBytes: Int,
+        headerBytes: Int = 0,
     ): ByteArray {
         require(pcm.size % PCM_SAMPLE_BYTES == 0 && pcm.size <= maximumPcmBytes)
         val availableBytes = maximumPcmBytes - pcm.size
         val leadingBytes = minOf(LEADING_CONTEXT_BYTES, availableBytes) / PCM_SAMPLE_BYTES * PCM_SAMPLE_BYTES
         val trailingBytes =
             minOf(TRAILING_CONTEXT_BYTES, availableBytes - leadingBytes) / PCM_SAMPLE_BYTES * PCM_SAMPLE_BYTES
-        val prepared = ByteArray(leadingBytes + pcm.size + trailingBytes)
+        val start = headerBytes + leadingBytes
+        val prepared = ByteArray(start + pcm.size + trailingBytes)
         var peak = 0
         var energy = 0.0
         for (offset in pcm.indices step PCM_SAMPLE_BYTES) {
             val sample = pcmSample(pcm, offset)
             peak = maxOf(peak, abs(sample))
+            // 达到阈值后整段都不会增益，剩余样本无需再统计。
+            if (peak >= GAIN_TRIGGER_PEAK) {
+                pcm.copyInto(prepared, start)
+                return prepared
+            }
             energy += sample.toDouble() * sample
         }
         val rms = if (pcm.isEmpty()) 0.0 else sqrt(energy / (pcm.size / PCM_SAMPLE_BYTES))
         // 单次录音使用固定且有上限的增益，避免弱声被 VAD 漏掉；正常音量、近零输入和低峰均比的持续噪声保持原值。
         val gain =
-            if (peak in GAIN_MINIMUM_PEAK until GAIN_TRIGGER_PEAK &&
+            if (peak >= GAIN_MINIMUM_PEAK &&
                 peak >= rms * MINIMUM_GAIN_CREST_FACTOR
             ) {
                 minOf(MAXIMUM_GAIN, GAIN_TARGET_PEAK / peak)
@@ -75,10 +70,10 @@ object VoiceAudioFormat {
                 1.0
             }
         if (gain == 1.0) {
-            pcm.copyInto(prepared, leadingBytes)
+            pcm.copyInto(prepared, start)
         } else {
             for (offset in pcm.indices step PCM_SAMPLE_BYTES) {
-                writePcmSample(prepared, leadingBytes + offset, (pcmSample(pcm, offset) * gain).roundToInt())
+                writePcmSample(prepared, start + offset, (pcmSample(pcm, offset) * gain).roundToInt())
             }
         }
         return prepared
@@ -104,9 +99,7 @@ object VoiceAudioFormat {
 
     // 数字是 RIFF/WAVE 的固定字节偏移和 PCM 格式字段，不能随配置变化。
     @Suppress("MagicNumber")
-    internal fun wav(pcm: ByteArray): ByteArray {
-        val wav = ByteArray(pcm.size + WAV_HEADER_BYTES)
-
+    private fun writeWavHeader(wav: ByteArray) {
         fun text(
             at: Int,
             value: String,
@@ -132,9 +125,7 @@ object VoiceAudioFormat {
         number(32, 2, 2)
         number(34, 16, 2)
         text(36, "data")
-        number(40, pcm.size)
-        pcm.copyInto(wav, WAV_HEADER_BYTES)
-        return wav
+        number(40, wav.size - WAV_HEADER_BYTES)
     }
 }
 

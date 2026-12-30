@@ -20,7 +20,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -49,16 +52,22 @@ internal fun DshAlertDialog(
     confirmEnabled: Boolean = true,
     confirmDestructive: Boolean = false,
     stackedButtons: Boolean = false,
+    dimAmount: Float? = null,
     content: (@Composable ColumnScope.() -> Unit)? = null
 ) {
     val density = LocalDensity.current
     BasicAlertDialog(onDismissRequest = onDismissRequest) {
+        if (dimAmount != null) {
+            val view = LocalView.current
+            SideEffect { (view.parent as? DialogWindowProvider)?.window?.setDimAmount(dimAmount) }
+        }
         CompositionLocalProvider(LocalDensity provides density) {
             DshMenuHost {
                 Surface(
                     modifier = modifier.adaptiveContentWidth(340.dp),
                     shape = RoundedCornerShape(28.dp),
                     color = MaterialTheme.colorScheme.surface.copy(alpha = 0.98f),
+                    contentColor = MaterialTheme.colorScheme.onSurface,
                     tonalElevation = if (confirmDestructive) 0.dp else 8.dp,
                     shadowElevation = 18.dp
                 ) {
@@ -71,7 +80,7 @@ internal fun DshAlertDialog(
                         message?.let {
                             Text(
                                 it,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.56f),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 fontSize = 14.sp,
                                 lineHeight = 20.sp
                             )

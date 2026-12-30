@@ -9,6 +9,16 @@ import org.junit.Test
 
 class ConversationPopupMenuPositionTest {
     @Test
+    fun glassMenuSharesTheButtonEdgeOnEitherSideOfTheScreen() {
+        fun position(top: Int) = dshMenuPosition(
+            IntRect(250, top, 350, top + 44), IntSize(400, 800), IntSize(268, 248),
+            LayoutDirection.Ltr, 24, IntOffset(0, 8), alignToEnd = true, expandFromAnchor = true,
+        )
+        assertEquals(IntOffset(106, 76), position(100))
+        assertEquals(IntOffset(106, 280), position(460))
+    }
+
+    @Test
     fun teamPanelKeepsItsAnchorWhileShadowFitsInsideWindow() {
         val result =
             dshMenuPosition(

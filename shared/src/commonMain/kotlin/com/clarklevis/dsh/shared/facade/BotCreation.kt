@@ -38,6 +38,7 @@ data class BotCreationAppearance(val shapes: List<BotCreationShape>, val colors:
 @Serializable
 data class BotCreationState(
     val supported: Boolean = false,
+    val roleSupported: Boolean = false,
     val appearance: BotCreationAppearance? = null,
     val agents: List<BotCreationAgent> = emptyList(),
     val agentRoute: String? = null,
@@ -65,6 +66,13 @@ object BotCreationRules {
     const val PHOTO_BYTES = 110_000
     const val PHOTO_SIDE = 512
     const val NAME_LIMIT = 40
+
+    const val ROLE_LIMIT = 24
+
+    fun validRole(role: String): Boolean {
+        val value = role.trim()
+        return value.length <= ROLE_LIMIT && value.none { it.code < 32 || it.code == 127 }
+    }
 
     fun freshName(base: String, roster: List<BotChat>): String {
         val names = roster.asSequence().filterNot(BotChat::room).map { it.name.lowercase() }.toSet()

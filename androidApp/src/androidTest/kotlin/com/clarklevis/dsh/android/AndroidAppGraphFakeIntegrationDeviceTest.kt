@@ -360,6 +360,11 @@ class AndroidAppGraphFakeIntegrationDeviceTest {
                 val catalog = transport.payloadsOfType("speech-catalog").single().getValue("requestId").jsonPrimitive.content
                 transport.receive("""{"kind":"speech-catalog","requestId":"$catalog","available":true,"selection":{"providerId":"p"},"providers":[{"id":"p","preparation":{"phase":"ready"}}]}""")
                 waitUntil { voice.state.ready }
+                val action = compose.onNodeWithTag("bot.composer-action").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+                val add = compose.onNode(hasContentDescription("添加附件") or hasContentDescription("Add attachment"))
+                    .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+                assertTrue(kotlin.math.abs(add.center.y - action.center.y) <= compose.density.density)
+                capture("bot-voice-composer")
                 val pcm = Base64.encodeToString(ByteArray(48000) { 1 }, Base64.NO_WRAP)
                 val text = "来体验一下更丝滑流畅的语音录入吧"
                 val token = compose.runOnIdle {

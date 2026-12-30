@@ -16023,19 +16023,50 @@
         }
       }
     },
-    "发送状态待确认，请同步聊天后核对" : {
-      "extractionState" : "stale",
+    "发送状态待确认" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Delivery is uncertain. Sync the chat to check."
+            "value" : "Delivery unconfirmed"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "发送状态待确认，请同步聊天后核对"
+            "value" : "发送状态待确认"
+          }
+        }
+      }
+    },
+    "移除本地记录？" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remove local copy?"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "移除本地记录？"
+          }
+        }
+      }
+    },
+    "只移除本机上的待确认记录，不会撤回消息或删除主机上的聊天记录。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This removes the unconfirmed copy on this device only. It won’t unsend the message or delete chat history on the host."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只移除本机上的待确认记录，不会撤回消息或删除主机上的聊天记录。"
           }
         }
       }
@@ -24395,6 +24426,512 @@
         }
       }
     },
+    "我的团队" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "My teams"
+          }
+        }
+      }
+    },
+    "新建团队" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "New team"
+          }
+        }
+      }
+    },
+    "解散团队" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Disband team"
+          }
+        }
+      }
+    },
+    "解散“%@”？" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Disband “%@”?"
+          }
+        }
+      }
+    },
+    "解散" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Disband"
+          }
+        }
+      }
+    },
+    "成员会保留在「全部 Bot」中，群聊和聊天记录不会删除。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Members will stay in All bots. Group chats and message history will be kept."
+          }
+        }
+      }
+    },
+    "团队已解散，成员已保留" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Team disbanded. All members were kept."
+          }
+        }
+      }
+    },
+    "未能确认解散结果，请同步后核对" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn’t confirm whether the team was disbanded. Sync to check."
+          }
+        }
+      }
+    },
+    "重命名团队" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rename team"
+          }
+        }
+      }
+    },
+    "团队名称" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Team name"
+          }
+        }
+      }
+    },
+    "调动团队" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Move to team"
+          }
+        }
+      }
+    },
+    "调入成员" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add member"
+          }
+        }
+      }
+    },
+    "新建团队并调入" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Move to a new team"
+          }
+        }
+      }
+    },
+    "调动成员" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Move member"
+          }
+        }
+      }
+    },
+    "选择要加入的团队" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose a team"
+          }
+        }
+      }
+    },
+    "当前团队" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Current team"
+          }
+        }
+      }
+    },
+    "建好后就可以调入成员。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add members after creating the team."
+          }
+        }
+      }
+    },
+    "成员和聊天记录会保留。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Members and chat history will be preserved."
+          }
+        }
+      }
+    },
+    "创建后，%@ 将调入这个团队。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Once created, %@ will move to this team."
+          }
+        }
+      }
+    },
+    "从已有 Bot 中选一位，放入第一张工牌。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose an existing bot to add the first badge."
+          }
+        }
+      }
+    },
+    "选择一位成员加入%@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose a member to join %@"
+          }
+        }
+      }
+    },
+    "%@已加入%@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ joined %@"
+          }
+        }
+      }
+    },
+    "%@已移出团队，保留在全部 Bot" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ left the team and remains in All bots"
+          }
+        }
+      }
+    },
+    "移出当前团队" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remove from team"
+          }
+        }
+      }
+    },
+    "创建并调入" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Create and move"
+          }
+        }
+      }
+    },
+    "创建团队" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Create team"
+          }
+        }
+      }
+    },
+    "团队名最多 32 个字符，不能与已有团队重名。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use a unique team name of up to 32 characters."
+          }
+        }
+      }
+    },
+    "调动" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Move"
+          }
+        }
+      }
+    },
+    "全部团队" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "All teams"
+          }
+        }
+      }
+    },
+    "该团队暂无聊天" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No chats in this team yet"
+          }
+        }
+      }
+    },
+    "搜索姓名或职责" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Search by name or role"
+          }
+        }
+      }
+    },
+    "暂无团队" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No teams yet"
+          }
+        }
+      }
+    },
+    "没有可调入的成员" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No members available to add"
+          }
+        }
+      }
+    },
+    "还没有成员" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No members yet"
+          }
+        }
+      }
+    },
+    "发起群聊" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Start group chat"
+          }
+        }
+      }
+    },
+    "选择要一起讨论的成员" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose who to include"
+          }
+        }
+      }
+    },
+    "%lld 位成员" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld members"
+          }
+        }
+      }
+    },
+    "全部 %lld 位 Bot" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "All %lld bots"
+          }
+        }
+      }
+    },
+    "%lld 个团队 · %lld 位 Bot" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld teams · %lld bots"
+          }
+        }
+      }
+    },
+    "新建分组" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "New section"
+          }
+        }
+      }
+    },
+    "分组名称" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Section name"
+          }
+        }
+      }
+    },
+    "重命名分组" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rename section"
+          }
+        }
+      }
+    },
+    "移出分组" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remove from section"
+          }
+        }
+      }
+    },
+    "移至分组" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Move to section"
+          }
+        }
+      }
+    },
+    "移至新分组…" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Move to new section…"
+          }
+        }
+      }
+    },
+    "分组名最多 32 个字符，不能与已有分组重名。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use a unique section name with up to 32 characters."
+          }
+        }
+      }
+    },
     "新建群聊" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -27436,6 +27973,38 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "标签"
+          }
+        }
+      }
+    },
+    "研究、行政…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Research, operations…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "研究、行政…"
+          }
+        }
+      }
+    },
+    "标签限一行，最多 24 个字符。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use one line and up to 24 characters."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "标签限一行，最多 24 个字符。"
           }
         }
       }

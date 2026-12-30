@@ -122,18 +122,6 @@ final class ConversationShareSuggestions {
     #endif
 
     private static func avatar(title: String) -> INImage? {
-        let size = CGSize(width: 360, height: 360)
-        let image = UIGraphicsImageRenderer(size: size).image { context in
-            UIColor.systemBlue.setFill()
-            context.fill(CGRect(origin: .zero, size: size))
-            let text = String(title.prefix(1)).uppercased() as NSString
-            let attributes: [NSAttributedString.Key: Any] = [
-                .font: UIFont.systemFont(ofSize: 160, weight: .semibold), .foregroundColor: UIColor.white
-            ]
-            let dimensions = text.size(withAttributes: attributes)
-            text.draw(at: CGPoint(x: (size.width - dimensions.width) / 2, y: (size.height - dimensions.height) / 2),
-                withAttributes: attributes)
-        }
-        return image.pngData().map(INImage.init(imageData:))
+        BotAvatarPlaceholder.image(name: title, size: 120, scheme: .light)?.pngData().map(INImage.init(imageData:))
     }
 }

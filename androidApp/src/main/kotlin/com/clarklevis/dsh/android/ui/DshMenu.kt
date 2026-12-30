@@ -60,6 +60,7 @@ internal fun DshMenu(
     shape: androidx.compose.ui.graphics.Shape = RoundedCornerShape(26.dp),
     shadowInset: Dp = DshMenuShadowPadding,
     alignToEnd: Boolean = false,
+    expandFromAnchor: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val density = LocalDensity.current
@@ -67,7 +68,7 @@ internal fun DshMenu(
     val offsetPx = with(density) { IntOffset(offset.x.roundToPx(), offset.y.roundToPx()) }
     var origin by remember { mutableStateOf(TransformOrigin.Center) }
     val positionProvider =
-        remember(shadowPadding, offsetPx, alignToEnd) {
+        remember(shadowPadding, offsetPx, alignToEnd, expandFromAnchor) {
             object : PopupPositionProvider {
                 override fun calculatePosition(
                     anchorBounds: IntRect,
@@ -76,7 +77,7 @@ internal fun DshMenu(
                     popupContentSize: IntSize,
                 ): IntOffset {
                     val position =
-                        dshMenuPosition(anchorBounds, windowSize, popupContentSize, layoutDirection, shadowPadding, offsetPx, alignToEnd)
+                        dshMenuPosition(anchorBounds, windowSize, popupContentSize, layoutDirection, shadowPadding, offsetPx, alignToEnd, expandFromAnchor)
                     origin =
                         TransformOrigin(
                             ((anchorBounds.center.x - position.x).toFloat() / popupContentSize.width.coerceAtLeast(1)).coerceIn(0f, 1f),
@@ -101,6 +102,7 @@ internal fun dshMenuPosition(
     shadowPadding: Int,
     offset: IntOffset,
     alignToEnd: Boolean = false,
+    expandFromAnchor: Boolean = false,
 ): IntOffset {
     val width = (popup.width - shadowPadding * 2).coerceAtLeast(1)
     val height = (popup.height - shadowPadding * 2).coerceAtLeast(1)
@@ -111,10 +113,13 @@ internal fun dshMenuPosition(
     val x =
         (if (alignToEnd) listOf(end, start) else listOf(start, end)).firstOrNull { it - shadowPadding in 0..maximumX }
             ?: end.coerceIn(shadowPadding, maximumX + shadowPadding)
-    val below = anchor.bottom + offset.y - shadowPadding
-    val above = anchor.top - offset.y - height - shadowPadding
+    // 液态玻璃菜单从按钮自身展开，优先选择空间较大的一侧。
+    val gap = if (expandFromAnchor) -anchor.height else offset.y
+    val below = anchor.bottom + gap - shadowPadding
+    val above = anchor.top - gap - height - shadowPadding
     val y =
         when {
+            expandFromAnchor && anchor.center.y >= window.height / 2 && above in 0..maximumY -> above
             below in 0..maximumY -> below
             above in 0..maximumY -> above
             anchor.center.y < window.height / 2 -> below

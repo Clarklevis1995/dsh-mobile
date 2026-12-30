@@ -17,6 +17,7 @@ import com.clarklevis.dsh.shared.protocol.JsonValue
 import com.clarklevis.dsh.shared.protocol.PresentedFile
 import com.clarklevis.dsh.shared.protocol.failureText
 import com.clarklevis.dsh.shared.protocol.wireJson
+import kotlin.uuid.Uuid
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonArray
@@ -49,8 +50,14 @@ data class BotChat(
     val memberIds: List<String> = emptyList(),
     val sessionId: String? = null,
     val profile: BotRoleProfile? = null,
-    val hidden: Boolean = false
+    val hidden: Boolean = false,
+    val sectionId: String? = null,
 )
+
+@Serializable
+data class BotSection(val id: String, val name: String, val collapsed: Boolean = false)
+
+data class BotTeam(val section: BotSection, val members: List<BotChat>, val rooms: List<BotChat>, val colorIndex: Int)
 
 @Serializable
 data class BotRoleProfile(
@@ -96,6 +103,8 @@ data class BotChatMessage(
     val turn: Long? = null,
     val confirmation: BotConfirmation? = null,
     val errorCallouts: List<BotErrorCallout> = emptyList(),
+    // 本地气泡记录发送时看到的最后一条历史。空串表示当时没有历史，null 兼容旧缓存。
+    val afterMessageId: String? = null,
 ) {
     val stacksImages: Boolean get() = kind == "user" && images.size > 1
     val hasSentImageCaption: Boolean get() = kind == "user" && images.isNotEmpty() && text.isNotBlank()
@@ -216,6 +225,14 @@ data class SharedBotSnapshot(
     val roleDetails: BotRoleDetails? = null,
     val roleSaving: Boolean = false,
     val roleSettingsSupported: Boolean = false,
+    val sections: List<BotSection> = emptyList(),
+    val hasSectionList: Boolean = false,
+    val sectionsSupported: Boolean = false,
+    @kotlinx.serialization.Transient val sectionDeletionSupported: Boolean = false,
+    @kotlinx.serialization.Transient val deletedSectionId: String? = null,
+    val sectionSaving: Boolean = false,
+    val sectionFailed: Boolean = false,
+    @kotlinx.serialization.Transient val savedSectionId: String? = null,
     val roomRenamingSupported: Boolean = false,
     val roomAvatarSupported: Boolean = false,
     val roomSavingId: String? = null,
@@ -240,6 +257,59 @@ data class SharedBotSnapshot(
     val unreadCounts: Map<String, Int> = emptyMap(),
     @kotlinx.serialization.Transient val notificationChatId: String? = null,
 ) {
+    // 老网关可能透传团队列表却未注册写入路由，不能把“有数据”当成可写。
+    val sectionUpdateRequired get() = connected && supported && feedActive && writable && hasSectionList && !sectionsSupported
+    val canEditSections get() = connected && supported && writable && sectionsSupported && hasSectionList
+    val canDeleteSections get() = canEditSections && sectionDeletionSupported
+    fun canMoveChat(id: String) = canEditSections && id != mainBotId && chats.any { it.id == id }
+
+    fun validSectionName(value: String, sectionId: String?): Boolean {
+        val name = cleanSectionName(value)
+        return name.length in 1..32 && name.none { it.isISOControl() } &&
+            sections.none { it.name.equals(name, ignoreCase = true) && (it.id != sectionId || it.name == name) }
+    }
+
+    // 团队保留网关顺序。隐藏仅作用于聊天入口，群聊不计入工牌人数。
+    val teams: List<BotTeam> by lazy {
+        val members = roster.filterNot { it.id == mainBotId }.groupBy { it.sectionId }
+        val rooms = chats.filter { it.room && !it.hidden }.groupBy { it.sectionId }
+        sections.mapIndexed { index, section ->
+            BotTeam(section, members[section.id].orEmpty(), rooms[section.id].orEmpty(), index % 3)
+        }
+    }
+
+    // 首页封面取实际成员，空团队仍在卡夹内保留原位置。
+    val teamCover: List<BotChat> get() = teams.asSequence().flatMap { it.members.asSequence() }.take(2).toList()
+
+    fun teamForChat(chatId: String): BotSection? =
+        teams.firstOrNull { team -> team.members.any { it.id == chatId } }?.section
+
+    // 私聊仅在首条消息和停顿五分钟后显示时间，历史分页后按合并后的顺序重新计算。
+    private val privateTimeLabels by lazy {
+        buildSet {
+            var previous: Long? = null
+            for (message in messages) {
+                val time = message.timeMs ?: continue
+                if (message.kind != "user" && message.kind != "bot" && message.kind != "post") continue
+                if (previous == null || time - previous >= 300_000L) add(message.id)
+                previous = time
+            }
+        }
+    }
+
+    fun showsPrivateTime(messageId: String): Boolean = messageId in privateTimeLabels
+
+    fun teamChats(visible: List<BotChat>, sectionId: String?): List<BotChat> =
+        if (sectionId == null || sections.none { it.id == sectionId }) visible
+        else visible.filter { it.id != mainBotId && it.sectionId == sectionId }
+
+    fun teamCandidates(sectionId: String, query: String): List<BotChat> {
+        if (!canEditSections || sections.none { it.id == sectionId }) return emptyList()
+        val term = query.trim()
+        return roster.filter { it.id != mainBotId && it.sectionId != sectionId &&
+            (term.isEmpty() || it.name.contains(term, true) || it.role.contains(term, true)) }
+    }
+
     val canRenameRoom get() = connected && writable && roomRenamingSupported
     // 等待本次订阅确认，不能把缓存、断线或只读团队误判成网关版本过旧。
     val roomRenameNeedsUpdate get() = connected && feedActive && writable && !roomRenamingSupported
@@ -310,6 +380,8 @@ private data class BotCache(
     val readThrough: Map<String, Long> = emptyMap(),
 )
 
+private fun cleanSectionName(value: String) = value.trim().replace(Regex("\\s+"), " ")
+
 /** 每个主机一个实例，由平台 Store 串行调用；所有写操作均不自动重试。 */
 class SharedBotStore {
     private var state = SharedBotSnapshot()
@@ -350,7 +422,7 @@ class SharedBotStore {
     }
 
     private data class Pending(val endpoint: String, val chatId: String? = null, val older: Boolean = false, val part: Int = 0,
-        val confirmationReply: ConfirmationReply? = null, val roomPatch: JsonObject? = null, val interaction: BotInteraction? = null)
+        val confirmationReply: ConfirmationReply? = null, val patch: JsonObject? = null, val interaction: BotInteraction? = null)
 
     fun snapshot(): SharedBotSnapshot = state
     fun snapshotJson(): String = wireJson.encodeToString(state)
@@ -375,10 +447,12 @@ class SharedBotStore {
         val cached = state.copy(connected = false, loading = false, historyLoading = false,
             feedActive = false, selectedChatId = null, messages = emptyList(), interactions = emptyList(), error = null,
             roleSaving = false, roleDetails = null, roleError = null, effortModel = null, efforts = emptyList(),
+            sectionsSupported = false, sectionDeletionSupported = false, deletedSectionId = null,
+            sectionSaving = false, sectionFailed = false,
             roomRenamingSupported = false, roomAvatarSupported = false, roomSavingId = null, roomAvatarSaving = false, roomErrorId = null,
             roleSettingsSupported = false, attachmentsSupported = false, attachmentSending = false, lastAttachmentAck = null,
             referencesSupported = false, referenceSearch = null, botDeletionSupported = false, liveWork = emptyMap(), creation = BotCreationState(), conversation = BotConversationState())
-        val uncertain = optimistic.mapValues { (_, messages) -> messages.map { it.copy(delivery = "unknown") } }
+        val uncertain = optimistic.mapValues { (_, messages) -> messages.map { it.forOffline() } }
         val cache = BotCache(snapshot = cached, histories = pages, optimistic = uncertain,
             noticeBoot = boot, noticeSeq = noticeSeq, readThrough = readThrough.toMap())
         var json = wireJson.encodeToString(cache)
@@ -403,7 +477,16 @@ class SharedBotStore {
         histories.clear()
         histories.putAll(cached.histories.entries.toList().takeLast(12).associate { it.key to it.value.takeLast(100) })
         optimistic.clear()
-        optimistic.putAll(cached.optimistic.mapValues { (_, messages) -> messages.map { it.copy(delivery = "unknown") } })
+        optimistic.putAll(cached.optimistic.mapValues { (chat, messages) ->
+            // 旧版本重启后重复使用 bot-1、bot-2 等编号，同一会话中可能存在多个相同 ID。
+            val seen = mutableSetOf<String>()
+            messages.map { message ->
+                message.forOffline().copy(
+                    id = if (seen.add(message.id)) message.id else newSendId(),
+                    afterMessageId = message.afterMessageId ?: histories[chat]?.lastOrNull()?.id.orEmpty(),
+                )
+            }
+        })
         return result()
     }
 
@@ -435,12 +518,14 @@ class SharedBotStore {
             queuedNotices.clear()
             streams.clear()
             state = state.copy(loading = false, historyLoading = false, feedActive = false, roleSaving = false, attachmentsSupported = false,
+                sectionsSupported = false, sectionDeletionSupported = false, deletedSectionId = null,
+                sectionSaving = false, sectionFailed = state.sectionSaving || state.sectionFailed,
                 roomRenamingSupported = false, roomAvatarSupported = false, roomSavingId = null,
                 roomErrorId = state.roomSavingId ?: state.roomErrorId,
                 roleSettingsSupported = false, referencesSupported = false, referenceSearch = null, botDeletionSupported = false,
                 liveWork = emptyMap(),
                 roleError = if (deletionUnconfirmed) "bot-delete-unconfirmed" else state.roleError,
-                creation = state.creation.copy(supported = false, saving = false, loadingAppearance = false,
+                creation = state.creation.copy(supported = false, roleSupported = false, saving = false, loadingAppearance = false,
                     loadingAgents = false, loadingAgentModels = false, loadingPhotos = false,
                     error = if (state.creation.saving) "uncertain" else state.creation.error))
         } else if (enabled && supported && reconnect) refreshAll()
@@ -473,6 +558,18 @@ class SharedBotStore {
     fun searchConversationBots(query: String): List<BotChat> {
         val term = query.trim()
         return state.roster.filter { term.isEmpty() || it.name.contains(term, true) || it.role.contains(term, true) }
+    }
+
+    // 团队仅作为新群聊的初选，已有草稿、失败待确认状态由原流程保护。
+    fun beginTeamConversation(sectionId: String): SharedBotTransition {
+        beginConversation()
+        val draft = state.conversation
+        val team = state.teams.firstOrNull { it.section.id == sectionId } ?: return result()
+        if (canWriteConversation() && !draft.saving && !draft.uncertain && draft.createdId == null &&
+            draft.memberIds.isEmpty() && draft.message.isEmpty()) {
+            state = state.copy(conversation = draft.copy(memberIds = team.members.map { it.id }))
+        }
+        return result()
     }
 
     fun beginConversation(): SharedBotTransition {
@@ -513,6 +610,51 @@ class SharedBotStore {
             if (call("set-flags", buildJsonObject { put("id", id); put("hidden", false) }, id) != null)
                 state = state.copy(conversation = state.conversation.copy(saving = true, error = null, errorDetail = null))
         } else state = state.copy(conversation = state.conversation.copy(openedId = id))
+        return result()
+    }
+
+    private fun section(value: JsonElement?): BotSection? {
+        val obj = value as? JsonObject ?: return null
+        val id = obj.text("id")?.takeIf { it.isNotBlank() } ?: return null
+        val name = obj.text("name")?.takeIf { it.isNotBlank() } ?: return null
+        return BotSection(id, name, obj["collapsed"] == JsonPrimitive(true))
+    }
+
+    fun saveSectionName(name: String, sectionId: String?, chatId: String?): SharedBotTransition {
+        if (!state.validSectionName(name, sectionId) || (sectionId != null && state.sections.none { it.id == sectionId }) ||
+            (chatId != null && (sectionId != null || !state.canMoveChat(chatId)))) return result()
+        return saveSection(buildJsonObject {
+            put("name", cleanSectionName(name))
+            sectionId?.let { put("id", it) }
+            chatId?.let { put("add", JsonArray(listOf(JsonPrimitive(it)))) }
+        }, chatId)
+    }
+
+    fun moveToSection(chatId: String, sectionId: String?): SharedBotTransition {
+        if (!state.canMoveChat(chatId)) return result()
+        val current = state.chats.first { it.id == chatId }.sectionId
+        val target = sectionId ?: current ?: return result()
+        if (current == sectionId || state.sections.none { it.id == target }) return result()
+        return saveSection(buildJsonObject {
+            put("id", target)
+            put(if (sectionId == null) "remove" else "add", JsonArray(listOf(JsonPrimitive(chatId))))
+        }, chatId)
+    }
+
+    fun deleteSection(sectionId: String): SharedBotTransition {
+        if (!state.canDeleteSections || state.sections.none { it.id == sectionId }) return result()
+        return saveSection(buildJsonObject { put("id", sectionId) }, endpoint = "section-delete")
+    }
+
+    private fun saveSection(payload: JsonObject, chatId: String? = null, endpoint: String = "section-save"): SharedBotTransition {
+        if (!state.canEditSections || state.sectionSaving) return result()
+        val sent = call(endpoint, payload, chatId) != null
+        state = state.copy(sectionSaving = sent, sectionFailed = !sent, savedSectionId = null, deletedSectionId = null)
+        return result()
+    }
+
+    fun clearSectionError(): SharedBotTransition {
+        state = state.copy(sectionFailed = false)
         return result()
     }
 
@@ -586,8 +728,7 @@ class SharedBotStore {
         conversationSend = call("send", buildJsonObject { put("sessionId", room); put("text", draft.message.trim()) }, room)
         state = state.copy(conversation = draft.copy(saving = conversationSend != null,
             error = if (conversationSend == null) "busy" else null, errorDetail = null))
-        conversationSend?.let { request -> optimistic[room] = optimistic[room].orEmpty() +
-            BotChatMessage(request, "user", draft.message.trim(), delivery = "sending") }
+        conversationSend?.let { rememberSend(room, it, draft.message) }
     }
 
     fun setForeground(active: Boolean): SharedBotTransition {
@@ -653,8 +794,21 @@ class SharedBotStore {
                 put("receipts", receipts)
             }
         }, id)
-        if (requestId != null) optimistic[id] = optimistic[id].orEmpty() +
-            BotChatMessage(requestId, "user", displayText.trim(), delivery = "sending")
+        if (requestId != null) rememberSend(id, requestId, displayText)
+        return result()
+    }
+
+    private fun rememberSend(chat: String, id: String, text: String) {
+        optimistic[chat] = optimistic[chat].orEmpty() + BotChatMessage(id, "user", text.trim(),
+            delivery = "sending", afterMessageId = histories[chat]?.lastOrNull()?.id.orEmpty())
+    }
+
+    private fun BotChatMessage.forOffline() = if (delivery == "sent") this else copy(delivery = "unknown")
+
+    fun dismissUnconfirmedMessage(chatId: String, messageId: String): SharedBotTransition {
+        if (chatId != state.selectedChatId) return result()
+        val rows = optimistic[chatId] ?: return result()
+        optimistic[chatId] = rows.filterNot { it.id == messageId && it.delivery == "unknown" }
         return result()
     }
 
@@ -741,7 +895,9 @@ class SharedBotStore {
     }
 
     fun createBot(name: String, shape: String, color: String, image: String?,
-        model: String?, effort: String?, agentAppearance: Boolean): SharedBotTransition {
+        model: String?, effort: String?, agentAppearance: Boolean, role: String = ""): SharedBotTransition {
+        val label = role.trim()
+        if (label.isNotEmpty() && (!state.creation.roleSupported || !BotCreationRules.validRole(label))) return result()
         if (!canCreate() || state.creation.saving || state.creation.error == "uncertain" ||
             BotCreationRules.nameProblem(name, state.chats) != null ||
             state.creation.appearance?.image(shape, color) == null ||
@@ -753,6 +909,7 @@ class SharedBotStore {
         if (!validModel) return result()
         if (call("create-bot", buildJsonObject {
             put("name", name.trim())
+            if (label.isNotEmpty()) put("role", label)
             put("color", color)
             put("avatar", buildJsonObject {
                 put("shape", shape)
@@ -910,12 +1067,15 @@ class SharedBotStore {
                 pending.remove(requireNotNull(subscription))
                 val capabilities = (frame["hello"] as? JsonObject)?.array("capabilities").orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
                 state = state.copy(feedActive = true, error = null, roleSettingsSupported = "role-settings" in capabilities,
+                    sectionsSupported = "bot-sections" in capabilities,
+                    sectionDeletionSupported = "bot-section-delete" in capabilities,
                     roomRenamingSupported = "bot-room-rename" in capabilities,
                     roomAvatarSupported = "bot-room-avatar" in capabilities,
                     attachmentsSupported = "bot-attachments" in capabilities,
                     referencesSupported = "reference-candidates" in capabilities,
                     botDeletionSupported = "bot-deletion" in capabilities,
-                    creation = state.creation.copy(supported = "bot-creation" in capabilities),
+                    creation = state.creation.copy(supported = "bot-creation" in capabilities,
+                        roleSupported = "bot-creation-role" in capabilities),
                     conversation = state.conversation.copy(supported = "bot-conversations" in capabilities))
             }
             "bot-stream-reset" -> if (frame.text("subscriptionId") == subscription) {
@@ -1016,6 +1176,8 @@ class SharedBotStore {
                     val creationDefault = sequenceOf(teamDefault, obj.text("defaultModel"), availableModels.firstOrNull()?.id)
                         .firstOrNull { candidate -> availableModels.any { it.id == candidate } }
                     state = state.copy(creationModels = availableModels, defaultCreationModel = creationDefault,
+                        hasSectionList = obj["sections"] is JsonArray,
+                        sections = obj.array("sections").mapNotNull { section(it) }.distinctBy { it.id },
                         mainBotId = obj.text("mainBotId"), chats = peers.sortedByDescending { it.lastAt },
                         mainBotIds = obj.array("mainBotIds").mapNotNull { (it as? JsonPrimitive)?.contentOrNull },
                         rosterIds = peers.filterNot(BotChat::room).map(BotChat::id),
@@ -1172,6 +1334,31 @@ class SharedBotStore {
                     creation { it.copy(loadingPhotos = true) }
                 }
             }
+            "section-delete" -> {
+                val id = request.patch?.text("id")
+                val confirmed = id != null && obj.text("id") == id
+                state = state.copy(sectionSaving = false, sectionFailed = !confirmed)
+                if (confirmed) {
+                    state = state.copy(deletedSectionId = id,
+                        sections = state.sections.filterNot { it.id == id },
+                        chats = state.chats.map { if (it.sectionId == id) it.copy(sectionId = null) else it })
+                }
+                refreshConversationState()
+            }
+            "section-save" -> {
+                val patch = request.patch ?: return
+                val expected = patch.text("id")
+                val saved = section(obj)?.takeIf { expected == null || it.id == expected }
+                state = state.copy(sectionSaving = false, sectionFailed = saved == null, savedSectionId = saved?.id)
+                if (saved != null) {
+                    val groups = if (state.sections.any { it.id == saved.id })
+                        state.sections.map { if (it.id == saved.id) saved else it } else state.sections + saved
+                    state = state.copy(sections = groups, chats = state.chats.map {
+                        if (it.id != request.chatId) it else it.copy(sectionId = saved.id.takeUnless { "remove" in patch })
+                    })
+                }
+                refreshConversationState()
+            }
             "set-flags" -> {
                 val bot = request.chatId ?: return
                 state = state.copy(chats = state.chats.map { if (it.id == bot) it.copy(hidden = false) else it },
@@ -1180,7 +1367,7 @@ class SharedBotStore {
             }
             "update-room" -> {
                 val roomId = request.chatId ?: return
-                val patch = request.roomPatch ?: return
+                val patch = request.patch ?: return
                 val name = obj.text("name")
                 val valid = obj.text("id") == roomId && ("name" !in patch || !name.isNullOrBlank())
                 if (valid && "avatar" in patch) {
@@ -1279,9 +1466,16 @@ class SharedBotStore {
                     (if (overlap >= 0) previous.take(overlap) else emptyList()) + page
                 }).distinctBy { it.id }.takeLast(2000)
                 if (request.older || chatId !in cursors) cursors[chatId] = obj["cursor"] as? JsonObject
-                if (!request.older) {
-                    optimistic[chatId] = optimistic[chatId].orEmpty().filter { it.delivery != "sent" }
-                    if (chatId == state.selectedChatId && chatId !in dirty) streams.entries.removeAll { !it.value.streaming }
+                // 历史可能先于发送回执到达。只按同一聊天中的用户消息 ID 核对，不能靠文字去重。
+                optimistic[chatId]?.takeIf { it.isNotEmpty() }?.let { local ->
+                    val received = obj.array("items").mapNotNullTo(mutableSetOf()) { row ->
+                        (row as? JsonObject)?.takeIf { it.text("kind") == "user" }?.text("requestId")
+                    }
+                    val fresh = !request.older && chatId !in dirty
+                    optimistic[chatId] = local.filterNot { it.id in received || (fresh && it.delivery == "sent") }
+                }
+                if (!request.older && chatId == state.selectedChatId && chatId !in dirty) {
+                    streams.entries.removeAll { !it.value.streaming }
                 }
                 if (chatId == state.selectedChatId) state = state.copy(historyLoading = false)
                 if (dirty.remove(chatId)) readChat(chatId)
@@ -1539,7 +1733,7 @@ class SharedBotStore {
         val avatar = obj["avatar"] as? JsonObject
         val ref = avatar?.text("imageRef")
         val inline = avatar?.text("image")?.takeIf { it.startsWith("data:image/") && it.length < 256_000 }
-        return BotChat(id, obj.text("name").orEmpty(), room, obj.text("role").orEmpty(), obj.text("preview").orEmpty(),
+        return BotChat(id, obj.text("name").orEmpty(), room, obj.text("role").orEmpty().trim(), obj.text("preview").orEmpty(),
             inline ?: previous?.image?.takeIf { ref != null && (!room || ref == previous.imageRef) },
             obj["lastAt"]?.jsonPrimitive?.doubleOrNull ?: 0.0,
             work != null && work != JsonNull && (work !is JsonArray || work.isNotEmpty()),
@@ -1550,6 +1744,7 @@ class SharedBotStore {
             if (room) null else BotRoleProfile(obj.text("instructions").orEmpty(), obj.text("model"),
                 obj.text("effort"), obj.text("workDir"), obj.text("permission"),
                 obj["private"]?.jsonPrimitive?.booleanOrNull == true, obj.text("appliedModel"), obj.text("appliedEffort")),
+            sectionId = obj.text("sectionId"),
             hidden = obj["hidden"]?.jsonPrimitive?.booleanOrNull == true)
     }
 
@@ -1657,6 +1852,11 @@ class SharedBotStore {
             request.chatId?.let { chat -> readChat(chat) }
             return
         }
+        if (request.endpoint == "section-save" || request.endpoint == "section-delete") {
+            state = state.copy(sectionSaving = false, sectionFailed = true)
+            if (state.connected) refreshConversationState()
+            return
+        }
         if (request.endpoint == "update-room") {
             state = state.copy(roomSavingId = null, roomErrorId = request.chatId)
             if (state.connected) refreshConversationState()
@@ -1719,6 +1919,9 @@ class SharedBotStore {
         if (request.endpoint in setOf("send", "send-attachments")) {
             val chat = request.chatId ?: return
             optimistic[chat] = optimistic[chat].orEmpty().map { if (it.id == id) it.copy(delivery = "unknown") else it }
+            state = state.copy(error = code)
+            readChat(chat)
+            return
         }
         state = state.copy(error = code, loading = false, historyLoading = false)
     }
@@ -1735,9 +1938,14 @@ class SharedBotStore {
         if (pending.size >= 32 || (endpoint !in setOf("send", "send-attachments") && pending.values.any {
             it.endpoint == endpoint && it.chatId == chat
         })) return null
-        val id = nextId()
-        pending[id] = Pending(endpoint, chat, older, part, confirmationReply, payload.takeIf { endpoint == "update-room" }, interaction)
-        outgoing += GatewayRequests.botCall(endpoint, payload.toString(), id)
+        // 将同一个跨重启唯一的 ID 传给 DS Bot 和本地气泡。网关外层编号不会自动写进聊天历史。
+        val sending = endpoint == "send" || endpoint == "send-attachments"
+        val id = if (sending) newSendId() else nextId()
+        val body = if (sending) JsonObject(payload + ("requestId" to JsonPrimitive(id))) else payload
+        pending[id] = Pending(endpoint, chat, older, part, confirmationReply,
+            payload.takeIf { endpoint == "update-room" || endpoint == "section-save" || endpoint == "section-delete" },
+            interaction)
+        outgoing += GatewayRequests.botCall(endpoint, body.toString(), id)
         return id
     }
 
@@ -1745,6 +1953,26 @@ class SharedBotStore {
         correlationId = id, lanePolicy = GatewayRequestLanePolicy.REJECT_IF_BUSY, payload = body.toString())
 
     private fun nextId(): String = "bot-${++ordinal}"
+
+    @OptIn(kotlin.uuid.ExperimentalUuidApi::class)
+    private fun newSendId() = "bot-${Uuid.random()}"
+
+    private fun displayMessages(chat: String): List<BotChatMessage> {
+        val history = displayConfirmations(chat, displayHistory(chat))
+        val local = optimistic[chat].orEmpty()
+        if (local.none { it.delivery == "unknown" }) return history + local
+        // 已失去回执的气泡留在发送处。原位置超出当前页时放在页首，不再跟随新回复沉到页尾。
+        val positions = history.withIndex().associate { (index, row) -> row.id to index }
+        val unknown = local.filter { it.delivery == "unknown" }.groupBy { positions[it.afterMessageId] ?: -1 }
+        return buildList {
+            addAll(unknown[-1].orEmpty())
+            history.forEachIndexed { index, row ->
+                add(row)
+                unknown[index]?.let { addAll(it) }
+            }
+            addAll(local.filterNot { it.delivery == "unknown" })
+        }
+    }
 
     private fun displayHistory(chatId: String): List<BotChatMessage> {
         val history = histories[chatId].orEmpty()
@@ -1794,9 +2022,9 @@ class SharedBotStore {
     private fun result(): SharedBotTransition {
         val selected = state.selectedChatId
         state = state.copy(messages = if (selected == null) emptyList() else
-            displayConfirmations(selected, displayHistory(selected)) + optimistic[selected].orEmpty() + streams.values.filter { it.text.isNotEmpty() },
+            displayMessages(selected) + streams.values.filter { it.text.isNotEmpty() },
             hasEarlier = selected != null && cursors[selected] != null,
-            roomAvatarSaving = state.roomSavingId != null && pending.values.any { it.roomPatch?.containsKey("avatar") == true },
+            roomAvatarSaving = state.roomSavingId != null && pending.values.any { it.patch?.containsKey("avatar") == true },
             attachmentSending = pending.values.any { it.endpoint == "send-attachments" && it.chatId == selected })
         val target = notificationTarget?.takeIf { id -> state.chats.any { it.id == id } }
         if (state.notificationChatId != target) state = state.copy(notificationChatId = target)

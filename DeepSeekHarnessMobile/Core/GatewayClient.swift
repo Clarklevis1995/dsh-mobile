@@ -1033,13 +1033,22 @@ final class GatewayClient: ObservableObject {
             payload = decorated
         } else { payload = originalPayload }
 
+        sendPayload(payload, isTranscription: false)
+    }
+
+    /// 共享层生成的转写请求无会话地址，固定使用控制通道，避免在主线程反复解析含有整段音频的 JSON。
+    func sendTranscriptionPayload(_ payload: String) {
+        sendPayload(payload, isTranscription: true)
+    }
+
+    private func sendPayload(_ payload: String, isTranscription: Bool) {
 #if DEBUG
         if let testRequestTransport {
             if state.isConnected { testRequestTransport(payload) }
             return
         }
 #endif
-        if let conversationClient,
+        if !isTranscription, let conversationClient,
            let type = try? JSONDecoder().decode(RequestEnvelope.self, from: Data(payload.utf8)).type,
            Self.usesConversationChannel(type) {
             conversationClient.sendRequestPayload(payload)

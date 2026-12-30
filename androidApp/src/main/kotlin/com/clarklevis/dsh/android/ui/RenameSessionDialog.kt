@@ -4,6 +4,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -55,28 +57,29 @@ internal fun RenameSessionDialog(
 ) {
     Dialog(
         onDismissRequest = onDismissRequest,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
         val view = LocalView.current
         SideEffect {
             (view.parent as? DialogWindowProvider)?.window?.setDimAmount(0.18f)
         }
         // 先采样页面，再建立弹窗内的文字菜单宿主，避免玻璃采样自身。
-        Box(
-            Modifier.padding(24.dp)
+        BoxWithConstraints(
+            Modifier.safeDrawingPadding().padding(horizontal = 24.dp, vertical = 6.dp)
                 .adaptiveContentWidth(320.dp)
                 .dshLightDialogGlass(RoundedCornerShape(38.dp))
                 .testTag("rename-session-dialog")
         ) {
+            // 横屏键盘可能只留下一百多 dp，优先保留输入和保存，随键盘收起恢复说明。
+            val compact = maxHeight < 220.dp
             // 必须在 Dialog 内建立独立宿主；继承页面宿主会在长按选区坐标转换时崩溃。
             DshMenuHost {
                 Column(
                     Modifier.fillMaxWidth()
-                        .heightIn(max = (adaptiveWindowSize().height - 48.dp).coerceAtLeast(48.dp))
                         .verticalScroll(rememberScrollState())
-                        .padding(start = 16.dp, top = 22.dp, end = 16.dp, bottom = 16.dp)
+                        .padding(horizontal = 16.dp).padding(top = if (compact) 6.dp else 22.dp, bottom = if (compact) 6.dp else 16.dp)
                 ) {
-                    Text(
+                    if (!compact) Text(
                         heading,
                         modifier = Modifier.fillMaxWidth().semantics { heading() },
                         color = DshColors.Ink,
@@ -84,11 +87,11 @@ internal fun RenameSessionDialog(
                         fontWeight = FontWeight.Medium,
                         textAlign = TextAlign.Center
                     )
-                    if (hint != null) {
+                    if (!compact && hint != null) {
                         Text(hint, Modifier.fillMaxWidth().padding(top = 4.dp), textAlign = TextAlign.Center,
                             color = DshColors.Ink.copy(alpha = .6f), fontSize = 13.sp)
                     }
-                    Spacer(Modifier.height(16.dp))
+                    if (!compact) Spacer(Modifier.height(16.dp))
                     BasicTextField(
                         value = title,
                         onValueChange = onTitleChange,
@@ -113,7 +116,7 @@ internal fun RenameSessionDialog(
                             }
                         }
                     )
-                    Spacer(Modifier.height(20.dp))
+                    Spacer(Modifier.height(if (compact) 4.dp else 20.dp))
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         RenameDialogButton(appText("取消"), Modifier.weight(1f), onClick = onDismissRequest)
                         RenameDialogButton(appText("保存"), Modifier.weight(1f), enabled = canSave, onClick = onSave)

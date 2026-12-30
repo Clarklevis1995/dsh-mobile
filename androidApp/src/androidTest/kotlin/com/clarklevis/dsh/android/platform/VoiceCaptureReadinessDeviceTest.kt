@@ -25,7 +25,7 @@ class VoiceCaptureReadinessDeviceTest {
     @Test
     fun authorizedDownPreCapturesAndPreservesFirstSamplesForTranscription() {
         val hardware = FakeCapture()
-        val sent = mutableListOf<GatewayRequest>()
+        val sent = LinkedBlockingQueue<GatewayRequest>()
         lateinit var adapter: AndroidVoiceInputAdapter
         instrumentation.runOnMainSync {
             adapter = AndroidVoiceInputAdapter(context(), sent::add, readyStore(), hardware)
@@ -45,8 +45,9 @@ class VoiceCaptureReadinessDeviceTest {
             assertFalse(adapter.state.overlayVisible)
         }
         assertTrue(hardware.stopped.await(2, TimeUnit.SECONDS))
+        val request = checkNotNull(sent.poll(2, TimeUnit.SECONDS))
+        assertEquals("speech-transcribe", request.requestType)
         instrumentation.runOnMainSync {
-            val request = sent.single { it.requestType == "speech-transcribe" }
             val encoded = Regex("\"audioBase64\":\"([^\"]+)\"").find(request.payload)!!.groupValues[1]
             val wave = Base64.decode(encoded)
             assertTrue(wave.copyOfRange(6444, 6444 + hardware.pcm.size).contentEquals(hardware.pcm))
@@ -193,7 +194,7 @@ class VoiceCaptureReadinessDeviceTest {
         private var token: String? = null
         private var ready: (() -> Unit)? = null
         private var level: ((Float) -> Unit)? = null
-        private var finished: ((String) -> Unit)? = null
+        private var finished: ((ByteArray) -> Unit)? = null
         private val buffer = VoicePcmBuffer()
 
         fun append(count: Int, rms: Float) {
@@ -215,7 +216,7 @@ class VoiceCaptureReadinessDeviceTest {
             id: String,
             started: () -> Unit,
             level: (Float) -> Unit,
-            finished: (String) -> Unit,
+            finished: (ByteArray) -> Unit,
             failure: () -> Unit,
         ) {
             starts++
@@ -236,7 +237,7 @@ class VoiceCaptureReadinessDeviceTest {
             if (token != id) return
             token = null
             discarded = discard
-            if (!discard) finished?.invoke(Base64.encode(pcm))
+            if (!discard) finished?.invoke(pcm)
             stopped.countDown()
         }
     }

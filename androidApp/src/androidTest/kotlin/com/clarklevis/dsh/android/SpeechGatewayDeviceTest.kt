@@ -5,7 +5,6 @@ import android.util.Base64
 import androidx.compose.ui.test.*
 import com.clarklevis.dsh.android.localization.appText
 import com.clarklevis.dsh.android.platform.VoicePcmBuffer
-import com.clarklevis.dsh.shared.facade.VoiceAudioFormat
 import com.clarklevis.dsh.shared.gateway.GatewayConnectionState
 import com.clarklevis.dsh.shared.gateway.GatewayIdentity
 import kotlinx.coroutines.runBlocking
@@ -61,8 +60,9 @@ class SpeechGatewayDeviceTest {
                 }
                 val bytes = recording.snapshot(read.previewBytes)
                 check(bytes.contentEquals(audio.copyOf(end)))
-                val prepared = VoiceAudioFormat.previewPcm(bytes, read.previewBytes)
-                val request = compose.runOnUiThread { shared.previewReady(token, prepared).requests.single() }
+                val plan = compose.runOnUiThread { checkNotNull(shared.transcriptionPlan(token, true)) }
+                val prepared = plan.prepare(bytes)
+                val request = compose.runOnUiThread { shared.transcriptionReady(prepared, now).requests.single() }
                 check(runBlocking { graph.gatewayRuntime.sendRequest(request) })
             }
             preview(7100, minOf(192000, audio.size), 0.1f)
@@ -77,11 +77,13 @@ class SpeechGatewayDeviceTest {
                 }
             }
             preview(11500, audio.size, 0.1f)
-            val requests = compose.runOnUiThread {
+            val cancelled = compose.runOnUiThread {
                 shared.drag(-90f, 0f)
-                val pcm = Base64.encodeToString(recording.toByteArray(), Base64.NO_WRAP)
-                shared.release(11600).requests + shared.captureFinished(token, pcm, 11800).requests
+                shared.release(11600).requests
             }
+            val plan = compose.runOnUiThread { checkNotNull(shared.transcriptionPlan(token, false)) }
+            val prepared = plan.prepare(recording.toByteArray())
+            val requests = cancelled + compose.runOnUiThread { shared.transcriptionReady(prepared, 11800).requests }
             requests.forEach { check(runBlocking { graph.gatewayRuntime.sendRequest(it) }) }
             compose.waitUntil(35_000) { !voice.state.active }
             compose.runOnUiThread {

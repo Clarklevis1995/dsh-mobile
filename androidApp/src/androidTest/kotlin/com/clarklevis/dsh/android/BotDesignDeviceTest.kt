@@ -50,6 +50,8 @@ class BotDesignDeviceTest {
     @Test fun designHomeDrawerChatAndSchedule() =
         verifyDesignScenario(InstrumentationRegistry.getArguments().getString("botDesignState") ?: "normal")
 
+    @Test fun dismissUnconfirmedMessage() = verifyDesignScenario("unconfirmed")
+
     @Test fun notificationOpensAndSwitchesChat() = verifyDesignScenario("notification")
     @Test fun composerKeyboardSpacing() = verifyDesignScenario("keyboard-gap")
 
@@ -61,7 +63,8 @@ class BotDesignDeviceTest {
     @Test fun groupProfile() = verifyDesignScenario("conversation-room")
     @Test fun legacyGroupNameGuidance() = verifyDesignScenario("conversation-room-legacy")
 
-    private fun verifyDesignScenario(scenario: String) {
+    private fun verifyDesignScenario(requested: String) {
+        val scenario = if (requested in setOf("teamchat", "teamcreate", "teammenus", "teamdisband", "teambadges")) "teams" else requested
         val args = InstrumentationRegistry.getArguments()
         val label = args.getString("botCaptureLabel")?.takeIf { it.matches(Regex("[a-zA-Z0-9-]{1,64}")) } ?: "design"
         val application = ApplicationProvider.getApplicationContext<Application>()
@@ -109,8 +112,8 @@ class BotDesignDeviceTest {
         val suffix = when (scenario) {
             "empty", "loading", "error" -> "-empty"
             "unread-overflow" -> "-long"
-            "long", "markdown-images", "files", "failure", "approval", "genui", "bubble-widths", "role-profile", "page-parity" -> "-$scenario"
-            "navigation" -> "-page-parity"
+            "teams", "long", "markdown-images", "files", "failure", "approval", "genui", "bubble-widths", "role-profile", "page-parity" -> "-$scenario"
+            "navigation", "creation-label" -> "-page-parity"
             "role-schedule" -> "-role-profile"
             "images", "image-error", "sent-photo", "sent-stack" -> "-images"
             else -> ""
@@ -135,6 +138,12 @@ class BotDesignDeviceTest {
                     .put("text", body))
             }
             org.json.JSONObject(baseFixture).put("histories", org.json.JSONObject().put("chief", messages)).toString()
+        } else if (scenario == "unconfirmed") {
+            org.json.JSONObject(baseFixture).apply {
+                put("histories", org.json.JSONObject("""{"chief":[{"id":"later","kind":"bot","text":"后续回复仍然保留"}]}"""))
+                put("optimistic", org.json.JSONObject("""{"chief":[{"id":"bot-5","kind":"user","afterMessageId":"",
+                    "text":"请核对这条消息的发送状态，看看后面的对话能不能正常显示。"}]}"""))
+            }.toString()
         } else if (scenario == "tables") {
             val source = (1..6).joinToString("\n\n") { index ->
                 val columns = (1..8).joinToString("|") { "第${index}表第${it}列" }
@@ -181,6 +190,8 @@ class BotDesignDeviceTest {
                 """.trimIndent())
                 getJSONObject("histories").put("chief", items)
             }.toString()
+        } else if (scenario == "teams") {
+            org.json.JSONObject(baseFixture).put("conversationTest", scenario).toString()
         } else if (scenario.startsWith("conversation")) {
             org.json.JSONObject(baseFixture).apply {
                 put("conversationTest", scenario)
@@ -264,6 +275,287 @@ class BotDesignDeviceTest {
                     }
                 }
             }
+            if (scenario == "teams" || scenario == "chief-targets") {
+                val landscape = args.getString("botLandscape") == "1"
+                if (landscape) compose.runOnIdle { activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
+                device.setRotation(if (landscape) landscapeRotation else portraitRotation)
+                fun tap(tag: String) {
+                    compose.waitUntil(8_000) { compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
+                    compose.onNodeWithTag(tag).performScrollTo().performClick()
+                }
+                compose.waitUntil(6_000) { (activity?.resources?.configuration?.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE) == landscape }
+                if (scenario == "chief-targets") {
+                    val avatar = compose.onNodeWithTag("bot.chief")
+                    val card = compose.onNodeWithTag("bot.start-chat")
+                    val dp = compose.density.density
+                    card.performScrollTo()
+                    avatar.assertWidthIsEqualTo(44.dp)
+                    capture("01-home")
+                    avatar.performTouchInput { click(center) }
+                    compose.onNodeWithTag("bot.role-settings").assertIsDisplayed()
+                    capture("02-profile")
+                    compose.onNodeWithTag("bot.role-close").performClick()
+                    for ((x, y) in listOf(96 to -10, 96 to 10, 12 to 0, -40 to 0)) {
+                        card.performScrollTo().performTouchInput {
+                            val dx = if (x < 0) width + x * dp else x * dp
+                            click(androidx.compose.ui.geometry.Offset(dx, center.y + y * dp))
+                        }
+                        compose.waitUntil(5_000) { holder.botSnapshot.selectedChatId == "chief" }
+                        compose.onNodeWithTag("bot.chat-identity").assertIsDisplayed()
+                        compose.onNodeWithTag("bot.role-settings").assertDoesNotExist()
+                        if (y < 0) capture("03-chat")
+                        compose.onNodeWithTag("bot.chat-back").performClick()
+                        compose.waitUntil(5_000) { holder.botSnapshot.selectedChatId == null }
+                    }
+                    return
+                }
+                if (requested == "teambadges") {
+                    tap("bot.roster")
+                    for ((team, bot) in listOf("art" to "ui", "ops" to "ops1")) {
+                        tap("bot.section.$team")
+                        val badge = compose.onNodeWithTag("bot.team.badge.$bot")
+                        badge.performScrollTo().assertIsDisplayed()
+                        compose.onNodeWithTag("bot.team.rename").assertIsDisplayed()
+                        compose.onNodeWithTag("bot.team.add").assertExists()
+                        capture("badges-$team")
+                        if (team == "art") {
+                            tap("bot.team.add")
+                            compose.onNodeWithTag("bot.team.add.qa").performScrollTo().assertIsDisplayed()
+                            compose.onNodeWithTag("bot.team.back").performClick()
+                            badge.assertExists()
+                        }
+                        compose.onNodeWithTag("bot.team.back").performClick()
+                    }
+                    return
+                }
+                if (requested == "teamdisband") {
+                    tap("bot.roster")
+                    val section = if (args.getString("botFontScale") == "1.5") "ops" else "dev"
+                    val pocket = compose.onNodeWithTag("bot.section.$section")
+                    fun openMenu() {
+                        pocket.performScrollTo().performTouchInput { longClick() }
+                        compose.onNodeWithText("重命名团队").assertIsDisplayed()
+                        compose.onNodeWithText("解散团队").assertIsDisplayed()
+                    }
+                    if (!landscape && args.getString("botFontScale") == "1") {
+                        openMenu()
+                        compose.onNodeWithText("重命名团队").performClick()
+                        compose.onNodeWithTag("bot.team.name").assertTextContains("产品研发")
+                        compose.onNodeWithTag("bot.team.cancel").assertIsDisplayed().performClick()
+                    }
+                    openMenu()
+                    capture("01-actions")
+                    compose.onNodeWithText("解散团队").performClick()
+                    capture("02-confirm")
+                    compose.onNodeWithText("取消").performClick()
+                    pocket.assertExists()
+                    val before = holder.botSnapshot.chats
+                    openMenu()
+                    compose.onNodeWithText("解散团队").performClick()
+                    compose.onNodeWithText("解散").performClick()
+                    compose.waitUntil(6_000) { holder.botSnapshot.deletedSectionId == section }
+                    check(holder.botSnapshot.chats == before.map { if (it.sectionId == section) it.copy(sectionId = null) else it })
+                    pocket.assertDoesNotExist()
+                    compose.onNodeWithTag("bot.section.art").assertExists()
+                    capture("03-result")
+                    return
+                }
+                if (requested == "teammenus") {
+                    val list = if (compose.onAllNodesWithTag("bot.wide-chats").fetchSemanticsNodes().isEmpty()) "bot.home" else "bot.wide-chats"
+                    compose.onNodeWithTag(list).performScrollToNode(hasTestTag("bot.team.filter"))
+                    val filter = compose.onNodeWithTag("bot.team.filter")
+                    val create = compose.onNodeWithTag("bot.conversation.new")
+                    fun checkButtons() {
+                        filter.assertIsDisplayed().assertHeightIsAtLeast(44.dp)
+                        create.assertIsDisplayed().assertHeightIsEqualTo(44.dp).assertWidthIsEqualTo(44.dp)
+                        val left = filter.fetchSemanticsNode().boundsInRoot
+                        val right = create.fetchSemanticsNode().boundsInRoot
+                        check(left.right < right.left && kotlin.math.abs(left.center.y - right.center.y) <= 1f)
+                    }
+                    checkButtons()
+                    capture("01-home")
+                    filter.performTouchInput { click() }
+                    capture("02-filter")
+                    compose.onNodeWithText("内容运营与市场品牌增长团队长名称测试").performClick()
+                    compose.onNodeWithTag("bot.chat.room").assertDoesNotExist()
+                    checkButtons()
+                    capture("03-long")
+                    create.performTouchInput { click() }
+                    compose.onNodeWithTag("bot.conversation.team").assertIsDisplayed()
+                    capture("04-create")
+                    androidx.test.espresso.Espresso.pressBack()
+                    compose.onNodeWithTag("bot.conversation.team").assertDoesNotExist()
+                    return
+                }
+                if (requested == "teamcreate") {
+                    fun awaitTag(tag: String) {
+                        compose.waitUntil(8_000) { compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
+                    }
+                    fun save(value: String) {
+                        awaitTag("bot.team.name")
+                        val name = compose.onNodeWithTag("bot.team.name")
+                        if (!landscape || largeDevice) name.performScrollTo()
+                        withBotSoftwareKeyboard { keyboard ->
+                            name.performTouchInput { click() }
+                            compose.waitUntil(8_000) { keyboard() != null }
+                            fun checkLayout(label: String) {
+                                capture(label)
+                                val field = name.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+                                val save = compose.onNodeWithTag("bot.team.save").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+                                if (!landscape || largeDevice) {
+                                    val hint = compose.onNodeWithTag("bot.team.hint").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+                                    check(field.bottom <= hint.top && hint.bottom <= save.top)
+                                }
+                            }
+                            if (value == "QA") {
+                                checkLayout("keyboard")
+                                name.performTextReplacement("W".repeat(33))
+                                checkLayout("invalid")
+                            }
+                            name.performTextReplacement(value)
+                            checkLayout("edit-$value")
+                            compose.onNodeWithTag("bot.team.save").performClick()
+                        }
+                        compose.waitUntil(8_000) { holder.botSnapshot.sections.any { it.name == value } }
+                    }
+                    val wide = compose.onAllNodesWithTag("bot.wide-chats").fetchSemanticsNodes().isNotEmpty()
+                    compose.onNodeWithTag(if (wide) "bot.wide-chats" else "bot.home")
+                        .performScrollToNode(hasTestTag("bot.conversation.new"))
+                    tap("bot.conversation.new")
+                    capture("01-menu")
+                    compose.onNodeWithTag("bot.conversation.team").performClick()
+                    capture("02-create")
+                    if (!landscape && args.getString("botFontScale") == "1") {
+                        val hint = compose.onNodeWithText("还没有成员").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+                        val count = compose.onNodeWithText("0 位成员").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+                        val gap = (count.center.y - hint.center.y) / compose.density.density
+                        check(kotlin.math.abs(gap - (72f + 76f) / 2) <= 2f) { "空团队提示未在内衬中居中，中心间距为 $gap dp" }
+                    }
+                    save("QA")
+                    awaitTag("bot.team.first")
+                    capture("03-empty")
+                    tap("bot.team.first")
+                    awaitTag("bot.team.add.qa")
+                    capture("04-select")
+                    tap("bot.team.add.qa")
+                    awaitTag("bot.team.move.qa")
+                    capture("05-member")
+                    compose.onNodeWithTag("bot.team.badge.qa").performScrollTo().performTouchInput { longClick() }
+                    tap("bot.team.to.art")
+                    tap("bot.section.art")
+                    tap("bot.team.move.qa")
+                    awaitTag("bot.team.destinations")
+                    compose.onNodeWithTag("bot.team.destinations").performScrollToNode(hasTestTag("bot.team.create-move"))
+                    tap("bot.team.create-move")
+                    save("QA2")
+                    compose.waitUntil(8_000) { holder.botSnapshot.teams.last().members.singleOrNull()?.id == "qa" }
+                    awaitTag("bot.team.move.qa")
+                    capture("06-new-team")
+                    return
+                }
+                if (requested == "teamchat") {
+                    val id = if (args.getString("botFontScale") == "1") "qa" else "ops1"
+                    fun visitTeam() {
+                        compose.waitUntil(8_000) { compose.onAllNodesWithTag("bot.chat-team").fetchSemanticsNodes().isNotEmpty() }
+                        compose.onNodeWithTag("bot.chat-more").assertDoesNotExist()
+                        val bounds = listOf("bot.chat-back", "bot.chat-identity", "bot.chat-team").map {
+                            compose.onNodeWithTag(it).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+                        }
+                        check(bounds[1].left - bounds[0].right <= 20 * compose.density.density)
+                        val maxWidth = if (id == "qa") 108 else 149
+                        check(bounds[2].width <= maxWidth * compose.density.density)
+                        bounds.zipWithNext().forEach { (left, right) ->
+                            check(left.right <= right.left && kotlin.math.abs(left.center.y - right.center.y) <= compose.density.density * 2)
+                        }
+                        compose.onNodeWithTag("bot.chat-team").performClick()
+                        compose.waitUntil(8_000) { compose.onAllNodesWithTag("bot.team.chat.$id").fetchSemanticsNodes().isNotEmpty() }
+                    }
+                    val wide = compose.onAllNodesWithTag("bot.wide-chats").fetchSemanticsNodes().isNotEmpty()
+                    compose.onNodeWithTag(if (wide) "bot.wide-chats" else "bot.home")
+                        .performScrollToNode(hasTestTag("bot.chat.$id"))
+                    tap("bot.chat.$id")
+                    compose.waitUntil(8_000) { compose.onAllNodesWithTag("bot.chat-team").fetchSemanticsNodes().isNotEmpty() }
+                    compose.onNodeWithTag("bot.message-time.report").assertDoesNotExist()
+                    capture("01-chat")
+                    visitTeam()
+                    tap("bot.team.chat.$id")
+                    visitTeam()
+                    capture("02-team")
+                    return
+                }
+                capture("home")
+                if (!landscape && args.getString("botFontScale") == "1") {
+                    tap("bot.team.filter")
+                    compose.onNodeWithText("产品研发").performClick()
+                    compose.onNodeWithTag("bot.chat.room").assertDoesNotExist()
+                    compose.onNodeWithTag("bot.chat.qa").performScrollTo().performTouchInput { longClick() }
+                    compose.onNodeWithText("调动团队").performClick()
+                    capture("longpress")
+                    compose.onNodeWithTag("bot.team.cancel").performClick()
+                }
+                tap("bot.roster")
+                capture("wallet")
+                tap("bot.section.dev")
+                capture("badges")
+                tap("bot.team.move.qa")
+                capture("move")
+                if (!landscape && !largeDevice) {
+                    val handle = compose.onNodeWithTag("bot.panel-handle")
+                    val title = compose.onNodeWithTag("bot.panel-title")
+                    val top = title.fetchSemanticsNode().boundsInRoot.top
+                    handle.performTouchInput {
+                        down(center)
+                        moveBy(androidx.compose.ui.geometry.Offset(0f, -95f * compose.density.density), delayMillis = 400)
+                    }
+                    capture("drag")
+                    check(title.fetchSemanticsNode().boundsInRoot.top < top - 32 * compose.density.density)
+                    handle.performTouchInput { up() }
+                }
+                tap("bot.team.to.art")
+                tap("bot.section.art")
+                compose.onNodeWithTag("bot.team.move.qa").performScrollTo().assertIsDisplayed()
+                capture("moved")
+                compose.onNodeWithTag("bot.team.rename").performClick()
+                val name = compose.onNodeWithTag("bot.team.name")
+                if (!landscape || largeDevice) name.performScrollTo()
+                name.assertIsDisplayed().performClick()
+                name.performTextReplacement("视觉设计X")
+                capture("rename")
+                compose.onNodeWithTag("bot.team.save").assertIsDisplayed().performClick()
+                compose.waitUntil(8_000) { holder.botSnapshot.sections.any { it.name == "视觉设计X" } }
+                tap("bot.team.add")
+                tap("bot.team.add.client")
+                compose.waitUntil(8_000) { holder.botSnapshot.teams[1].members.size == 4 }
+                capture("added")
+                return
+            }
+            if (scenario == "unconfirmed") {
+                val landscape = args.getString("botLandscape") == "1"
+                if (landscape) compose.runOnIdle { activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
+                device.setRotation(if (landscape) landscapeRotation else portraitRotation)
+                compose.waitUntil(5_000) {
+                    activity?.resources?.configuration?.orientation == if (landscape)
+                        android.content.res.Configuration.ORIENTATION_LANDSCAPE
+                    else android.content.res.Configuration.ORIENTATION_PORTRAIT
+                }
+                compose.runOnIdle { java.util.Locale.setDefault(java.util.Locale.SIMPLIFIED_CHINESE) }
+                compose.onNodeWithTag("bot.start-chat").performScrollTo().performClick()
+                val remove = compose.onNodeWithTag("bot.dismiss-unconfirmed.bot-5")
+                val later = compose.onNodeWithTag("bot.message.later")
+                compose.onNodeWithTag("bot.timeline").performScrollToNode(hasTestTag("bot.message.bot-5"))
+                capture("before")
+                check(remove.fetchSemanticsNode().boundsInRoot.bottom <= later.fetchSemanticsNode().boundsInRoot.top)
+                remove.performTouchInput { click() }
+                capture("dialog")
+                compose.onNodeWithText("移除本地记录？").assertIsDisplayed()
+                compose.onNodeWithText("取消").performClick()
+                remove.assertIsDisplayed().performTouchInput { click() }
+                compose.onNode(hasText("移除") and hasAnyAncestor(isDialog())).performClick()
+                remove.assertDoesNotExist()
+                later.assertIsDisplayed()
+                capture("after")
+                return
+            }
             if (scenario == "keyboard-gap") {
                 val largeText = (args.getString("botFontScale")?.toFloatOrNull() ?: 1f) >= 1.5f
                 device.setRotation(if (largeDevice && largeText) landscapeRotation else portraitRotation)
@@ -297,7 +589,9 @@ class BotDesignDeviceTest {
                 for (chat in listOf("chief", "room")) {
                     compose.runOnIdle { holder.openBotNotification(chat) }
                     compose.waitUntil(5_000) { holder.botSnapshot.selectedChatId == chat }
-                    compose.onNodeWithTag("bot.chat-more").assertIsDisplayed()
+                    compose.onNodeWithTag("bot.chat-identity").assertIsDisplayed()
+                    val more = compose.onNodeWithTag("bot.chat-more")
+                    if (chat == "room") more.assertIsDisplayed() else more.assertDoesNotExist()
                     check(holder.botSnapshot.unreadCount(chat) == 0)
                     capture("notification-$chat")
                 }
@@ -386,6 +680,31 @@ class BotDesignDeviceTest {
                 copies[4].performScrollTo()
                 capture("previous-table")
                 verifyCopy(5)
+                return
+            }
+            if (scenario == "creation-label") {
+                val landscape = args.getString("botLandscape") == "1"
+                if (landscape) compose.runOnIdle { activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
+                device.setRotation(if (landscape) landscapeRotation else portraitRotation)
+                compose.waitUntil(6_000) {
+                    (activity?.resources?.configuration?.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE) == landscape
+                }
+                compose.onNodeWithTag("bot.roster").performScrollTo().performClick()
+                compose.onNodeWithTag("bot.new").assertIsEnabled().performClick()
+                val submit = compose.onNodeWithTag("bot.create.submit")
+                val field = compose.onNodeWithTag("bot.create.role").performScrollTo()
+                submit.assertIsEnabled()
+                capture("optional")
+                field.performClick().performTextReplacement("a".repeat(25))
+                submit.assertIsNotEnabled()
+                field.performTextReplacement("测试工程师")
+                field.assertTextContains("测试工程师")
+                submit.assertIsEnabled()
+                androidx.test.espresso.Espresso.closeSoftKeyboard()
+                field.performScrollTo()
+                capture("filled")
+                field.performTextReplacement("")
+                submit.assertIsEnabled()
                 return
             }
             if (scenario == "navigation") {
@@ -1534,8 +1853,17 @@ class BotDesignDeviceTest {
                 return
             }
             if (scrollFixture) {
-                device.setRotation(if (largeDevice) landscapeRotation else portraitRotation)
+                val landscape = args.getString("botLandscape")?.let { it == "1" } ?: largeDevice
+                if (landscape) compose.runOnIdle { activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
+                device.setRotation(if (landscape) landscapeRotation else portraitRotation)
+                compose.waitUntil(6_000) {
+                    (activity?.resources?.configuration?.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE) == landscape
+                }
                 compose.onNodeWithTag("bot.start-chat").performClick()
+                val history = compose.onNodeWithTag("bot.timeline").fetchSemanticsNode().boundsInRoot
+                val identity = compose.onNodeWithTag("bot.chat-identity").fetchSemanticsNode().boundsInRoot
+                val glass = compose.onNodeWithTag("conversation-top-glass").fetchSemanticsNode().boundsInRoot
+                check(history.top < identity.top && glass.top <= history.top && glass.bottom > identity.bottom)
                 val latest = compose.onNodeWithTag("bot.message.scroll-$messageCount")
                 latest.assertIsDisplayed()
                 if (scrollProfile) {
@@ -1703,8 +2031,7 @@ class BotDesignDeviceTest {
             compose.onNodeWithTag("bot.start-chat").performScrollTo().performClick()
             compose.onNodeWithTag("bot.composer").assertIsDisplayed()
             check(compose.onAllNodesWithText("Chief", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty())
-            val more = compose.onNodeWithTag("bot.chat-more").fetchSemanticsNode().boundsInRoot
-            check(kotlin.math.abs(more.width - more.height) < 2) { "更多按钮应为正圆" }
+            compose.onNodeWithTag("bot.chat-more").assertDoesNotExist()
             capture("04-chat")
             compose.onNodeWithTag("bot.composer").performClick().performTextInput("@")
             compose.onNodeWithTag("bot.mention.member.researcher").assertIsDisplayed().performClick()

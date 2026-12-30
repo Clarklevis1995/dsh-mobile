@@ -7,7 +7,6 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -34,8 +33,6 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -109,6 +106,7 @@ internal fun BotManagementFlow(holder: AndroidSharedStateHolder, onDismiss: () -
         else navigation.pushBotPage(target.name)
     }
     var name by rememberSaveable { mutableStateOf("") }
+    var role by rememberSaveable { mutableStateOf("") }
     var local by rememberSaveable { mutableStateOf(false) }
     var agentId by rememberSaveable { mutableStateOf<String?>(null) }
     var cloudOverride by rememberSaveable { mutableStateOf<String?>(null) }
@@ -131,7 +129,9 @@ internal fun BotManagementFlow(holder: AndroidSharedStateHolder, onDismiss: () -
     val suggestedName = BotCreationRules.freshName(appText("新 Bot"), snapshot.chats)
     val finalName = name.ifBlank { suggestedName }
     val nameError = BotCreationRules.nameProblem(finalName, snapshot.chats)
-    val creationReady = canCreate && look != null && (!local || agent != null) && nameError == null && state.error != "uncertain"
+    val validRole = BotCreationRules.validRole(role)
+    val creationReady = canCreate && validRole && (state.roleSupported || role.isEmpty()) &&
+        look != null && (!local || agent != null) && nameError == null && state.error != "uncertain"
 
     fun back() {
         if (state.saving) return
@@ -169,6 +169,7 @@ internal fun BotManagementFlow(holder: AndroidSharedStateHolder, onDismiss: () -
                             ManagementPill(appText("新建 Bot"), colors, R.drawable.ic_add, enabled = canCreate,
                                 modifier = Modifier.testTag("bot.new")) {
                                 name = ""
+                                role = ""
                                 local = false
                                 agentId = null
                                 cloudOverride = null
@@ -241,7 +242,7 @@ internal fun BotManagementFlow(holder: AndroidSharedStateHolder, onDismiss: () -
                             ManagementAction(appText("创建 Bot"), creationReady, state.saving, Modifier.testTag("bot.create.submit")) {
                                 val selected = look ?: return@ManagementAction
                                 holder.createBot(finalName, selected.shape, selected.color, photo, if (local) localModel else cloudModel,
-                                    if (local) null else effort, agentAppearance = local && !customLook)
+                                    if (local) null else effort, agentAppearance = local && !customLook, role = role)
                             }
                         }) {
                         Row(Modifier.fillMaxWidth().managementSurface(colors).testTag("bot.create.appearance")
@@ -254,8 +255,8 @@ internal fun BotManagementFlow(holder: AndroidSharedStateHolder, onDismiss: () -
                                 }
                             }.padding(16.dp).heightIn(min = 52.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            ManagementFace(colors, photo ?: agent?.image?.takeIf { local && !customLook }
-                                ?: look?.let { appearance?.image(it.shape, it.color) }, 52.dp)
+                            BotFace(photo ?: agent?.image?.takeIf { local && !customLook }
+                                ?: look?.let { appearance?.image(it.shape, it.color) }, 52.dp, name = finalName, tile = colors.soft)
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(appText("形象"), color = colors.text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                                 val hint = when {
@@ -274,21 +275,7 @@ internal fun BotManagementFlow(holder: AndroidSharedStateHolder, onDismiss: () -
                         }
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             ManagementCaption(appText("名字"), colors)
-                            val shape = RoundedCornerShape(16.dp)
-                            BasicTextField(
-                                value = name, onValueChange = { name = it }, enabled = !state.saving, singleLine = true,
-                                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).clip(shape).background(colors.card)
-                                    .border(1.dp, colors.line, shape).testTag("bot.create.name")
-                                    .semantics { contentDescription = appText("名字") },
-                                cursorBrush = SolidColor(colors.accent), textStyle = TextStyle(color = colors.text, fontSize = 16.sp),
-                                decorationBox = { input ->
-                                    Box(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 16.dp, vertical = 10.dp),
-                                        contentAlignment = Alignment.CenterStart) {
-                                        if (name.isEmpty()) Text(suggestedName, color = colors.secondary, fontSize = 16.sp)
-                                        input()
-                                    }
-                                }
-                            )
+                            CreationField(name, suggestedName, appText("名字"), "bot.create.name", !state.saving, colors) { name = it }
                             if (nameError == null) ManagementCaption(appText("留空会使用自动生成的名字。"), colors)
                             else Text(when (nameError) {
                                 "duplicate" -> appText("已经有一个同名 Bot。")
@@ -296,6 +283,14 @@ internal fun BotManagementFlow(holder: AndroidSharedStateHolder, onDismiss: () -
                                 "reserved" -> appText("这个名字在群聊中有保留用途。")
                                 else -> appText("名字不能包含 @、反引号或控制字符。")
                             }, fontSize = 13.sp, color = managementError())
+                        }
+                        if (state.roleSupported || role.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                ManagementCaption(appText("标签"), colors)
+                                CreationField(role, appText("研究、行政…"), appText("标签"), "bot.create.role", !state.saving, colors) { role = it }
+                                if (validRole) ManagementCaption(appText("选填，会显示在 Bot 名字下方。"), colors)
+                                else Text(appText("标签限一行，最多 24 个字符。"), fontSize = 13.sp, color = managementError())
+                            }
                         }
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             ManagementCaption(appText("运行方式"), colors)
@@ -406,7 +401,7 @@ internal fun BotManagementFlow(holder: AndroidSharedStateHolder, onDismiss: () -
                         }) {
                             Box(Modifier.fillMaxWidth().heightIn(min = 84.dp).managementSurface(colors),
                                 contentAlignment = Alignment.Center) {
-                                ManagementFace(colors, photoDraft ?: current?.let { appearance?.image(it.shape, it.color) }, 72.dp, tile = false)
+                                BotFace(photoDraft ?: current?.let { appearance?.image(it.shape, it.color) }, 72.dp)
                             }
                             if (appearance != null && current != null) {
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -423,7 +418,7 @@ internal fun BotManagementFlow(holder: AndroidSharedStateHolder, onDismiss: () -
                                                         appearanceDraft = current.copy(shape = shape.id)
                                                         photoDraft = null
                                                     }, contentAlignment = Alignment.Center) {
-                                                    ManagementFace(colors, shape.images[current.color], 40.dp, tile = false)
+                                                    BotFace(shape.images[current.color], 40.dp)
                                                 }
                                             }
                                             repeat(5 - row.size) { Spacer(Modifier.weight(1f)) }
@@ -496,7 +491,7 @@ internal fun BotManagementFlow(holder: AndroidSharedStateHolder, onDismiss: () -
                                                         photoDraft = entry.image
                                                         openPage(BotManagementDestination.Appearance)
                                                     }.padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
-                                                    ManagementFace(colors, entry.image, 68.dp)
+                                                    BotFace(entry.image, 68.dp, tile = colors.soft)
                                                 }
                                             }
                                             repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
@@ -589,6 +584,26 @@ private fun ManagementPill(text: String, colors: ManagementColors, icon: Int? = 
 }
 
 @Composable
+private fun CreationField(value: String, placeholder: String, label: String, tag: String, enabled: Boolean,
+    colors: ManagementColors, onChange: (String) -> Unit) {
+    val shape = RoundedCornerShape(16.dp)
+    BasicTextField(
+        value = value, onValueChange = onChange, enabled = enabled, singleLine = true,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).clip(shape).background(colors.card)
+            .border(1.dp, colors.line, shape).testTag(tag)
+            .semantics { contentDescription = label },
+        cursorBrush = SolidColor(colors.accent), textStyle = TextStyle(color = colors.text, fontSize = 16.sp),
+        decorationBox = { input ->
+            Box(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 16.dp, vertical = 10.dp),
+                contentAlignment = Alignment.CenterStart) {
+                if (value.isEmpty()) Text(placeholder, color = colors.secondary, fontSize = 16.sp)
+                input()
+            }
+        }
+    )
+}
+
+@Composable
 private fun ManagementCaption(text: String, colors: ManagementColors, modifier: Modifier = Modifier) {
     Text(text, modifier, fontSize = 13.sp, lineHeight = 17.sp, color = colors.secondary)
 }
@@ -676,17 +691,6 @@ private fun ManagementEffortPicker(colors: ManagementColors, options: List<BotRo
                 DshMenuItem(text = { Text(option.title) }, onClick = { expanded = false; select(option.id) })
             }
         }
-    }
-}
-
-@Composable
-private fun ManagementFace(colors: ManagementColors, image: String?, size: Dp, tile: Boolean = true) {
-    val context = LocalContext.current
-    val cache = PluginIconImageCache.shared(context)
-    val bitmap by produceState(cache.peekDataUrl(image), image) { value = cache.loadDataUrl(image) }
-    Box(Modifier.size(size).clip(RoundedCornerShape(size * .28f)).background(if (tile) colors.soft else Color.Transparent),
-        contentAlignment = Alignment.Center) {
-        bitmap?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
     }
 }
 

@@ -8,7 +8,6 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.SystemClock
-import android.util.Base64
 import android.util.Log
 import android.widget.Toast
 import androidx.compose.runtime.getValue
@@ -180,6 +179,14 @@ class AndroidVoiceInputAdapter(
         }
     }
 
+    private fun prepareAudio(token: String, preview: Boolean, read: () -> ByteArray) {
+        val plan = shared.transcriptionPlan(token, preview) ?: return
+        scope.launch {
+            val prepared = withContext(Dispatchers.Default) { plan.prepare(read()) }
+            apply(shared.transcriptionReady(prepared, SystemClock.elapsedRealtime()))
+        }
+    }
+
     private fun apply(transition: SharedVoiceInputTransition) {
         val previousPhase = state.phase
         state = transition.snapshot
@@ -193,12 +200,8 @@ class AndroidVoiceInputAdapter(
         transition.effects.forEach { effect ->
             when (effect.action) {
                 "focusEditor" -> onFocusEditor?.invoke()
-                "preview" -> scope.launch {
-                    val audio = withContext(Dispatchers.Default) {
-                        val pcm = recorder.preview(effect.recordingId, effect.previewBytes)
-                        VoiceAudioFormat.previewPcm(pcm, effect.previewBytes)
-                    }
-                    apply(shared.previewReady(effect.recordingId, audio))
+                "preview" -> prepareAudio(effect.recordingId, preview = true) {
+                    recorder.preview(effect.recordingId, effect.previewBytes)
                 }
                 "hapticStart", "hapticCancel", "hapticRelease" -> {
                     onHapticFeedback?.invoke(effect.action)
@@ -234,7 +237,7 @@ class AndroidVoiceInputAdapter(
                             apply(shared.captureStarted(token, SystemClock.elapsedRealtime()))
                         },
                         level = { apply(shared.level(id = token, rms = it, nowMilliseconds = SystemClock.elapsedRealtime())) },
-                        finished = { apply(shared.captureFinished(token, it, SystemClock.elapsedRealtime())) },
+                        finished = { pcm -> prepareAudio(token, preview = false) { pcm } },
                         failure = { apply(shared.captureFailed(token, UiMessage.raw(appText("无法录音，请检查麦克风权限或通话状态")))) },
                     )
                 }
@@ -282,7 +285,7 @@ interface AndroidVoiceAudioCapturing {
         id: String,
         started: () -> Unit,
         level: (Float) -> Unit,
-        finished: (String) -> Unit,
+        finished: (ByteArray) -> Unit,
         failure: () -> Unit,
     )
 
@@ -392,7 +395,7 @@ private class AndroidVoiceRecorder : AndroidVoiceAudioCapturing {
         id: String,
         started: () -> Unit,
         level: (Float) -> Unit,
-        finished: (String) -> Unit,
+        finished: (ByteArray) -> Unit,
         failure: () -> Unit,
     ) {
         capture?.let { stop(it.id, true) }
@@ -400,7 +403,6 @@ private class AndroidVoiceRecorder : AndroidVoiceAudioCapturing {
         capture = current
         scope.launch {
             var audio: AudioRecord? = null
-            var encoded: String? = null
             var failed = false
             try {
                 if (current.stopped) return@launch
@@ -451,7 +453,11 @@ private class AndroidVoiceRecorder : AndroidVoiceAudioCapturing {
                         }
                     }
                 }
-                if (!current.discard) encoded = Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP)
+                if (!current.discard) {
+                    // 不等待 AudioRecord.stop()，硬件回收仍在串行采集线程完成。
+                    val pcm = bytes.toByteArray()
+                    scope.launch(Dispatchers.Main.immediate) { if (!current.discard) finished(pcm) }
+                }
             } catch (_: Exception) {
                 failed = !current.discard
             } finally {
@@ -468,11 +474,7 @@ private class AndroidVoiceRecorder : AndroidVoiceAudioCapturing {
                 if (!retained) audio?.release()
                 if (capture === current) capture = null
             }
-            if (!current.discard) {
-                scope.launch(Dispatchers.Main.immediate) {
-                    if (failed) failure() else encoded?.let(finished)
-                }
-            }
+            if (failed && !current.discard) scope.launch(Dispatchers.Main.immediate) { failure() }
         }
     }
 

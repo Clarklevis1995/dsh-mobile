@@ -92,6 +92,7 @@
     "defaultCreationModel": "GPT-6.1 Terra",
     "creation": {
       "supported": true,
+      "roleSupported": true,
       "appearance": {
         "shapes": [
           {

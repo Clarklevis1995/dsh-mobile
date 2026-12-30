@@ -37,8 +37,7 @@ struct BotRosterView: View {
                     ForEach(Array(roster.enumerated()), id: \.element.id) { index, bot in
                         Button { role = BotRoleSelection(id: bot.id) } label: {
                             HStack(spacing: 12) {
-                                BotAvatar(chat: bot, size: 44, main: bot.id == model.snapshot.mainBotId)
-                                    .background(Color("BotLavenderSoft"), in: RoundedRectangle(cornerRadius: 14))
+                                BotFace(image: bot.image, size: 44, tile: true, name: bot.name)
                                 VStack(alignment: .leading, spacing: 3) {
                                     HStack(spacing: 8) {
                                         Text(bot.name).appFont(.system(size: 17, weight: .semibold))
@@ -98,6 +97,13 @@ private extension View {
     func botManagementPill() -> some View {
         background(BotManagementStyle.card, in: Capsule())
             .overlay { Capsule().strokeBorder(BotManagementStyle.rim, lineWidth: 0.75).allowsHitTesting(false) }
+    }
+
+    func botCreationField() -> some View {
+        appFont(.system(size: 16)).padding(.horizontal, 16).padding(.vertical, 10)
+            .frame(minHeight: 52)
+            .background(BotManagementStyle.card, in: RoundedRectangle(cornerRadius: 16))
+            .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(Color("BotLine"), lineWidth: 1) }
     }
 
     func botManagementCard() -> some View {
@@ -227,6 +233,7 @@ struct BotCreationView: View {
     @State private var photo: String?
     @State private var customLook = false
     @State private var name = ""
+    @State private var role = ""
     @State private var nameEdited = false
     @State private var local = false
     @State private var agentID: String?
@@ -242,7 +249,8 @@ struct BotCreationView: View {
     private var suggestedName: String { BotCreationRules.shared.freshName(base: String(localized: "新 Bot"), roster: model.snapshot.chats) }
     private var finalName: String { name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? suggestedName : name }
     private var problem: String? { BotCreationRules.shared.nameProblem(name: finalName, roster: model.snapshot.chats) }
-    private var canSubmit: Bool { model.canCreateBot && problem == nil && look != nil && (!local || agent != nil) && state.error != "uncertain" }
+    private var validRole: Bool { BotCreationRules.shared.validRole(role: role) }
+    private var canSubmit: Bool { model.canCreateBot && validRole && (state.roleSupported || role.isEmpty) && problem == nil && look != nil && (!local || agent != nil) && state.error != "uncertain" }
     private var models: [BotRoleOption] { local ? state.agentModels : model.snapshot.creationModels }
     private var modelTitle: String {
         let ref = local ? localModel : cloudModel
@@ -253,6 +261,7 @@ struct BotCreationView: View {
         BotManagementPage(title: LocalizedStringKey("新建 Bot"), back: { dismiss() }, backDisabled: state.saving) { EmptyView() } content: {
             appearanceRow
             nameField
+            if state.roleSupported || !role.isEmpty { roleField }
             VStack(alignment: .leading, spacing: 8) {
                 BotManagementCaption(LocalizedStringKey("运行方式"))
                 Picker(LocalizedStringKey("运行方式"), selection: $local) {
@@ -270,7 +279,7 @@ struct BotCreationView: View {
         } footer: {
             BotManagementAction(title: LocalizedStringKey("创建 Bot"), enabled: canSubmit, busy: state.saving) {
                 guard let look else { return }
-                model.createBot(name: finalName, look: look, image: photo,
+                model.createBot(name: finalName, role: role, look: look, image: photo,
                     model: local ? localModel : cloudModel, effort: local ? nil : effort, agentAppearance: local && !customLook)
             }.accessibilityIdentifier("bot.create.submit")
         }
@@ -306,8 +315,8 @@ struct BotCreationView: View {
             else { destination = .appearance }
         } label: {
             HStack(spacing: 12) {
-                BotCreationFace(image: photo ?? (local && !customLook ? agent?.image : nil) ??
-                    look.flatMap { state.appearance?.image(shape: $0.shape, color: $0.color) }, size: 52)
+                BotFace(image: photo ?? (local && !customLook ? agent?.image : nil) ??
+                    look.flatMap { state.appearance?.image(shape: $0.shape, color: $0.color) }, size: 52, tile: true, name: finalName)
                 VStack(alignment: .leading, spacing: 4) {
                     Text("形象").appFont(.system(size: 15, weight: .medium))
                     if local, let agent, !customLook {
@@ -334,15 +343,26 @@ struct BotCreationView: View {
                 text: $name,
                 prompt: Text(suggestedName).foregroundColor(BotManagementStyle.secondary)
             )
-                .appFont(.system(size: 16)).padding(.horizontal, 16).padding(.vertical, 10)
-                .frame(minHeight: 52)
-                .background(BotManagementStyle.card, in: RoundedRectangle(cornerRadius: 16))
-                .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(Color("BotLine"), lineWidth: 1) }
+                .botCreationField()
                 .onChange(of: name) { _ in nameEdited = true }
                 .accessibilityLabel("名字").accessibilityIdentifier("bot.create.name")
             if nameEdited, let problem {
                 Text(nameHelp(problem)).appFont(.system(size: 13)).foregroundStyle(.red)
             } else { BotManagementCaption(LocalizedStringKey("留空会使用自动生成的名字。")) }
+        }
+    }
+
+    private var roleField: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            BotManagementCaption(LocalizedStringKey("标签"))
+            TextField("标签", text: $role, prompt: Text("研究、行政…").foregroundColor(BotManagementStyle.secondary))
+                .botCreationField()
+                .accessibilityLabel("标签").accessibilityIdentifier("bot.create.role")
+            if !validRole {
+                Text("标签限一行，最多 24 个字符。").appFont(.system(size: 13)).foregroundStyle(.red)
+            } else {
+                BotManagementCaption(LocalizedStringKey("选填，会显示在 Bot 名字下方。"))
+            }
         }
     }
 
@@ -461,22 +481,6 @@ private struct BotModelPickerView: View {
     }
 }
 
-private struct BotCreationFace: View {
-    var image: String?
-    var size: CGFloat
-    var tile = true
-
-    var body: some View {
-        ZStack {
-            if tile { RoundedRectangle(cornerRadius: size * 0.28).fill(Color("BotLavenderSoft")) }
-            if let image {
-                BotFace(chat: BotChat(id: "creation-preview", name: "", room: false, role: "", preview: "",
-                    image: image, lastAt: 0, running: false, part: 0, imageRef: nil, memberIds: [], sessionId: nil, profile: nil, hidden: false), size: size)
-            }
-        }.frame(width: size, height: size).accessibilityHidden(true)
-    }
-}
-
 private struct BotAppearanceView: View {
     @ObservedObject var model: BotModeModel
     @Environment(\.dismiss) private var dismiss
@@ -499,7 +503,7 @@ private struct BotAppearanceView: View {
 
     var body: some View {
         BotManagementPage(title: LocalizedStringKey("编辑形象"), back: { dismiss() }) { EmptyView() } content: {
-            BotCreationFace(image: photo ?? catalog?.image(shape: look.shape, color: look.color), size: 72, tile: false)
+            BotFace(image: photo ?? catalog?.image(shape: look.shape, color: look.color), size: 72)
                 .frame(minHeight: 84).botManagementCard()
             if let catalog {
                 VStack(alignment: .leading, spacing: 8) {
@@ -508,7 +512,7 @@ private struct BotAppearanceView: View {
                         ForEach(catalog.shapes, id: \.id) { shape in
                             let selected = photo == nil && look.shape == shape.id
                             Button { look = BotCreationLook(shape: shape.id, color: look.color); photo = nil } label: {
-                                BotCreationFace(image: shape.images[look.color], size: 40, tile: false)
+                                BotFace(image: shape.images[look.color], size: 40)
                                     .frame(maxWidth: .infinity, minHeight: 52)
                                     .background(selected ? Color("BotLavenderSoft") : BotManagementStyle.card,
                                         in: RoundedRectangle(cornerRadius: 14))
@@ -615,7 +619,7 @@ private struct BotAvatarLibraryView: View {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 72), spacing: 10)], spacing: 10) {
                 ForEach(state.photos, id: \.id) { item in
                     Button { pick(item.image); dismiss() } label: {
-                        BotCreationFace(image: item.image, size: 68).padding(6).botManagementCard()
+                        BotFace(image: item.image, size: 68, tile: true).padding(6).botManagementCard()
                     }.buttonStyle(.plain).accessibilityLabel(item.name)
                 }
             }

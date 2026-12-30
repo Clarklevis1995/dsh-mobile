@@ -20,6 +20,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
@@ -144,6 +145,37 @@ class BotModeDeviceTest {
     }
 
     @Test
+    fun realHostSidebarSections() = withHost(animatedHome = false) { holder, capture, _ ->
+        val chatId = holder.botSnapshot.chats.single { it.name == "QA Android" }.id
+        val name = "QA" + UUID.randomUUID().toString().take(5)
+        fun tap(tag: String) {
+            compose.waitUntil(8_000) { compose.onAllNodes(hasTestTag(tag)).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNode(hasTestTag(tag)).performClick()
+        }
+        fun save(title: String) {
+            val field = compose.onNode(hasTestTag("bot.team.name"))
+            field.performScrollTo().performClick()
+            field.performTextReplacement(title)
+            compose.onNode(hasTestTag("bot.team.save")).performClick()
+            compose.waitUntil(10_000) { holder.botSnapshot.sections.any { it.name == title } && !holder.botSnapshot.sectionSaving }
+        }
+        compose.onNode(hasTestTag("bot.conversation.new")).performClick()
+        compose.onNode(hasText("新建团队")).performClick()
+        save(name)
+        val section = holder.botSnapshot.sections.single { it.name == name }.id
+        tap("bot.team.rename")
+        save(name + "X")
+        tap("bot.team.add")
+        tap("bot.team.add." + chatId)
+        compose.waitUntil(10_000) { holder.botSnapshot.chats.single { it.id == chatId }.sectionId == section }
+        capture("grouped")
+        tap("bot.team.move." + chatId)
+        compose.onNode(hasText("移出当前团队")).performScrollTo().performClick()
+        compose.waitUntil(10_000) { holder.botSnapshot.chats.single { it.id == chatId }.sectionId == null }
+        capture("ungrouped")
+    }
+
+    @Test
     fun realHostRoomProfile() = withHost(animatedHome = false) { holder, capture, _ ->
         val original = holder.botSnapshot.chats.single { it.room && it.name.startsWith("QA-") && it.image == null }
         val id = original.id
@@ -256,6 +288,7 @@ class BotModeDeviceTest {
         val settings = hasTestTag("bot.role-settings")
 
         compose.onNode(hasTestTag("bot.roster")).performClick()
+        if (holder.botSnapshot.hasSectionList) compose.onNode(hasTestTag("bot.teams.all")).performClick()
         compose.onNode(copy).assertDoesNotExist()
         compose.onNode(chief).performClick()
         compose.onNode(settings).performClick()
@@ -289,6 +322,7 @@ class BotModeDeviceTest {
         compose.onNode(hasTestTag("bot.schedules")).assertIsDisplayed()
         capture("01-home")
         compose.onNode(hasTestTag("bot.roster")).performClick()
+        if (holder.botSnapshot.hasSectionList) compose.onNode(hasTestTag("bot.teams.all")).performClick()
         compose.onNode(hasTestTag("bot.new")).assertIsDisplayed()
         capture("02-roster")
         compose.onNode(hasTestTag("bot.new")).performClick()

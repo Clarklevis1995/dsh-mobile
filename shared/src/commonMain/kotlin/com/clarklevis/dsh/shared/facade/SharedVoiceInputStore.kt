@@ -18,7 +18,8 @@ private const val WAVEFORM_TRIGGER_LEVEL = 0.08f
 private const val SECONDS_PER_MINUTE = 60
 private const val SWIPE_DISTANCE = 64f
 private const val PREVIEW_INTERVAL_MS = 1_300L
-private const val PREVIEW_TIMEOUT_MS = 8_000L
+private const val QUIET_RMS = 0.001f
+private const val MAX_LEVEL_GAP_MS = 150L
 private const val MAX_PREVIEW_INTERVAL_MS = 5_000L
 
 /** 两端只渲染此状态；识别流程、音量归一化与草稿冲突策略只有一份。 */
@@ -116,6 +117,8 @@ class SharedVoiceInputStore {
     private var captureReady = false
     private var sendOnRelease = false
     private var holdingWithImages = false
+    private var quietSince: Long? = null
+    private var lastLevelAt: Long? = null
     private var lastPreviewAt = 0L
     private var previewDirty = false
     private var readingPreview = false
@@ -144,7 +147,6 @@ class SharedVoiceInputStore {
             when (type) {
                 "speech-subscribe" -> "speech-subscribed"
                 "speech-prepare" -> "speech-preparing"
-                "speech-transcribe" -> "speech-transcript"
                 "speech-cancel" -> "speech-cancelled"
                 else -> type
             }
@@ -162,7 +164,6 @@ class SharedVoiceInputStore {
                     put("requestId", requestId)
                     content()
                 }.toString(),
-            timeoutMilliseconds = if (type == "speech-transcribe") 185_000 else null,
         )
     }
 
@@ -261,6 +262,8 @@ class SharedVoiceInputStore {
         recordingId = id()
         holdingWithImages = false
         sendOnRelease = false
+        quietSince = null
+        lastLevelAt = null
         lastPreviewAt = nowMilliseconds
         resetPreview()
         phaseStartedAt = nowMilliseconds
@@ -406,6 +409,14 @@ class SharedVoiceInputStore {
         nowMilliseconds: Long,
     ): SharedVoiceInputTransition {
         if (id != recordingId || state.phase !in setOf("priming", "recording")) return result()
+        // 只抵扣已经连续采集到的静音。回调缺失、过期或尾音恢复时仍保留完整收尾窗口。
+        val continuous = lastLevelAt?.let { nowMilliseconds - it in 0..MAX_LEVEL_GAP_MS } == true
+        quietSince = when {
+            rms !in 0f..QUIET_RMS -> null
+            continuous -> quietSince ?: nowMilliseconds
+            else -> nowMilliseconds
+        }
+        lastLevelAt = nowMilliseconds
         val normalized =
             if (rms.isFinite()) {
                 (
@@ -475,37 +486,57 @@ class SharedVoiceInputStore {
         return result(requests = stopPreview, effects = listOf(stopCapture(requireNotNull(recordingId))))
     }
 
-    private fun stopCapture(id: String) =
-        VoiceHardwareEffect(
-            "stop",
-            id,
-            delayMilliseconds = VoiceInputInteraction.CAPTURE_TAIL_MILLISECONDS,
-        )
+    private fun stopCapture(id: String): VoiceHardwareEffect {
+        val tail = VoiceInputInteraction.CAPTURE_TAIL_MILLISECONDS
+        val last = lastLevelAt
+        val quiet = quietSince
+        val captured = if (last != null && quiet != null && phaseStartedAt - last in 0..MAX_LEVEL_GAP_MS) {
+            (last - quiet).coerceIn(0L, tail)
+        } else 0L
+        return VoiceHardwareEffect("stop", id, delayMilliseconds = tail - captured)
+    }
 
-    fun captureFinished(
-        id: String,
-        pcmBase64: String,
-        nowMilliseconds: Long,
-    ): SharedVoiceInputTransition {
-        if (id != recordingId || state.phase != "stopping") return result()
-        val capturedPcm = runCatching { Base64.decode(pcmBase64) }.getOrNull() ?: return fail(UiMessage("voice.recordingInvalid"))
-        if (capturedPcm.isEmpty()) return noSpeech()
-        if (capturedPcm.size % 2 != 0 ||
-            capturedPcm.size > VoiceAudioFormat.MAX_CAPTURE_BYTES
-        ) {
-            return fail(UiMessage("voice.recordingInvalid"))
+    fun transcriptionPlan(id: String, preview: Boolean): VoiceTranscriptionPlan? {
+        if (id != recordingId) return null
+        if (preview && (!readingPreview || state.phase != "recording")) return null
+        if (!preview && state.phase != "stopping") return null
+        return VoiceTranscriptionPlan(id, if (preview) id() else id, preview, allowedPcmBytes(), recordedProvider, recordedLanguage)
+    }
+
+    fun captureFinished(id: String, pcmBase64: String, nowMilliseconds: Long): SharedVoiceInputTransition =
+        acceptEncoded(id, pcmBase64, false, nowMilliseconds)
+
+    fun previewCaptured(id: String, pcmBase64: String): SharedVoiceInputTransition =
+        acceptEncoded(id, pcmBase64, true, 0L)
+
+    private fun acceptEncoded(id: String, encoded: String, preview: Boolean, now: Long): SharedVoiceInputTransition {
+        val plan = transcriptionPlan(id, preview) ?: return result()
+        val pcm = runCatching { Base64.decode(encoded) }.getOrNull()
+        return transcriptionReady(if (pcm == null) plan.invalid() else plan.prepare(pcm), now)
+    }
+
+    /** 后台处理期间可能已经松手、取消、断线或切换会话。只有当前录音可以提交。 */
+    fun transcriptionReady(prepared: PreparedVoiceTranscription, nowMilliseconds: Long): SharedVoiceInputTransition {
+        val plan = prepared.plan
+        if (plan.recordingId != recordingId) return result()
+        if (plan.preview) {
+            if (!readingPreview || state.phase != "recording") return result()
+            readingPreview = false
+            if (state.cancelArmed || prepared.request == null || plan.limit > allowedPcmBytes()) return result()
+            previewId = plan.requestId
+            return result(listOf(prepared.request))
         }
-        // 到达上限的硬件回调可能多出一个采样窗口，统一裁到公布的限制。
-        val allowedBytes = allowedPcmBytes()
-        val pcm = capturedPcm.copyOf(minOf(capturedPcm.size, allowedBytes))
-        if (pcm.size < VoiceAudioFormat.MIN_PCM_BYTES) return fail(UiMessage("voice.recordingLimitTooSmall"))
-        val finalRequest = transcribe(id, VoiceAudioFormat.recognitionAudio(pcm, allowedBytes))
+        if (state.phase != "stopping") return result()
+        if (prepared.pcmBytes < 0) return fail(UiMessage("voice.recordingInvalid"))
+        if (prepared.pcmBytes == 0) return noSpeech()
+        val finalRequest = prepared.request ?: return fail(UiMessage("voice.recordingLimitTooSmall"))
+        if (plan.limit > allowedPcmBytes()) return fail(UiMessage("voice.recordingLimitTooSmall"))
         phaseStartedAt = nowMilliseconds
         state =
             state.copy(
                 phase = "transcribing",
                 recordingSeconds =
-                    pcm.size / VoiceAudioFormat.BYTES_PER_SECOND.toDouble(),
+                    prepared.pcmBytes / VoiceAudioFormat.BYTES_PER_SECOND.toDouble(),
             )
         // 每个连接只允许一个转写请求。取消回执可能先于预览任务退出，等原请求结束再发整段。
         if (previewId != null) pendingFinal = finalRequest
@@ -518,12 +549,6 @@ class SharedVoiceInputStore {
         (maxDurationSeconds * VoiceAudioFormat.BYTES_PER_SECOND).toInt(),
     ).coerceAtLeast(0) / 2 * 2
 
-    private fun transcribe(token: String, audio: String) = request("speech-transcribe", token) {
-        put("audioBase64", audio)
-        recordedProvider?.let { put("providerId", it) }
-        recordedLanguage?.let { put("language", it) }
-    }
-
     private fun cancelPreview() = listOfNotNull(previewId?.let { target ->
         request("speech-cancel") { put("targetRequestId", target) }
     })
@@ -531,19 +556,6 @@ class SharedVoiceInputStore {
     private fun resetPreview() {
         readingPreview = false
         previewDirty = false
-    }
-
-    fun previewCaptured(id: String, pcmBase64: String): SharedVoiceInputTransition =
-        previewReady(id, VoiceAudioFormat.previewAudio(pcmBase64, allowedPcmBytes()))
-
-    /** 录音从起点到快照时刻，整段共用同一个上下文。平台在后台准备音频，回主线程后再验证录音归属。 */
-    fun previewReady(id: String, audio: String?): SharedVoiceInputTransition {
-        if (!readingPreview || id != recordingId || state.phase != "recording") return result()
-        readingPreview = false
-        if (state.cancelArmed || audio == null) return result()
-        val token = id()
-        previewId = token
-        return result(listOf(transcribe(token, audio).copy(timeoutMilliseconds = PREVIEW_TIMEOUT_MS)))
     }
 
     private fun finishPreview(text: String?): SharedVoiceInputTransition {
