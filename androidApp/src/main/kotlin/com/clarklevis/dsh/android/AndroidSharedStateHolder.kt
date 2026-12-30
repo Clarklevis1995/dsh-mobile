@@ -845,6 +845,8 @@ class AndroidSharedStateHolder(
     var messageSelectionStart: Int = Int.MAX_VALUE
     var messageSelectionEnd: Int = Int.MAX_VALUE
     private var messageDraftState: String by mutableStateOf("")
+    // 松手直发借用草稿等待回执，不能把这次写入当成用户主动打字。
+    private var submittedVoiceDraft: String? = null
     private var pendingCommandSubmission: MessageSubmission? = null
     var composerText: String
         get() = if ("message-quotes-v1" in gatewayState.capabilities)
@@ -858,7 +860,10 @@ class AndroidSharedStateHolder(
         set(value) {
             if (messageDraftState != value) {
                 messageDraftState = value
-                voiceInput.draftChanged(composerText)
+                if (composerText != submittedVoiceDraft) {
+                    submittedVoiceDraft = null
+                    voiceInput.draftChanged(composerText)
+                }
                 inputGeneration += 1
                 applySlashCommandTransition(
                     slashCommandStore.updateInput(
@@ -932,7 +937,13 @@ class AndroidSharedStateHolder(
         queueDraftRestoreCount += 1
     }
 
-    private var pendingMessageSubmission: MessageSubmission? by mutableStateOf(null)
+    private var pendingMessageSubmissionState: MessageSubmission? by mutableStateOf(null)
+    private var pendingMessageSubmission: MessageSubmission?
+        get() = pendingMessageSubmissionState
+        set(value) {
+            pendingMessageSubmissionState = value
+            if (value == null) restoreUnsentVoiceDraft()
+        }
     var queueDraftRestoreCount by mutableLongStateOf(0L)
         private set
 
@@ -2830,10 +2841,21 @@ class AndroidSharedStateHolder(
             composerText.isNotEmpty()) return null
         val canSubmit = messageDraft.isBlank() && preparedImages.isEmpty() && !preparingImages &&
             fileUploads.drafts.isEmpty() && !fileUploads.preparing
+        if (canSubmit && voiceInput.state.voiceMode && !messageSubmissionPending) submittedVoiceDraft = text
         composerText = text
-        if (!canSubmit || !canSend) return null
-        sendMessage(allowCommands = false)
-        return pendingMessageSubmission?.requestId
+        if (canSubmit && canSend) {
+            sendMessage(allowCommands = false)
+            pendingMessageSubmission?.let { return it.requestId }
+        }
+        restoreUnsentVoiceDraft()
+        return null
+    }
+
+    // 正常回执已经清空草稿。被拒绝或超时时，保留的原文需要回到文字编辑器。
+    private fun restoreUnsentVoiceDraft() {
+        val submitted = submittedVoiceDraft ?: return
+        submittedVoiceDraft = null
+        if (composerText == submitted) voiceInput.draftChanged(submitted)
     }
 
     fun sendMessage(mode: String = "queue", allowCommands: Boolean = true) {

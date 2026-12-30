@@ -2440,8 +2440,8 @@ final class BotDesignUITests: XCTestCase {
         XCTAssertEqual(app.staticTexts.matching(identifier: message.label).count, 1)
         XCUIDevice.shared.orientation = .portrait
         XCTAssertTrue(waitForWindow(app, landscape: false))
-        app.buttons["切换到语音输入"].tap()
         XCTAssertTrue(hold.waitForExistence(timeout: 5))
+        XCTAssertTrue(hold.isHittable)
         let start = hold.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.5))
         start.press(forDuration: 0.8, thenDragTo: start.withOffset(CGVector(dx: -110, dy: 0)))
         let editor = app.textViews["bot.composer"]

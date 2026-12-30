@@ -145,6 +145,32 @@ class SharedVoiceInputStoreTest {
         assertNull(store.acceptJson(frame).submitContext)
     }
 
+    @Test fun consecutiveHoldsSendWithoutSwitchingModesOrReusingThePreviousDraft() {
+        val store = ready()
+        for (index in 1..2) {
+            val now = index * 2000L
+            val start = store.touchDown(now, true).effects.single { it.action == "start" }
+            val token = start.recordingId
+            store.captureStarted(token, now + 1)
+            store.press(now + 100)
+            store.release(now + 800)
+            val plan = assertNotNull(store.transcriptionPlan(token, false))
+            store.transcriptionReady(plan.prepare(ByteArray(16000)), now + 1000)
+            val frame = """{"kind":"speech-transcript","requestId":"$token","text":"第${index}条"}"""
+            val sent = store.acceptJson(frame)
+            assertEquals("session-1", sent.submitContext)
+            assertEquals("第${index}条", sent.draftUpdate)
+            assertTrue(sent.snapshot.voiceMode)
+            assertFalse(sent.snapshot.active)
+            assertFalse(sent.snapshot.keyboardVisible)
+            assertTrue(sent.effects.any { it.action == "releaseCapture" })
+            assertFalse(sent.effects.any { it.action == "focusEditor" || it.action == "start" })
+            assertNull(store.acceptJson(frame).submitContext)
+            store.draftChanged("")
+        }
+        assertFalse(store.draftChanged("发送失败后保留草稿").snapshot.voiceMode)
+    }
+
     @Test fun eitherSideEditsAndUpCancelsEvenAfterChangingDirection() {
         for (x in listOf(-85f, 85f)) {
             val store = ready()

@@ -101,6 +101,7 @@ struct ComposerCameraUITestHarness: View {
         func receive(_ json: String) {
             if let frame = try? GatewayWireDecoder.decode(Data(json.utf8)) { store.gateway.onFrame?(frame) }
         }
+        var sequence = 1
         store.gateway.installConnectedTransportForTesting { [weak store] json in
             guard let request = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
                   request["type"] as? String == "message", let id = request["requestId"] as? String,
@@ -113,7 +114,8 @@ struct ComposerCameraUITestHarness: View {
                 }
                 // 普通会话的事件独立于发送回执，可晚于本地行的布局等待窗口。
                 try? await Task.sleep(for: .milliseconds(650))
-                let event: [String: Any] = ["kind": "event", "sessionId": "voice-workspace", "seq": 2, "time": 102,
+                sequence += 1
+                let event: [String: Any] = ["kind": "event", "sessionId": "voice-workspace", "seq": sequence, "time": 100 + sequence,
                     "event": ["type": "user/message", "text": text, "source": "user"]]
                 if let data = try? JSONSerialization.data(withJSONObject: event), let frame = try? GatewayWireDecoder.decode(data) {
                     store.gateway.onFrame?(frame)
@@ -1327,6 +1329,11 @@ struct ConversationView: View {
             store.leaveSessionAgentPreset()
         }
         .onChangeCompat(of: store.messageSubmissionPending) { _, pending in
+            if !pending, let id = submittedQueueRequestID, id != store.messageAcceptedRequestID,
+               submittedQueueSessionID == store.selectedSessionId, draft == submittedQueueDraft {
+                // 发送失败时，未发出的转写正文仍需进入文字编辑器。
+                store.voiceInput.draftChanged(composerEditableText)
+            }
             if !pending, let flight = voiceFlight, store.messageAcceptedRequestID != flight.target.requestId {
                 voiceFlight = nil
             }
@@ -1645,7 +1652,10 @@ struct ConversationView: View {
             if count > old { composerIsFocused = true }
         }
         .onChangeCompat(of: draft) { _, value in
-            store.voiceInput.draftChanged(composerEditableText)
+            // 等待回执的语音消息临时复用草稿，不应当作用户切回键盘输入。
+            if !store.messageSubmissionPending || value != submittedQueueDraft {
+                store.voiceInput.draftChanged(composerEditableText)
+            }
             store.updateSlashCommandInput(value)
         }
         .onChangeCompat(of: store.commandDraftClearToken) { _, _ in

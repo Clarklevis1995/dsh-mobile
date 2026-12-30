@@ -409,6 +409,7 @@ class AndroidAppGraphFakeIntegrationDeviceTest {
                 compose.mainClock.advanceTimeBy(600)
                 window.assertDoesNotExist()
                 compose.onNodeWithText("$text。").assertIsDisplayed()
+                compose.onNodeWithTag("composer-voice-hold").assertIsDisplayed()
                 capture("voice-send-sent")
                 assertEquals(1, transport.payloadsOfType("bot-call").count { it["endpoint"]?.jsonPrimitive?.content == "send" })
                 return@runBlocking
@@ -861,7 +862,7 @@ class AndroidAppGraphFakeIntegrationDeviceTest {
     fun workspaceLongVoiceHandoff() = verifyVoiceRelease(edit = false, longText = true)
 
     private fun verifyVoiceRelease(edit: Boolean, longText: Boolean = false) = runBlocking<Unit> {
-        withFilePreview(showConversation = true, systemCamera = true, historyFormat = 3) { holder, transport ->
+        withFilePreview(showConversation = true, systemCamera = true, historyFormat = 3, speechInput = true) { holder, transport ->
             val sampleText = "来体验一下更丝滑流畅的语音录入吧。"
             val finalText = if (edit) "松手发送" else sampleText.repeat(if (longText) 4 else 1)
             if (!edit) {
@@ -880,10 +881,11 @@ class AndroidAppGraphFakeIntegrationDeviceTest {
             compose.waitForIdle()
             val voice = holder.voiceInput
             val shared = holder.voiceStore
+            waitUntil { transport.payloadsOfType("speech-catalog").isNotEmpty() }
+            val catalog = transport.payloadsOfType("speech-catalog").single().getValue("requestId").jsonPrimitive.content
+            transport.receive("""{"kind":"speech-catalog","requestId":"$catalog","available":true,"selection":{"providerId":"p"},"providers":[{"id":"p","preparation":{"phase":"ready"}}]}""")
+            waitUntil { voice.state.ready }
             val token = compose.runOnIdle {
-                val opening = shared.connectionChanged(true, true)
-                val catalog = opening.requests.first { it.requestType == "speech-catalog" }
-                shared.acceptJson("""{"kind":"speech-catalog","requestId":"${catalog.correlationId}","available":true,"selection":{"providerId":"p"},"providers":[{"id":"p","preparation":{"phase":"ready"}}]}""")
                 shared.setVoiceMode(true)
                 val id = shared.press(1000).effects.first { it.action == "permission" }.recordingId
                 shared.permissionResult(id, true, 1001)
@@ -925,6 +927,7 @@ class AndroidAppGraphFakeIntegrationDeviceTest {
             assertEquals(finalText, message.getValue("text").jsonPrimitive.content)
             assertEquals("android-demo", message.getValue("sessionId").jsonPrimitive.content)
             if (!edit) {
+                compose.onNodeWithTag("composer-voice-hold").assertIsDisplayed()
                 val request = message.getValue("requestId").jsonPrimitive.content
                 transport.receive("""{"kind":"sent","sessionId":"android-demo","requestId":"$request"}""")
                 delay(650)
@@ -951,7 +954,27 @@ class AndroidAppGraphFakeIntegrationDeviceTest {
                 }
                 compose.mainClock.advanceTimeBy(600)
                 window.assertDoesNotExist()
+                compose.onNodeWithTag("composer-voice-hold").assertIsDisplayed()
                 capture("voice-send-sent")
+                // 不再切换输入模式，直接开始第二条。若被拒绝，应显示仍然可编辑的正文。
+                compose.runOnIdle {
+                    val next = shared.press(4000).effects.single { it.action == "permission" }.recordingId
+                    shared.permissionResult(next, true, 4001)
+                    shared.captureStarted(next, 4002)
+                    shared.release(4900)
+                    shared.captureFinished(next, Base64.encodeToString(ByteArray(16000), Base64.NO_WRAP), 5100)
+                    voice.accept("""{"kind":"speech-transcript","requestId":"$next","text":"第二条语音"}""")
+                }
+                waitUntil { transport.payloadsOfType("message").size == 2 }
+                val second = transport.payloadsOfType("message").last()
+                assertEquals("第二条语音", second.getValue("text").jsonPrimitive.content)
+                val id = second.getValue("requestId").jsonPrimitive.content
+                transport.receive("""{"kind":"error","requestType":"message","requestId":"$id","sessionId":"android-demo","message":"发送失败"}""")
+                waitUntil { !holder.messageSubmissionPending }
+                compose.runOnIdle {
+                    assertTrue(!voice.state.voiceMode)
+                    assertEquals("第二条语音", holder.composerText)
+                }
             }
         }
     }
@@ -1020,6 +1043,7 @@ class AndroidAppGraphFakeIntegrationDeviceTest {
         showConversation: Boolean = false,
         systemCamera: Boolean = false,
         historyFormat: Int? = null,
+        speechInput: Boolean = false,
         block: suspend (AndroidSharedStateHolder, FakeTransport) -> Unit
     ) {
         val originalLocale = Locale.getDefault()
@@ -1037,8 +1061,9 @@ class AndroidAppGraphFakeIntegrationDeviceTest {
             waitUntil("transport.specs.isNotEmpty()") { transport.specs.isNotEmpty() }
             transport.open()
             val imagesCapability = if (systemCamera) ",\"images\"" else ""
+            val speech = if (speechInput) ",\"speech-input-v1\"" else ""
             val format = historyFormat?.let { ",\"historyFormatVersion\":$it" }.orEmpty()
-            transport.receive("""{"kind":"hello","authenticated":true,"protocol":3$format,"capabilities":["file-downloads","file-references-v1"$imagesCapability]}""")
+            transport.receive("""{"kind":"hello","authenticated":true,"protocol":3$format,"capabilities":["file-downloads","file-references-v1"$imagesCapability$speech]}""")
             waitUntil("holder.gatewayState.connection.name == \"CONNECTED\"") { holder.gatewayState.connection.name == "CONNECTED" }
             if (systemCamera) {
                 // 普通会话用于拍照，默认预览样例里的待回答问题会替换输入框。

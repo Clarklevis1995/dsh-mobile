@@ -541,7 +541,17 @@ final class CompactComposerUITests: XCTestCase {
         attach(app, name: "工作区等待回显")
         XCTAssertTrue(preview.waitForNonExistence(timeout: 5))
         XCTAssertEqual(messages.count, longText ? 1 : 2)
+        XCTAssertTrue(hold.isHittable)
+        XCTAssertFalse(app.textViews["composer-input"].exists)
         attach(app, name: "工作区语音已发送")
+        if !longText {
+            hold.press(forDuration: 1.2)
+            XCTAssertTrue(messages.element(boundBy: 2).waitForExistence(timeout: 8))
+            XCTAssertTrue(preview.waitForNonExistence(timeout: 5))
+            XCTAssertEqual(messages.count, 3)
+            XCTAssertTrue(hold.isHittable)
+            attach(app, name: "工作区连续语音发送")
+        }
         XCTAssertFalse(app.alerts.firstMatch.exists, app.alerts.debugDescription)
     }
 

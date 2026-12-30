@@ -683,7 +683,8 @@ class SharedVoiceInputStore {
         state =
             state.copy(
                 phase = "idle",
-                voiceMode = false,
+                // 松手直接发送后仍可继续按住说话。侧滑编辑、回填草稿和图片旁的一次性录音保留文字编辑器。
+                voiceMode = target != null && state.voiceMode && !holdingWithImages,
                 level = 0f,
                 waveformActive = false,
                 cancelArmed = false,
