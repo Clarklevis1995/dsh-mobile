@@ -51,3 +51,8 @@ tsnetgo/*.sources.jar
 
 # OneTake 本地工程入口，不应提交绝对路径软链接或纳入 Pages 构建。
 /promo/onetake-*
+
+# APNs 密钥与 Worker 本地密钥绑定
+*.p8
+/push-worker/*.secrets.json
+/config/PushLAN.xcconfig

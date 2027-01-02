@@ -1,4 +1,5 @@
 import SwiftUI
+import UserNotifications
 import WebKit
 import MarkdownUI
 import Charts
@@ -7,7 +8,7 @@ import DeepSeekHarnessShared
 /// 设置及其子页统一由根 NavigationStack 的路径管理。
 enum SettingsRoute: Hashable {
     case agentPreset, defaultModel, networkDiagnostics, tailscaleTunnel
-    case fontSize, storage, logs
+    case fontSize, storage, logs, notifications
     case storageCategory(CacheStorageCategory)
 }
 
@@ -26,10 +27,146 @@ struct SettingsDestinationView: View {
                 .id(ObjectIdentifier(store.gateway))
         case .tailscaleTunnel: TailscaleTunnelSettingsView()
         case .fontSize: FontSizeSettingsView()
+        case .notifications: NotificationSettingsView()
         case .storage: StorageSpaceView(open: open)
         case .storageCategory(let category): StorageCategoryDetailView(category: category)
         case .logs: LogExportView()
         }
+    }
+}
+
+private struct NotificationSettingsView: View {
+    @EnvironmentObject private var store: AppStore
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openURL) private var openURL
+    @AppStorage(AgentNotificationPolicy.shared.masterKey) private var enabled = true
+    @AppStorage(AgentNotificationPolicy.shared.preferenceKey) private var localEnabled = AgentNotificationPolicy.shared.defaultEnabled
+    @State private var denied = false
+    @State private var sending = false
+    @State private var result = ""
+    @State private var showingHelp = false
+    @ObservedObject private var notifications = AgentUserNotificationManager.shared
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("启用通知", isOn: Binding(get: { enabled && !denied }, set: changeEnabled))
+                    .accessibilityIdentifier("notifications-enabled")
+                if denied {
+                    Button("打开系统通知设置", action: openSystemSettings)
+                }
+            } footer: {
+                Text(denied ? "请在系统设置中允许通知。" : "启用后可接收智能体提醒。远程推送需要已配置的网关和 Apple 推送服务。")
+                    .appFont(SettingsTypography.description)
+            }
+            Section {
+                SettingsChoiceMenu(
+                    title: LocalizedStringKey("订阅范围"),
+                    value: notifications.allSessions ? String(localized: "全会话订阅") : String(localized: "单会话订阅"),
+                    identifier: "notification-scope"
+                ) {
+                    Picker("订阅范围", selection: $notifications.allSessions) {
+                        Text("单会话订阅").tag(false)
+                        Text("全会话订阅").tag(true)
+                    }
+                    .pickerStyle(.inline)
+                }
+                .disabled(!enabled || denied)
+            } footer: {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(notifications.allSessions
+                         ? "接收当前主机所有会话的提醒，包括从 Web 端新建的会话。"
+                         : "仅接收当前选中会话的提醒，切换会话后订阅随之切换。")
+                    if notifications.allSessions && store.gateway.requiresPushScopeUpgrade {
+                        Text("当前网关仅支持单会话推送，请更新网关插件。")
+                    }
+                }
+                .appFont(SettingsTypography.description)
+            }
+            Section {
+                Toggle("本地通知", isOn: $localEnabled)
+                    .accessibilityIdentifier("local-notifications-switch")
+                    .disabled(!enabled || denied)
+            } footer: {
+                Text("关闭后，App 不再发送本地提醒。已配置的 APNs 远程推送不受影响。")
+                    .appFont(SettingsTypography.description)
+            }
+            Section {
+                Button {
+                    result = ""
+                    sending = true
+                } label: {
+                    HStack {
+                        Text("发送测试通知")
+                        Spacer()
+                        if sending { ProgressView() }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!enabled || denied || sending)
+                .accessibilityIdentifier("send-test-notification")
+                Button { showingHelp = true } label: {
+                    HStack {
+                        Text("故障排查")
+                        Spacer()
+                        Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            } header: {
+                Text("接收提醒遇到问题？").appFont(SettingsTypography.description)
+            } footer: {
+                VStack(alignment: .leading, spacing: 6) {
+                    if !result.isEmpty {
+                        Text(verbatim: result).foregroundStyle(.primary).accessibilityIdentifier("push-test-result")
+                    }
+                    Text("测试通知仅通过 APNs 发送，不会改用本地通知。")
+                }
+                .appFont(SettingsTypography.description)
+            }
+        }
+        .appFont(SettingsTypography.item)
+        .tint(DSHColor.ocean)
+        .navigationTitle("通知")
+        .navigationBarTitleDisplayMode(.inline)
+        .task(id: scenePhase) {
+            if scenePhase == .active { await checkPermission() }
+        }
+        .task(id: sending) {
+            guard sending else { return }
+            let message = await notifications.sendTest(via: store.gateway)
+            guard !Task.isCancelled else { return }
+            result = message
+            sending = false
+        }
+        .alert("故障排查", isPresented: $showingHelp) {
+            Button("打开系统通知设置", action: openSystemSettings)
+            Button("好", role: .cancel) {}
+        } message: {
+            Text("请允许系统通知并检查专注模式。调试版连接支持推送的已配对网关后会自动注册。局域网 WS 还需配置推送加密。")
+        }
+    }
+
+    private func checkPermission() async {
+        denied = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus == .denied
+    }
+
+    private func changeEnabled(_ value: Bool) {
+        enabled = value
+        notifications.setEnabled(value)
+        result = ""
+        if !value { sending = false; return }
+        if denied { openSystemSettings(); return }
+        Task {
+            await notifications.requestAuthorizationIfNeeded()
+            await checkPermission()
+        }
+    }
+
+    private func openSystemSettings() {
+        if let url = URL(string: UIApplication.openNotificationSettingsURLString) { openURL(url) }
     }
 }
 
@@ -187,6 +324,11 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
+            Section {
+                SettingsNavigationButton(.notifications, open: open) { Text("通知") }
+                    .accessibilityIdentifier("notification-settings-row")
+            }
+
             Section {
                 SettingsNavigationButton(.agentPreset, open: open) {
                     DefaultConfigurationRow(

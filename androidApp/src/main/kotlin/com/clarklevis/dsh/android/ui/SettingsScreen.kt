@@ -81,6 +81,7 @@ import com.clarklevis.dsh.android.AndroidSharedStateHolder
 import com.clarklevis.dsh.android.DshAndroidApplication
 import com.clarklevis.dsh.android.R
 import com.clarklevis.dsh.android.localization.appText
+import com.clarklevis.dsh.android.LocalNotificationSettings
 import com.clarklevis.dsh.android.platform.AndroidBackgroundBattery
 import com.clarklevis.dsh.android.platform.TunnelUiStage
 import com.clarklevis.dsh.android.update.UpdateDownloadStatus
@@ -108,6 +109,7 @@ internal fun SettingsScreen(
     onOpenAgentPresets: () -> Unit,
     onOpenDefaultModel: () -> Unit,
     onOpenFontSize: () -> Unit,
+    onOpenNotifications: () -> Unit = {},
     onOpenStorage: () -> Unit = {},
     onOpenLogs: () -> Unit = {},
     onOpenNetworkDiagnostics: () -> Unit = {},
@@ -185,6 +187,13 @@ internal fun SettingsScreen(
                             .padding(horizontal = 20.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(22.dp)
                     ) {
+                        SettingsSection {
+                            SettingsValueRow(
+                                appText("通知"), "",
+                                modifier = Modifier.testTag("notification-settings-row"),
+                                onClick = onOpenNotifications
+                            )
+                        }
                         SettingsSection(
                             title = appText("新会话默认配置"),
                             footer = appText("与 WebUI 使用同一份部署级设置。修改只影响之后新建的会话，运行中的会话保持启动时的配置。")
@@ -987,6 +996,152 @@ private fun BackgroundConnectionSettings() {
             onDismissClick = { showGuidance = false },
             confirmLabel = appText("去设置"),
             onConfirm = { showGuidance = false; openBatterySettings() }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun NotificationSettingsScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
+    val settings = remember(context) { LocalNotificationSettings(context) }
+    val manager = remember(context) { androidx.core.app.NotificationManagerCompat.from(context) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var permitted by remember { mutableStateOf(manager.areNotificationsEnabled()) }
+    var enabled by remember(settings) { mutableStateOf(settings.masterEnabled) }
+    var localEnabled by remember(settings) { mutableStateOf(settings.enabled) }
+    DisposableEffect(lifecycle, manager) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) permitted = manager.areNotificationsEnabled()
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    fun openSystemSettings() {
+        val intent = if (android.os.Build.VERSION.SDK_INT >= 26) {
+            android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
+        } else {
+            android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                android.net.Uri.parse("package:${context.packageName}"))
+        }
+        context.startActivity(intent)
+    }
+    val background = if (isSystemInDarkTheme()) Color.Black else Color(0xFFF2F2F7)
+    Scaffold(
+        containerColor = background,
+        topBar = {
+            CenterAlignedTopAppBar(
+                title = { Text(appText("通知"), style = SettingsTypography.title) },
+                navigationIcon = {
+                    TopBarCircleButton(
+                        iconRes = R.drawable.ic_back_chevron,
+                        description = appText("返回"),
+                        onClick = onBack,
+                        modifier = Modifier.padding(start = 8.dp)
+                    )
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = background)
+            )
+        }
+    ) { padding ->
+        Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.TopCenter) {
+            Column(
+                Modifier.adaptiveContentWidth().fillMaxSize().verticalScroll(rememberScrollState())
+                    .padding(horizontal = 18.dp, vertical = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(24.dp)
+            ) {
+                SettingsSection(footer = if (permitted) appText("启用后可接收智能体提醒。") else appText("请在系统设置中允许通知。")) {
+                    NotificationToggle(appText("启用通知"), "notifications-enabled", enabled && permitted) {
+                        settings.masterEnabled = it
+                        enabled = it
+                        if (it && !permitted) openSystemSettings()
+                    }
+                    if (!permitted) {
+                        SettingsDivider()
+                        SettingsActionRow(appText("打开系统通知设置"), onClick = ::openSystemSettings)
+                    }
+                }
+                NotificationScopeSection(settings, enabled && permitted)
+                SettingsSection(footer = appText("关闭后，App 不再发送本地提醒。后台常驻通知不受影响。")) {
+                    NotificationToggle(appText("本地通知"), "local-notifications-switch", localEnabled, enabled && permitted) {
+                        settings.enabled = it
+                        localEnabled = it
+                    }
+                }
+                SettingsSection(
+                    title = appText("接收提醒遇到问题？"),
+                    footer = appText("Android 暂未接入远程推送，无法发送测试通知。")
+                ) {
+                    SettingsValueRow(appText("发送测试通知"), "", enabled = false, showIndicator = false,
+                        modifier = Modifier.testTag("send-test-notification"))
+                    SettingsDivider()
+                    SettingsValueRow(appText("打开系统通知设置"), "", onClick = ::openSystemSettings)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun NotificationScopeSection(settings: LocalNotificationSettings, enabled: Boolean) {
+    var all by remember(settings) { mutableStateOf(settings.allSessions) }
+    var expanded by remember { mutableStateOf(false) }
+    val singleLabel = appText("单会话订阅")
+    val allLabel = appText("全会话订阅")
+    SettingsSection(
+        footer = if (all) appText("接收当前主机所有会话的提醒，包括从 Web 端新建的会话。")
+                 else appText("仅接收当前选中会话的提醒，切换会话后订阅随之切换。")
+    ) {
+        Box {
+            SettingsValueRow(
+                title = appText("订阅范围"),
+                value = if (all) allLabel else singleLabel,
+                enabled = enabled,
+                modifier = Modifier.testTag("notification-scope"),
+                valueMaxLines = 2,
+                isMenu = true,
+                onClick = { expanded = true }
+            )
+            DshSelectionPopup(
+                expanded = expanded && enabled,
+                options = listOf(DshSelectionOption("single", singleLabel), DshSelectionOption("all", allLabel)),
+                selectedKey = if (all) "all" else "single",
+                onDismissRequest = { expanded = false },
+                onSelect = { key ->
+                    all = key == "all"
+                    settings.allSessions = all
+                    expanded = false
+                },
+                alignToEnd = true,
+                menuWidth = 250.dp,
+                labelMaxLines = 2,
+                expandFromAnchor = true
+            )
+        }
+    }
+}
+
+@Composable
+private fun NotificationToggle(
+    title: String, tag: String, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit
+) {
+    Row(
+        Modifier.fillMaxWidth().testTag(tag)
+            .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChange)
+            .heightIn(min = 54.dp).padding(vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(title, modifier = Modifier.weight(1f), style = SettingsTypography.item,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (enabled) 1f else .45f))
+        DshSwitch(
+            checked = checked,
+            enabled = enabled,
+            onCheckedChange = null,
+            wideTrack = true,
+            activeColor = DshColors.Ocean,
+            inactiveColor = if (isSystemInDarkTheme()) Color(0xFF57575B) else Color(0xFFC7C7CC)
         )
     }
 }

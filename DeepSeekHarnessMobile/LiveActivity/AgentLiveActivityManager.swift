@@ -1,18 +1,77 @@
 import ActivityKit
+import DeepSeekHarnessShared
 import Foundation
 import UIKit
 
 /// 将 Gateway 的会话事件串行投影为系统实时活动。
-/// 本地 ActivityKit 更新依赖 App 仍有后台执行时间；后续接入 APNs 时可复用相同状态模型。
+/// 调试网关可在本地执行挂起后接管已有活动。
 @MainActor
 final class AgentLiveActivityManager {
     static let shared = AgentLiveActivityManager()
+
+    private let subscription = AgentActivitySubscription()
+
+    // 仅由本机待发送消息对应的 sent 回执调用。turn/start 有可能早于回执。
+    func messageAccepted(
+        gatewayID: String, sessionID: String, pendingRequestID: String?, confirmedRequestID: String?,
+        title: String, sourceLabel: String? = nil
+    ) {
+        let alreadyTracking = tracks(gatewayID, sessionID)
+        guard subscription.accept(gatewayId: gatewayID, sessionId: sessionID,
+                                  pendingRequestId: pendingRequestID, confirmedRequestId: confirmedRequestID),
+              !alreadyTracking else { return }
+        sessionStarted(gatewayID: gatewayID, sessionID: sessionID, title: title, turn: nil, sourceLabel: sourceLabel)
+    }
+
+    private func tracks(_ gatewayID: String, _ sessionID: String) -> Bool {
+        subscription.includes(gatewayId: gatewayID, sessionId: sessionID)
+    }
 
     private let applicationState: @MainActor () -> UIApplication.State
     private let requestActivity: @MainActor (AgentActivityAttributes, AgentActivityAttributes.ContentState, Date?) throws -> Activity<AgentActivityAttributes>
     private let staleInterval: TimeInterval = 90
     private let updateCoalescingDelay: Duration = .milliseconds(700)
-    private var activities: [String: Activity<AgentActivityAttributes>] = [:]
+    private var activities: [String: Activity<AgentActivityAttributes>] = [:] {
+        didSet {
+            guard PushPilot.available else { return }
+            observePushToken(activities.values.max { $0.attributes.startedAt < $1.attributes.startedAt })
+        }
+    }
+    private var observedActivityID: String?
+    private var tokenTask: Task<Void, Never>?
+    private var lifecycleTask: Task<Void, Never>?
+
+    private func observePushToken(_ activity: Activity<AgentActivityAttributes>?) {
+        guard activity?.id != observedActivityID else { return }
+        observedActivityID = activity?.id
+        tokenTask?.cancel()
+        lifecycleTask?.cancel()
+        let notifications = AgentUserNotificationManager.shared
+        notifications.activityToken = nil
+        guard let activity, tracks(activity.attributes.gatewayID, activity.attributes.sessionID) else { return }
+        let attributes = activity.attributes
+        func token(_ data: Data) -> PushActivityToken {
+            PushActivityToken(profileID: attributes.gatewayID, sessionID: attributes.sessionID, token: PushPilot.hex(data))
+        }
+        notifications.activityToken = activity.pushToken.map(token)
+        tokenTask = Task { [weak self] in
+            for await data in activity.pushTokenUpdates {
+                guard !Task.isCancelled, self?.observedActivityID == activity.id else { return }
+                notifications.activityToken = token(data)
+            }
+        }
+        lifecycleTask = Task { [weak self] in
+            for await state in activity.activityStateUpdates {
+                guard !Task.isCancelled, let self, observedActivityID == activity.id else { return }
+                if state == .ended || state == .dismissed {
+                    let sessionKey = self.key(gatewayID: attributes.gatewayID, sessionID: attributes.sessionID)
+                    self.subscription.finish(gatewayId: attributes.gatewayID, sessionId: attributes.sessionID)
+                    self.removeTracking(activityKey: sessionKey, activityID: activity.id)
+                    return
+                }
+            }
+        }
+    }
     private var latestStates: [String: AgentActivityAttributes.ContentState] = [:]
     private var pendingRunningStates: [String: AgentActivityAttributes.ContentState] = [:]
     private var updateWorkers: [String: Task<Void, Never>] = [:]
@@ -46,12 +105,18 @@ final class AgentLiveActivityManager {
         // session, so retain only the newest restorable activity.
         let restored = Activity<AgentActivityAttributes>.activities
             .sorted { $0.stateCompat.updatedAt > $1.stateCompat.updatedAt }
-        if let newest = restored.first(where: { !$0.stateCompat.phase.isTerminal }) {
+        if let newest = restored.first(where: {
+            $0.attributes.appInitiated == true && !$0.stateCompat.phase.isTerminal &&
+                ($0.activityState == .active || $0.activityState == .stale)
+        }) {
+            subscription.restore(gatewayId: newest.attributes.gatewayID, sessionId: newest.attributes.sessionID,
+                                 appInitiated: newest.attributes.appInitiated == true)
             let activityKey = key(
                 gatewayID: newest.attributes.gatewayID,
                 sessionID: newest.attributes.sessionID
             )
             activities[activityKey] = newest
+            if PushPilot.available { observePushToken(newest) }
             latestStates[activityKey] = newest.stateCompat
             if rebuildSystemActivitiesIfNeeded(
                 attributes: newest.attributes,
@@ -78,7 +143,7 @@ final class AgentLiveActivityManager {
             (latestStates[$0]?.updatedAt ?? .distantPast) > (latestStates[$1]?.updatedAt ?? .distantPast)
         }
         for activityKey in candidates {
-            guard let attributes = pending[activityKey],
+            guard let attributes = pending[activityKey], tracks(attributes.gatewayID, attributes.sessionID),
                   !rebuildingActivityKeys.contains(activityKey),
                   !endingSessionKeys.contains(activityKey),
                   let state = latestStates[activityKey], !state.phase.isTerminal else { continue }
@@ -100,11 +165,13 @@ final class AgentLiveActivityManager {
         sourceLabel: String? = nil
     ) {
         let activityKey = key(gatewayID: gatewayID, sessionID: sessionID)
+        guard tracks(gatewayID, sessionID) else { return }
         if endingSessionKeys.remove(activityKey) != nil {
             cancelRunningUpdate(activityKey: activityKey)
             deferredEndTasks.removeValue(forKey: activityKey)?.cancel()
             deferredEndTokens[activityKey] = nil
-            // 下一轮复用尚未结束的系统活动，后台不需要重新 request。
+            // 本机再次发送时可复用 30 秒内尚未结束的系统活动，重新绑定活动令牌。
+            if PushPilot.available, let activity = activities[activityKey] { observePushToken(activity) }
             latestStates[activityKey] = nil
         }
         pendingCreations[activityKey] = nil
@@ -414,8 +481,10 @@ final class AgentLiveActivityManager {
         sourceLabel: String? = nil
     ) {
         let activityKey = key(gatewayID: gatewayID, sessionID: sessionID)
+        subscription.finish(gatewayId: gatewayID, sessionId: sessionID)
         guard !endingSessionKeys.contains(activityKey),
               let current = latestStates[activityKey] ?? activities[activityKey]?.stateCompat else { return }
+        if let activity = activities[activityKey], observedActivityID == activity.id { observePushToken(nil) }
         var finalState: AgentActivityAttributes.ContentState
         if current.phase == .rejected {
             finalState = state(
@@ -471,6 +540,10 @@ final class AgentLiveActivityManager {
 
     /// sessions 快照用于补偿后台重连期间可能漏掉的 turn/end。
     func reconcileSessions(gatewayID: String, runningBySessionID: [String: Bool]) {
+        for (id, running) in runningBySessionID where !running && tracks(gatewayID, id) {
+            subscription.finish(gatewayId: gatewayID, sessionId: id)
+            break
+        }
         for (activityKey, attributes) in pendingCreations
             where attributes.gatewayID == gatewayID && runningBySessionID[attributes.sessionID] == false {
             pendingCreations[activityKey] = nil
@@ -487,6 +560,7 @@ final class AgentLiveActivityManager {
         let newestRunningActivity = systemActivities
             .filter {
                 $0.attributes.gatewayID == gatewayID
+                    && $0.attributes.appInitiated == true && tracks(gatewayID, $0.attributes.sessionID)
                     && runningBySessionID[$0.attributes.sessionID] == true
                     && !$0.stateCompat.phase.isTerminal
             }
@@ -579,6 +653,7 @@ final class AgentLiveActivityManager {
         title: String,
         state: AgentActivityAttributes.ContentState
     ) {
+        guard tracks(gatewayID, sessionID) else { return }
         var state = state
         state.sessionTitle = normalizedTitle(title) ?? state.sessionTitle
         let activityKey = key(gatewayID: gatewayID, sessionID: sessionID)
@@ -602,7 +677,7 @@ final class AgentLiveActivityManager {
                 key(
                     gatewayID: $0.attributes.gatewayID,
                     sessionID: $0.attributes.sessionID
-                ) == activityKey && !$0.stateCompat.phase.isTerminal
+                ) == activityKey && $0.attributes.appInitiated == true && !$0.stateCompat.phase.isTerminal
             }
             .sorted { $0.stateCompat.updatedAt > $1.stateCompat.updatedAt }
         if let restored = restoredMatches.first {
@@ -620,7 +695,8 @@ final class AgentLiveActivityManager {
             gatewayID: gatewayID,
             sessionID: sessionID,
             sessionTitle: title,
-            startedAt: .now
+            startedAt: .now,
+            appInitiated: true
         )
         // 先保存状态，避免每个后台 token 事件都重复调用 Activity.request。
         latestStates[activityKey] = state
@@ -683,7 +759,8 @@ final class AgentLiveActivityManager {
         activity: Activity<AgentActivityAttributes>,
         state: AgentActivityAttributes.ContentState
     ) {
-        guard !endingSessionKeys.contains(activityKey) else { return }
+        guard tracks(activity.attributes.gatewayID, activity.attributes.sessionID),
+              !endingSessionKeys.contains(activityKey) else { return }
         if rebuildSystemActivitiesIfNeeded(
             attributes: activity.attributes,
             activityKey: activityKey,
@@ -895,7 +972,8 @@ final class AgentLiveActivityManager {
                 self.dismissingActivityIDs.remove(activity.id)
             }
 
-            guard !self.endingSessionKeys.contains(activityKey),
+            guard self.tracks(attributes.gatewayID, attributes.sessionID),
+                  !self.endingSessionKeys.contains(activityKey),
                   let latestState = self.latestStates[activityKey],
                   !latestState.phase.isTerminal,
                   ActivityAuthorizationInfo().areActivitiesEnabled else {
@@ -1044,14 +1122,15 @@ private extension Activity where Attributes == AgentActivityAttributes {
         state: AgentActivityAttributes.ContentState,
         staleDate: Date?
     ) throws -> Activity<AgentActivityAttributes> {
+        let pushType: PushType? = PushPilot.available ? .token : nil
         if #available(iOS 16.2, *) {
             return try request(
                 attributes: attributes,
                 content: ActivityContent(state: state, staleDate: staleDate),
-                pushType: nil
+                pushType: pushType
             )
         }
-        return try request(attributes: attributes, contentState: state, pushType: nil)
+        return try request(attributes: attributes, contentState: state, pushType: pushType)
     }
 
     var stateCompat: AgentActivityAttributes.ContentState {

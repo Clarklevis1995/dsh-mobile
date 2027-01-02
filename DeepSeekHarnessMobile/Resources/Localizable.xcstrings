@@ -1,618 +1,6 @@
 {
   "sourceLanguage" : "zh-Hans",
   "strings" : {
-    "Agent 已暂停" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Agent paused"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "エージェントは一時停止中です"
-          }
-        }
-      }
-    },
-    "Agent 正在操作电脑" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Agent is using the computer"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "エージェントがパソコンを操作中です"
-          }
-        }
-      }
-    },
-    "交还后，Agent 会重新查看当前窗口，保留你的修改并继续任务。" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The agent will check the window again and continue with your changes in place."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "エージェントは現在のウインドウを確認し、変更を保ったまま作業を続けます。"
-          }
-        }
-      }
-    },
-    "交还给 Agent" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Return control to agent"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "エージェントに操作を戻す"
-          }
-        }
-      }
-    },
-    "交还给 Agent？" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Return control to agent?"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "操作を戻しますか？"
-          }
-        }
-      }
-    },
-    "仅共享当前窗口" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Only this window is shared"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このウインドウだけを共有"
-          }
-        }
-      }
-    },
-    "停止当前轮次，等待电脑确认输入已结束。" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Stop this turn and wait for the computer to confirm that input has ended."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "現在のターンを止め、入力の終了を確認するまで待ちます。"
-          }
-        }
-      }
-    },
-    "先暂停 Agent" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Pause the agent first"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "まずエージェントを一時停止"
-          }
-        }
-      }
-    },
-    "关闭预览后，Agent 会继续操作。" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The agent keeps working when you close the preview."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "プレビューを閉じても作業は続きます。"
-          }
-        }
-      }
-    },
-    "操作完成后，请回到这里交还控制权。" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "When you’re done, return here to give control back."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "操作が終わったら、ここに戻って操作権を返してください。"
-          }
-        }
-      }
-    },
-    "在系统画中画中查看操作" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Watch in Picture in Picture"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ピクチャ・イン・ピクチャで表示"
-          }
-        }
-      }
-    },
-    "实时画面" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Live"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ライブ"
-          }
-        }
-      }
-    },
-    "小窗观看" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Picture in Picture"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ピクチャ・イン・ピクチャ"
-          }
-        }
-      }
-    },
-    "已停止操作，交还给 Agent" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "I’ve stopped. Return control"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "操作を終了してエージェントに戻す"
-          }
-        }
-      }
-    },
-    "当前窗口无法预览，已隐藏快照。" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "This window cannot be previewed. Its snapshot is hidden."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "現在のウインドウはプレビューできないため、スナップショットを隠しました。"
-          }
-        }
-      }
-    },
-    "当前设备不支持画中画" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "This device doesn’t support Picture in Picture"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "この端末では利用できません"
-          }
-        }
-      }
-    },
-    "快照" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Snapshot"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "スナップショット"
-          }
-        }
-      }
-    },
-    "接管期间不再更新窗口快照。" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Window snapshots stop while you have control."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "操作中はスナップショットを更新しません。"
-          }
-        }
-      }
-    },
-    "接管电脑" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Take control"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "操作を引き継ぐ"
-          }
-        }
-      }
-    },
-    "无法开启画中画，请继续在此观看。" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Picture in Picture is unavailable. Keep watching here."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "小窓表示が使えません。ここで引き続きご覧ください。"
-          }
-        }
-      }
-    },
-    "暂不交还" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Keep control"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "まだ戻さない"
-          }
-        }
-      }
-    },
-    "暂停 Agent 并接管" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Pause agent and take control"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "一時停止して操作を引き継ぐ"
-          }
-        }
-      }
-    },
-    "暂停 Agent，由你操作电脑" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Pause the agent to use the computer"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "エージェントを一時停止して操作します"
-          }
-        }
-      }
-    },
-    "查看电脑操作" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Computer activity"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "パソコンの操作を見る"
-          }
-        }
-      }
-    },
-    "正在交还控制权…" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Returning control…"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "操作を戻しています…"
-          }
-        }
-      }
-    },
-    "正在暂停 Agent…" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Pausing agent…"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "一時停止しています…"
-          }
-        }
-      }
-    },
-    "由你操作电脑" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Use the computer yourself"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "パソコンを自分で操作"
-          }
-        }
-      }
-    },
-    "电脑操作已结束" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Computer activity ended"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "パソコンの操作が終了しました"
-          }
-        }
-      }
-    },
-    "等待电脑确认，请暂时不要操作。" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Wait for confirmation before using the computer."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "確認が取れるまで操作しないでください。"
-          }
-        }
-      }
-    },
-    "等待窗口画面" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Waiting for video"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "映像を待っています"
-          }
-        }
-      }
-    },
-    "继续观看" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Keep watching"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "視聴を続ける"
-          }
-        }
-      }
-    },
-    "请先停止操作电脑。" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Stop using the computer first."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "先にパソコンの操作を止めてください。"
-          }
-        }
-      }
-    },
-    "连接已断开，尚未确认电脑状态" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Disconnected. Computer status unknown."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "切断されました。パソコンの状態を確認できません。"
-          }
-        }
-      }
-    },
-    "重新连接并检查状态" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Reconnect and check status"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "再接続して状態を確認"
-          }
-        }
-      }
-    },
-    "需在网关的设备权限中允许接管" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Enable handoff in the gateway’s device permissions"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ゲートウェイの端末権限で引き継ぎを許可してください"
-          }
-        }
-      }
-    },
-    "预览不可用，点按重试" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Preview unavailable. Tap to retry"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "プレビューできません。タップして再試行"
-          }
-        }
-      }
-    },
     " 等工具" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -1154,6 +542,28 @@
         }
       }
     },
+    "%@已加入%@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ joined %@"
+          }
+        }
+      }
+    },
+    "%@已移出团队，保留在全部 Bot" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ left the team and remains in All bots"
+          }
+        }
+      }
+    },
     "%@开关" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1212,6 +622,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%lld 个 Bot"
+          }
+        }
+      }
+    },
+    "%lld 个团队 · %lld 位 Bot" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld teams · %lld bots"
           }
         }
       }
@@ -1303,6 +724,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%lld things"
+          }
+        }
+      }
+    },
+    "%lld 位成员" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld members"
           }
         }
       }
@@ -2330,6 +1762,23 @@
         }
       }
     },
+    "Agent 已暂停" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Agent paused"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "エージェントは一時停止中です"
+          }
+        }
+      }
+    },
     "Agent 循环" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2377,6 +1826,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "エージェントが現在のステップを処理しています"
+          }
+        }
+      }
+    },
+    "Agent 正在操作电脑" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Agent is using the computer"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "エージェントがパソコンを操作中です"
           }
         }
       }
@@ -2529,29 +1995,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "エージェントプリセットの読み込みがタイムアウトしました。もう一度お試しください。"
-          }
-        }
-      }
-    },
-    "bot.notification.message.title" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "New message"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "新着メッセージ"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "新消息"
           }
         }
       }
@@ -3096,6 +2539,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Bot 模式"
+          }
+        }
+      }
+    },
+    "bot.notification.message.title" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "New message"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新着メッセージ"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新消息"
           }
         }
       }
@@ -10053,29 +9519,6 @@
         }
       }
     },
-    "voice.tooShort" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Recording too short. No speech detected."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "録音が短すぎて音声を認識できませんでした"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "录制时间太短，未识别到语音内容"
-          }
-        }
-      }
-    },
     "voice.outputDisabled" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -10509,6 +9952,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "语音处理超时，请重试"
+          }
+        }
+      }
+    },
+    "voice.tooShort" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recording too short. No speech detected."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "録音が短すぎて音声を認識できませんでした"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "录制时间太短，未识别到语音内容"
           }
         }
       }
@@ -12164,6 +11630,57 @@
         }
       }
     },
+    "交还后，Agent 会重新查看当前窗口，保留你的修改并继续任务。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The agent will check the window again and continue with your changes in place."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "エージェントは現在のウインドウを確認し、変更を保ったまま作業を続けます。"
+          }
+        }
+      }
+    },
+    "交还给 Agent" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Return control to agent"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "エージェントに操作を戻す"
+          }
+        }
+      }
+    },
+    "交还给 Agent？" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Return control to agent?"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "操作を戻しますか？"
+          }
+        }
+      }
+    },
     "仅允许读取文件。" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -12194,6 +11711,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "仅允许这一次"
+          }
+        }
+      }
+    },
+    "仅共享当前窗口" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Only this window is shared"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このウインドウだけを共有"
           }
         }
       }
@@ -12357,6 +11891,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "選択した %lld 台のホストと接続認証情報を App から削除します。ゲートウェイ上のセッションとワークスペースは削除されません。再接続には再ペアリングが必要です。"
+          }
+        }
+      }
+    },
+    "从已有 Bot 中选一位，放入第一张工牌。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose an existing bot to add the first badge."
           }
         }
       }
@@ -13134,7 +12679,6 @@
       }
     },
     "保存失败" : {
-      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -13378,6 +12922,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "停止启动"
+          }
+        }
+      }
+    },
+    "停止当前轮次，等待电脑确认输入已结束。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stop this turn and wait for the computer to confirm that input has ended."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "現在のターンを止め、入力の終了を確認するまで待ちます。"
           }
         }
       }
@@ -13636,6 +13197,23 @@
         }
       }
     },
+    "先暂停 Agent" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pause the agent first"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "まずエージェントを一時停止"
+          }
+        }
+      }
+    },
     "全屏查看" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -13716,6 +13294,17 @@
         }
       }
     },
+    "全部 %lld 位 Bot" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "All %lld bots"
+          }
+        }
+      }
+    },
     "全部会话" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -13735,6 +13324,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "全部会话"
+          }
+        }
+      }
+    },
+    "全部团队" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "All teams"
           }
         }
       }
@@ -13982,6 +13582,23 @@
         }
       }
     },
+    "关闭后，App 不再发送本地提醒。已配置的 APNs 远程推送不受影响。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Turning this off stops local alerts. Configured APNs push notifications are unaffected."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "オフにすると、アプリからのローカル通知が停止します。設定済みの APNs プッシュ通知には影響しません。"
+          }
+        }
+      }
+    },
     "关闭图片预览" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -14052,6 +13669,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "关闭文件预览"
+          }
+        }
+      }
+    },
+    "关闭预览后，Agent 会继续操作。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The agent keeps working when you close the preview."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "プレビューを閉じても作業は続きます。"
           }
         }
       }
@@ -14567,6 +14201,28 @@
         }
       }
     },
+    "分组名最多 32 个字符，不能与已有分组重名。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use a unique section name with up to 32 characters."
+          }
+        }
+      }
+    },
+    "分组名称" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Section name"
+          }
+        }
+      }
+    },
     "分钟" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -14885,6 +14541,17 @@
         }
       }
     },
+    "创建后，%@ 将调入这个团队。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Once created, %@ will move to this team."
+          }
+        }
+      }
+    },
     "创建和调试自定义 Agent" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -14898,6 +14565,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "カスタムエージェントの作成とデバッグ"
+          }
+        }
+      }
+    },
+    "创建团队" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Create team"
           }
         }
       }
@@ -14938,6 +14616,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "スケジュールタスクを作成"
+          }
+        }
+      }
+    },
+    "创建并调入" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Create and move"
           }
         }
       }
@@ -15911,6 +15600,17 @@
         }
       }
     },
+    "发起群聊" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Start group chat"
+          }
+        }
+      }
+    },
     "发送" : {
       "localizations" : {
         "en" : {
@@ -16035,38 +15735,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "发送状态待确认"
-          }
-        }
-      }
-    },
-    "移除本地记录？" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Remove local copy?"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "移除本地记录？"
-          }
-        }
-      }
-    },
-    "只移除本机上的待确认记录，不会撤回消息或删除主机上的聊天记录。" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "This removes the unconfirmed copy on this device only. It won’t unsend the message or delete chat history on the host."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "只移除本机上的待确认记录，不会撤回消息或删除主机上的聊天记录。"
           }
         }
       }
@@ -16253,6 +15921,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "只允许小写字母、数字和连字符，最长 63 个字符。"
+          }
+        }
+      }
+    },
+    "只移除本机上的待确认记录，不会撤回消息或删除主机上的聊天记录。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This removes the unconfirmed copy on this device only. It won’t unsend the message or delete chat history on the host."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只移除本机上的待确认记录，不会撤回消息或删除主机上的聊天记录。"
           }
         }
       }
@@ -16937,8 +16621,40 @@
         }
       }
     },
+    "团队名最多 32 个字符，不能与已有团队重名。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use a unique team name of up to 32 characters."
+          }
+        }
+      }
+    },
+    "团队名称" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Team name"
+          }
+        }
+      }
+    },
+    "团队已解散，成员已保留" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Team disbanded. All members were kept."
+          }
+        }
+      }
+    },
     "团队成员" : {
-      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -17248,6 +16964,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Branch in new chat"
+          }
+        }
+      }
+    },
+    "在系统画中画中查看操作" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Watch in Picture in Picture"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ピクチャ・イン・ピクチャで表示"
           }
         }
       }
@@ -18102,6 +17835,23 @@
         }
       }
     },
+    "实时画面" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Live"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ライブ"
+          }
+        }
+      }
+    },
     "实验性" : {
       "localizations" : {
         "en" : {
@@ -18543,6 +18293,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "時間"
+          }
+        }
+      }
+    },
+    "小窗观看" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Picture in Picture"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ピクチャ・イン・ピクチャ"
           }
         }
       }
@@ -19098,6 +18865,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "ローカルコンテンツを保持し、リアルタイムイベントの受信を続けています"
+          }
+        }
+      }
+    },
+    "已停止操作，交还给 Agent" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "I’ve stopped. Return control"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "操作を終了してエージェントに戻す"
           }
         }
       }
@@ -20135,6 +19919,17 @@
         }
       }
     },
+    "建好后就可以调入成员。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add members after creating the team."
+          }
+        }
+      }
+    },
     "开启" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -20567,6 +20362,17 @@
         }
       }
     },
+    "当前团队" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Current team"
+          }
+        }
+      }
+    },
     "当前团队尚未创建共享任务" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -20754,6 +20560,23 @@
         }
       }
     },
+    "当前窗口无法预览，已隐藏快照。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This window cannot be previewed. Its snapshot is hidden."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "現在のウインドウはプレビューできないため、スナップショットを隠しました。"
+          }
+        }
+      }
+    },
     "当前筛选下暂无共享任务" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -20926,6 +20749,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "このデバイスは QR コードの認識に対応していません。"
+          }
+        }
+      }
+    },
+    "当前设备不支持画中画" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This device doesn’t support Picture in Picture"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この端末では利用できません"
           }
         }
       }
@@ -21214,6 +21054,23 @@
         }
       }
     },
+    "快照" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Snapshot"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "スナップショット"
+          }
+        }
+      }
+    },
     "快照缺少历史格式版本" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -21411,6 +21268,17 @@
         }
       }
     },
+    "成员会保留在「全部 Bot」中，群聊和聊天记录不会删除。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Members will stay in All bots. Group chats and message history will be kept."
+          }
+        }
+      }
+    },
     "成员会话" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -21441,6 +21309,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "メンバーセッションの購読がタイムアウトしました。再試行するか、Lead に戻ってください。"
+          }
+        }
+      }
+    },
+    "成员和聊天记录会保留。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Members and chat history will be preserved."
           }
         }
       }
@@ -21491,6 +21370,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "マイホスト"
+          }
+        }
+      }
+    },
+    "我的团队" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "My teams"
           }
         }
       }
@@ -22643,6 +22533,40 @@
         }
       }
     },
+    "接管期间不再更新窗口快照。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Window snapshots stop while you have control."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "操作中はスナップショットを更新しません。"
+          }
+        }
+      }
+    },
+    "接管电脑" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Take control"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "操作を引き継ぐ"
+          }
+        }
+      }
+    },
     "控制 Agent 派发工具调用的方式。" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -23147,6 +23071,17 @@
         }
       }
     },
+    "搜索姓名或职责" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Search by name or role"
+          }
+        }
+      }
+    },
     "搜索定时任务" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -23341,6 +23276,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The operation failed. Please try again."
+          }
+        }
+      }
+    },
+    "操作完成后，请回到这里交还控制权。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "When you’re done, return here to give control back."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "操作が終わったら、ここに戻って操作権を返してください。"
           }
         }
       }
@@ -24347,6 +24299,39 @@
         }
       }
     },
+    "新建分组" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "New section"
+          }
+        }
+      }
+    },
+    "新建团队" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "New team"
+          }
+        }
+      }
+    },
+    "新建团队并调入" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Move to a new team"
+          }
+        }
+      }
+    },
     "新建定时任务" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -24422,512 +24407,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "新規フォルダを作成"
-          }
-        }
-      }
-    },
-    "我的团队" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "My teams"
-          }
-        }
-      }
-    },
-    "新建团队" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "New team"
-          }
-        }
-      }
-    },
-    "解散团队" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Disband team"
-          }
-        }
-      }
-    },
-    "解散“%@”？" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Disband “%@”?"
-          }
-        }
-      }
-    },
-    "解散" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Disband"
-          }
-        }
-      }
-    },
-    "成员会保留在「全部 Bot」中，群聊和聊天记录不会删除。" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Members will stay in All bots. Group chats and message history will be kept."
-          }
-        }
-      }
-    },
-    "团队已解散，成员已保留" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Team disbanded. All members were kept."
-          }
-        }
-      }
-    },
-    "未能确认解散结果，请同步后核对" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Couldn’t confirm whether the team was disbanded. Sync to check."
-          }
-        }
-      }
-    },
-    "重命名团队" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Rename team"
-          }
-        }
-      }
-    },
-    "团队名称" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Team name"
-          }
-        }
-      }
-    },
-    "调动团队" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Move to team"
-          }
-        }
-      }
-    },
-    "调入成员" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Add member"
-          }
-        }
-      }
-    },
-    "新建团队并调入" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Move to a new team"
-          }
-        }
-      }
-    },
-    "调动成员" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Move member"
-          }
-        }
-      }
-    },
-    "选择要加入的团队" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Choose a team"
-          }
-        }
-      }
-    },
-    "当前团队" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Current team"
-          }
-        }
-      }
-    },
-    "建好后就可以调入成员。" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Add members after creating the team."
-          }
-        }
-      }
-    },
-    "成员和聊天记录会保留。" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Members and chat history will be preserved."
-          }
-        }
-      }
-    },
-    "创建后，%@ 将调入这个团队。" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Once created, %@ will move to this team."
-          }
-        }
-      }
-    },
-    "从已有 Bot 中选一位，放入第一张工牌。" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Choose an existing bot to add the first badge."
-          }
-        }
-      }
-    },
-    "选择一位成员加入%@" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Choose a member to join %@"
-          }
-        }
-      }
-    },
-    "%@已加入%@" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@ joined %@"
-          }
-        }
-      }
-    },
-    "%@已移出团队，保留在全部 Bot" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@ left the team and remains in All bots"
-          }
-        }
-      }
-    },
-    "移出当前团队" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Remove from team"
-          }
-        }
-      }
-    },
-    "创建并调入" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Create and move"
-          }
-        }
-      }
-    },
-    "创建团队" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Create team"
-          }
-        }
-      }
-    },
-    "团队名最多 32 个字符，不能与已有团队重名。" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Use a unique team name of up to 32 characters."
-          }
-        }
-      }
-    },
-    "调动" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Move"
-          }
-        }
-      }
-    },
-    "全部团队" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "All teams"
-          }
-        }
-      }
-    },
-    "该团队暂无聊天" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "No chats in this team yet"
-          }
-        }
-      }
-    },
-    "搜索姓名或职责" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Search by name or role"
-          }
-        }
-      }
-    },
-    "暂无团队" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "No teams yet"
-          }
-        }
-      }
-    },
-    "没有可调入的成员" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "No members available to add"
-          }
-        }
-      }
-    },
-    "还没有成员" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "No members yet"
-          }
-        }
-      }
-    },
-    "发起群聊" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Start group chat"
-          }
-        }
-      }
-    },
-    "选择要一起讨论的成员" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Choose who to include"
-          }
-        }
-      }
-    },
-    "%lld 位成员" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%lld members"
-          }
-        }
-      }
-    },
-    "全部 %lld 位 Bot" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "All %lld bots"
-          }
-        }
-      }
-    },
-    "%lld 个团队 · %lld 位 Bot" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%lld teams · %lld bots"
-          }
-        }
-      }
-    },
-    "新建分组" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "New section"
-          }
-        }
-      }
-    },
-    "分组名称" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Section name"
-          }
-        }
-      }
-    },
-    "重命名分组" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Rename section"
-          }
-        }
-      }
-    },
-    "移出分组" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Remove from section"
-          }
-        }
-      }
-    },
-    "移至分组" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Move to section"
-          }
-        }
-      }
-    },
-    "移至新分组…" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Move to new section…"
-          }
-        }
-      }
-    },
-    "分组名最多 32 个字符，不能与已有分组重名。" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Use a unique section name with up to 32 characters."
           }
         }
       }
@@ -25144,6 +24623,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "画像を DSH で許可されるサイズに圧縮できませんでした。"
+          }
+        }
+      }
+    },
+    "无法开启画中画，请继续在此观看。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Picture in Picture is unavailable. Keep watching here."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "小窓表示が使えません。ここで引き続きご覧ください。"
           }
         }
       }
@@ -26113,6 +25609,23 @@
         }
       }
     },
+    "暂不交还" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keep control"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "まだ戻さない"
+          }
+        }
+      }
+    },
     "暂停" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -26126,6 +25639,40 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "一時停止"
+          }
+        }
+      }
+    },
+    "暂停 Agent 并接管" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pause agent and take control"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "一時停止して操作を引き継ぐ"
+          }
+        }
+      }
+    },
+    "暂停 Agent，由你操作电脑" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pause the agent to use the computer"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "エージェントを一時停止して操作します"
           }
         }
       }
@@ -26215,6 +25762,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "利用可能なモデルがありません"
+          }
+        }
+      }
+    },
+    "暂无团队" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No teams yet"
           }
         }
       }
@@ -27027,6 +26585,17 @@
         }
       }
     },
+    "未能确认解散结果，请同步后核对" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn’t confirm whether the team was disbanded. Sync to check."
+          }
+        }
+      }
+    },
     "未能读取到模型列表，请检查网关连接后下拉重试。" : {
       "localizations" : {
         "en" : {
@@ -27276,6 +26845,516 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "ローカルキャッシュまたはゲートウェイ履歴にこの内容が含まれなくなっています。もう一度検索してください。"
+          }
+        }
+      }
+    },
+    "订阅范围" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Subscription scope"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "購読範囲"
+          }
+        }
+      }
+    },
+    "单会话订阅" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Selected session"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "選択中のセッション"
+          }
+        }
+      }
+    },
+    "全会话订阅" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "All sessions"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "すべてのセッション"
+          }
+        }
+      }
+    },
+    "接收当前主机所有会话的提醒，包括从 Web 端新建的会话。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Receive alerts from all sessions on this host, including new sessions started on the web."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Web で新しく開始したものを含め、このホストのすべてのセッションの通知を受け取ります。"
+          }
+        }
+      }
+    },
+    "仅接收当前选中会话的提醒，切换会话后订阅随之切换。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Receive alerts only for the selected session. The subscription follows your selection."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "選択中のセッションの通知のみを受け取ります。セッションを切り替えると購読先も切り替わります。"
+          }
+        }
+      }
+    },
+    "当前网关仅支持单会话推送，请更新网关插件。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This gateway supports push for one session only. Update the gateway plugin."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "現在のゲートウェイは単一セッションのプッシュ通知のみ対応しています。プラグインを更新してください。"
+          }
+        }
+      }
+    },
+    "启用通知" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enable notifications"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "通知を有効にする"
+          }
+        }
+      }
+    },
+    "打开系统通知设置" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open notification settings"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "システムの通知設定を開く"
+          }
+        }
+      }
+    },
+    "请在系统设置中允许通知。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Allow notifications in system settings."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "システム設定で通知を許可してください。"
+          }
+        }
+      }
+    },
+    "启用后可接收智能体提醒。远程推送需要已配置的网关和 Apple 推送服务。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Receive agent alerts. Remote notifications require a configured gateway and Apple Push Notification service."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "エージェントの通知を受け取ります。リモート通知にはゲートウェイの設定と Apple Push Notification サービスが必要です。"
+          }
+        }
+      }
+    },
+    "发送测试通知" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Send test notification"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "テスト通知を送信"
+          }
+        }
+      }
+    },
+    "故障排查" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Troubleshooting"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "トラブルシューティング"
+          }
+        }
+      }
+    },
+    "接收提醒遇到问题？" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Having trouble receiving alerts?"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "通知が届かない場合"
+          }
+        }
+      }
+    },
+    "测试通知仅通过 APNs 发送，不会改用本地通知。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tests use APNs only. No local alert is sent."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "テスト通知は APNs でのみ送信されます。ローカル通知は使用しません。"
+          }
+        }
+      }
+    },
+    "通知" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Notifications"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "通知"
+          }
+        }
+      }
+    },
+    "请允许系统通知并检查专注模式。调试版连接支持推送的已配对网关后会自动注册。局域网 WS 还需配置推送加密。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Allow notifications and check Focus. Debug builds register automatically with paired gateways that support push. LAN connections over WS also require push encryption."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "通知の許可と集中モードを確認してください。デバッグ版では、プッシュ通知対応のペアリング済みゲートウェイに接続すると自動登録されます。LAN の WS 接続にはプッシュ通知の暗号化も必要です。"
+          }
+        }
+      }
+    },
+    "请先启用通知。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enable notifications first."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "先に通知を有効にしてください。"
+          }
+        }
+      }
+    },
+    "请先连接已配对的网关。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connect to a paired gateway first."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "先にペアリング済みのゲートウェイに接続してください。"
+          }
+        }
+      }
+    },
+    "当前连接不支持测试推送。请检查网关版本和推送服务配置，然后重新连接。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Test pushes are unavailable on this connection. Check the gateway version and push configuration, then reconnect."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この接続ではテスト通知を送信できません。ゲートウェイのバージョンとプッシュ通知の設定を確認し、再接続してください。"
+          }
+        }
+      }
+    },
+    "无法安全发送推送令牌。请检查局域网推送密钥和网关版本，或改用 WSS。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unable to send the push token securely. Check the LAN push key and gateway version, or use WSS."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "プッシュトークンを安全に送信できません。LAN のプッシュ通知用の鍵とゲートウェイのバージョンを確認するか、WSS を使用してください。"
+          }
+        }
+      }
+    },
+    "当前主机与配置的推送网关不匹配。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This host does not match the configured push gateway."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "現在のホストが設定済みのプッシュゲートウェイと一致しません。"
+          }
+        }
+      }
+    },
+    "未能登记推送令牌，请检查连接后重试。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Could not register the push token. Check your connection and try again."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "プッシュトークンを登録できません。接続を確認して再試行してください。"
+          }
+        }
+      }
+    },
+    "已收到 APNs 测试通知。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "APNs test notification received."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "APNs テスト通知を受信しました。"
+          }
+        }
+      }
+    },
+    "发送过于频繁，请在 10 秒后重试。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Please wait 10 seconds before trying again."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "10 秒後に再試行してください。"
+          }
+        }
+      }
+    },
+    "推送令牌已过期，请重试。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Push token expired. Please try again."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "プッシュトークンの有効期限が切れました。再試行してください。"
+          }
+        }
+      }
+    },
+    "推送服务未能发送通知，请检查网关配置。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The push service could not send the notification. Check the gateway configuration."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "プッシュ通知を送信できませんでした。ゲートウェイ設定を確認してください。"
+          }
+        }
+      }
+    },
+    "Apple 已受理，请查看通知中心。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple accepted the request. Check Notification Center."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple がリクエストを受け付けました。通知センターをご確認ください。"
+          }
+        }
+      }
+    },
+    "未收到网关确认，请检查连接后重试。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No confirmation from the gateway. Check the connection and try again."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ゲートウェイの応答がありません。接続を確認して再試行してください。"
+          }
+        }
+      }
+    },
+    "此版本暂未接入 APNs，请使用沙盒调试版。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "APNs is unavailable in this build. Use the sandbox debug build."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このバージョンは APNs に対応していません。サンドボックスのデバッグ版をご利用ください。"
+          }
+        }
+      }
+    },
+    "本地通知" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Local notifications"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ローカル通知"
           }
         }
       }
@@ -27801,6 +27880,23 @@
         }
       }
     },
+    "查看电脑操作" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Computer activity"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "パソコンの操作を見る"
+          }
+        }
+      }
+    },
     "查看详情" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -27977,18 +28073,18 @@
         }
       }
     },
-    "研究、行政…" : {
+    "标签为选填，会显示在 Bot 名字下方。" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Research, operations…"
+            "value" : "The label is optional and appears below the Bot’s name."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "研究、行政…"
+            "value" : "标签为选填，会显示在 Bot 名字下方。"
           }
         }
       }
@@ -28005,22 +28101,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "标签限一行，最多 24 个字符。"
-          }
-        }
-      }
-    },
-    "标签为选填，会显示在 Bot 名字下方。" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The label is optional and appears below the Bot’s name."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "标签为选填，会显示在 Bot 名字下方。"
           }
         }
       }
@@ -28335,6 +28415,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Working on %lld things for you"
+          }
+        }
+      }
+    },
+    "正在交还控制权…" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Returning control…"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "操作を戻しています…"
           }
         }
       }
@@ -28993,6 +29090,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在整理录音"
+          }
+        }
+      }
+    },
+    "正在暂停 Agent…" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pausing agent…"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "一時停止しています…"
           }
         }
       }
@@ -30086,6 +30200,17 @@
         }
       }
     },
+    "没有可调入的成员" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No members available to add"
+          }
+        }
+      }
+    },
     "没有找到相关 Bot" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -30856,6 +30981,23 @@
         }
       }
     },
+    "由你操作电脑" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use the computer yourself"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "パソコンを自分で操作"
+          }
+        }
+      }
+    },
     "电脑" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -30869,6 +31011,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "コンピューター"
+          }
+        }
+      }
+    },
+    "电脑操作已结束" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Computer activity ended"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "パソコンの操作が終了しました"
           }
         }
       }
@@ -31186,6 +31345,22 @@
         }
       }
     },
+    "研究、行政…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Research, operations…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "研究、行政…"
+          }
+        }
+      }
+    },
     "确定" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -31412,6 +31587,28 @@
         }
       }
     },
+    "移出分组" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remove from section"
+          }
+        }
+      }
+    },
+    "移出当前团队" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remove from team"
+          }
+        }
+      }
+    },
     "移动网关已在电脑端停用，本次开关未执行。请在电脑端检查 DS Bot 插件授权并重新启用移动网关。" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -31425,6 +31622,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "パソコンでモバイルゲートウェイが無効になっているため、変更できませんでした。DS Bot のプラグイン承認を確認して、ゲートウェイを再度有効にしてください。"
+          }
+        }
+      }
+    },
+    "移至分组" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Move to section"
+          }
+        }
+      }
+    },
+    "移至新分组…" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Move to new section…"
           }
         }
       }
@@ -31510,6 +31729,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "移除文件"
+          }
+        }
+      }
+    },
+    "移除本地记录？" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remove local copy?"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "移除本地记录？"
           }
         }
       }
@@ -31933,6 +32169,23 @@
         }
       }
     },
+    "等待电脑确认，请暂时不要操作。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wait for confirmation before using the computer."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "確認が取れるまで操作しないでください。"
+          }
+        }
+      }
+    },
     "等待登录" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -31952,6 +32205,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "等待登录"
+          }
+        }
+      }
+    },
+    "等待窗口画面" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Waiting for video"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "映像を待っています"
           }
         }
       }
@@ -32444,6 +32714,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "目標を再開"
+          }
+        }
+      }
+    },
+    "继续观看" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keep watching"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "視聴を続ける"
           }
         }
       }
@@ -33771,6 +34058,39 @@
         }
       }
     },
+    "解散" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Disband"
+          }
+        }
+      }
+    },
+    "解散“%@”？" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Disband “%@”?"
+          }
+        }
+      }
+    },
+    "解散团队" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Disband team"
+          }
+        }
+      }
+    },
     "解析地址" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -34125,6 +34445,17 @@
         }
       }
     },
+    "该团队暂无聊天" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No chats in this team yet"
+          }
+        }
+      }
+    },
     "该审批已失效或已在其他设备处理" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -34369,6 +34700,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "请允许访问 Apple Music 后再播放。"
+          }
+        }
+      }
+    },
+    "请先停止操作电脑。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stop using the computer first."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "先にパソコンの操作を止めてください。"
           }
         }
       }
@@ -35219,6 +35567,50 @@
         }
       }
     },
+    "调入成员" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add member"
+          }
+        }
+      }
+    },
+    "调动" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Move"
+          }
+        }
+      }
+    },
+    "调动团队" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Move to team"
+          }
+        }
+      }
+    },
+    "调动成员" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Move member"
+          }
+        }
+      }
+    },
     "调整后的字体大小会应用到所有页面，包括对话、按钮和 `代码`。" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -35990,6 +36382,17 @@
         }
       }
     },
+    "还没有成员" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No members yet"
+          }
+        }
+      }
+    },
     "还没有记忆" : {
       "localizations" : {
         "en" : {
@@ -36475,6 +36878,23 @@
         }
       }
     },
+    "连接已断开，尚未确认电脑状态" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Disconnected. Computer status unknown."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "切断されました。パソコンの状態を確認できません。"
+          }
+        }
+      }
+    },
     "连接已断开，操作结果待重连确认" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -36664,6 +37084,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "选择一个聊天"
+          }
+        }
+      }
+    },
+    "选择一位成员加入%@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose a member to join %@"
           }
         }
       }
@@ -36910,6 +37341,28 @@
         }
       }
     },
+    "选择要一起讨论的成员" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose who to include"
+          }
+        }
+      }
+    },
+    "选择要加入的团队" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose a team"
+          }
+        }
+      }
+    },
     "选项" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -37102,6 +37555,28 @@
         }
       }
     },
+    "重命名分组" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rename section"
+          }
+        }
+      }
+    },
+    "重命名团队" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rename team"
+          }
+        }
+      }
+    },
     "重复" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -37217,6 +37692,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "重新注册"
+          }
+        }
+      }
+    },
+    "重新连接并检查状态" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reconnect and check status"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "再接続して状態を確認"
           }
         }
       }
@@ -37627,6 +38119,23 @@
         }
       }
     },
+    "需在网关的设备权限中允许接管" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enable handoff in the gateway’s device permissions"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ゲートウェイの端末権限で引き継ぎを許可してください"
+          }
+        }
+      }
+    },
     "需要你批准" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -37810,6 +38319,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "预览、下载和分享产生的临时副本"
+          }
+        }
+      }
+    },
+    "预览不可用，点按重试" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Preview unavailable. Tap to retry"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "プレビューできません。タップして再試行"
           }
         }
       }

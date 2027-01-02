@@ -1,4 +1,7 @@
 import XCTest
+import ActivityKit
+import class DeepSeekHarnessShared.GatewayPush
+import class DeepSeekHarnessShared.AgentNotificationPolicy
 import SQLite3
 import CoreLocation
 import HealthKit
@@ -384,6 +387,27 @@ final class AgentIdleBackgroundAllowanceTests: XCTestCase {
 
 @MainActor
 final class AgentLiveActivityLifecycleTests: XCTestCase {
+    func testOnlyLocallyConfirmedSessionCanCreateOrReplaceAnActivity() {
+        var requested: [String] = []
+        let manager = AgentLiveActivityManager(applicationState: { .active }, requestActivity: { attributes, _, _ in
+            XCTAssertEqual(attributes.appInitiated, true)
+            requested.append(attributes.sessionID)
+            throw URLError(.unknown)
+        }, restoresSystemActivities: false)
+        manager.sessionStarted(gatewayID: "g", sessionID: "web", title: "Web", turn: 1)
+        manager.toolStarted(gatewayID: "g", sessionID: "web", title: "Web", toolName: "Bash")
+        manager.messageAccepted(gatewayID: "g", sessionID: "web", pendingRequestID: "mine", confirmedRequestID: "other", title: "Web")
+        XCTAssertTrue(requested.isEmpty)
+        manager.messageAccepted(gatewayID: "g", sessionID: "mine", pendingRequestID: "1", confirmedRequestID: "1", title: "本机")
+        manager.sessionStarted(gatewayID: "g", sessionID: "web", title: "Web", turn: 2)
+        manager.sessionStarted(gatewayID: "other", sessionID: "mine", title: "另一主机", turn: 1)
+        manager.sessionEnded(gatewayID: "g", sessionID: "mine", title: "本机", failed: false)
+        manager.sessionStarted(gatewayID: "g", sessionID: "mine", title: "Web 继续", turn: 2)
+        XCTAssertEqual(requested, ["mine"])
+        manager.messageAccepted(gatewayID: "g", sessionID: "mine", pendingRequestID: "2", confirmedRequestID: "2", title: "本机继续")
+        XCTAssertEqual(requested, ["mine", "mine"])
+    }
+
     func testBackgroundEventsWaitForForegroundAndUseLatestState() {
         var appState: UIApplication.State = .background
         var requestedDetails: [String?] = []
@@ -395,7 +419,7 @@ final class AgentLiveActivityLifecycleTests: XCTestCase {
             },
             restoresSystemActivities: false
         )
-        manager.sessionStarted(gatewayID: "gateway", sessionID: "session", title: "任务", turn: 1)
+        manager.messageAccepted(gatewayID: "gateway", sessionID: "session", pendingRequestID: "local", confirmedRequestID: "local", title: "任务")
         manager.toolStarted(gatewayID: "gateway", sessionID: "session", title: "任务", toolName: "Bash")
         manager.applicationDidBecomeActive()
         XCTAssertTrue(requestedDetails.isEmpty)
@@ -424,7 +448,7 @@ final class AgentLiveActivityLifecycleTests: XCTestCase {
             },
             restoresSystemActivities: false
         )
-        manager.sessionStarted(gatewayID: "gateway", sessionID: "session", title: "任务", turn: 1)
+        manager.messageAccepted(gatewayID: "gateway", sessionID: "session", pendingRequestID: "local", confirmedRequestID: "local", title: "任务")
         manager.sessionEnded(gatewayID: "gateway", sessionID: "session", title: "任务", failed: false)
         appState = .active
         manager.applicationDidBecomeActive()
@@ -442,7 +466,7 @@ final class AgentLiveActivityLifecycleTests: XCTestCase {
             },
             restoresSystemActivities: false
         )
-        manager.sessionStarted(gatewayID: "gateway", sessionID: "session", title: "任务", turn: 1)
+        manager.messageAccepted(gatewayID: "gateway", sessionID: "session", pendingRequestID: "local", confirmedRequestID: "local", title: "任务")
         manager.reconcileSessions(gatewayID: "gateway", runningBySessionID: ["session": false])
         appState = .active
         manager.applicationDidBecomeActive()
@@ -3481,6 +3505,261 @@ final class GatewayProtocolTests: XCTestCase {
         XCTAssertEqual(AgentNotificationSessionRoute.fromNotification(content.userInfo),
                        AgentNotificationSessionRoute(gatewayID: "host", sessionID: "r", isBot: true))
         XCTAssertEqual(AgentNotificationSessionRoute.fromNotification(["gatewayID": "host", "sessionID": "r"])?.isBot, false)
+    }
+
+#if DEBUG
+    /// 只接受隔离联调脚本提供的回环或局域网地址与临时凭据。常规单测不发送远程通知。
+    @MainActor
+    func testLiveAPNsSandbox() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let host = env["DSH_APNS_TEST_HOST"],
+              let port = UInt16(env["DSH_APNS_TEST_PORT"] ?? ""),
+              let pairing = env["DSH_APNS_TEST_CREDENTIAL"] else {
+            throw XCTSkip("未启用独立 APNs 沙盒联调")
+        }
+        let session = "apns-sandbox-" + String(port)
+        let background = env["DSH_APNS_TEST_BACKGROUND"] == "1"
+        let notifications = AgentUserNotificationManager.shared
+        let key = AgentNotificationPolicy.shared.preferenceKey
+        let original = UserDefaults.standard.object(forKey: key)
+        UserDefaults.standard.set(false, forKey: key)
+        defer { UserDefaults.standard.set(original, forKey: key) }
+        XCTAssertFalse(notifications.localNotificationsEnabled)
+        let originalScope = notifications.allSessions
+        notifications.allSessions = true
+        defer { notifications.allSessions = originalScope }
+        let client = GatewayClient(credentials: RecoveryTestCredentials(token: pairing))
+        client.expectedGatewayID = host
+        client.pushKeyId = env["DSH_APNS_TEST_PIN"]
+        #if targetEnvironment(simulator)
+        if let path = env["DSH_APNS_TEST_SIGNER"] {
+            DirectPushChannel.testSigner = try Curve25519.Signing.PrivateKey(rawRepresentation: Data(contentsOf: URL(fileURLWithPath: path)))
+        }
+        defer { DirectPushChannel.testSigner = nil }
+        #else
+        guard client.pushKeyId != nil else { throw XCTSkip("真机仅使用 App Attest 直连联调") }
+        await notifications.requestAuthorizationIfNeeded()
+        #endif
+        let address = env["DSH_APNS_TEST_LAN"] ?? "127.0.0.1"
+        let endpoint = "ws://\(address):\(port)/ws/mobile"
+        guard address == "127.0.0.1" || GatewayAddressMethod(endpoint: endpoint) == .lan else {
+            return XCTFail("只允许在本机或局域网测试")
+        }
+        let store = AppStore(preferences: AppPreferencesSpy(endpoint: endpoint, selectedWorkspaceID: nil, sessions: []),
+                             gatewayClient: client, gatewayLocalID: "sandbox", agentNotifications: notifications, chatHistoryCache: nil)
+        defer { store.deactivateGateway() }
+        client.connect(to: endpoint)
+        for _ in 0..<150 where !client.permitsPushRegistration || notifications.deviceToken == nil {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        guard client.permitsPushRegistration, notifications.deviceToken != nil else {
+            return XCTFail("配对后未自动登记推送")
+        }
+        XCTAssertNil(store.selectedSessionId)
+        if client.pushKeyId != nil {
+            for _ in 0..<240 where !client.directPushReady && client.directPushFailure == nil {
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            guard client.directPushReady else {
+                return XCTFail("V2 登记失败 " + (client.directPushFailure ?? "timeout"))
+            }
+        }
+        let testResult = await notifications.sendTest(via: client)
+        XCTAssertEqual(testResult, String(localized: "已收到 APNs 测试通知。"))
+        XCTAssertNotNil(notifications.receivedTestID)
+        let delegate = SandboxNotificationReceiver()
+        delegate.session = session
+        let center = UNUserNotificationCenter.current()
+        let previous = center.delegate
+        center.delegate = delegate
+        defer { center.delegate = previous }
+        let activities = AgentLiveActivityManager(restoresSystemActivities: false)
+        activities.messageAccepted(gatewayID: "sandbox", sessionID: session, pendingRequestID: "local", confirmedRequestID: "local", title: "APNs 联调")
+        activities.sessionStarted(gatewayID: "sandbox", sessionID: session + "-web", title: "Web", turn: 1)
+        for _ in 0..<80 where notifications.activityToken?.sessionID != session {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        let activity = Activity<AgentActivityAttributes>.activities.first {
+            $0.attributes.gatewayID == "sandbox" && $0.attributes.sessionID == session
+        }
+        // 由 AppStore 的正常订阅链路上报设备和活动令牌。
+        let live = notifications.activityToken
+        if client.pushKeyId != nil {
+            for _ in 0..<150 where !client.directPushReady && client.directPushFailure == nil {
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            XCTAssertNil(client.directPushFailure)
+        }
+        try await Task.sleep(for: .seconds(1))
+        client.disconnect()
+        var sawUpdate = false
+        var sawEnd = false
+        var backgroundDelivery = false
+        var webDelivery = false
+        for _ in 0..<260 {
+            if background, sawUpdate, !backgroundDelivery || !webDelivery {
+                for notification in await center.deliveredNotifications() {
+                    if delegate.matchesWeb(notification) {
+                        webDelivery = true
+                        center.removeDeliveredNotifications(withIdentifiers: [notification.request.identifier])
+                    }
+                    guard delegate.matches(notification) else { continue }
+                    if notification.request.content.title == "执行完成" {
+                        backgroundDelivery = true
+                        center.removeDeliveredNotifications(withIdentifiers: [notification.request.identifier])
+                    }
+                }
+            }
+            if #available(iOS 16.2, *), let activity {
+                if activity.content.state.phase == .awaitingChoice { sawUpdate = true }
+                if activity.activityState == .ended || activity.activityState == .dismissed { sawEnd = true }
+            }
+            if (background ? backgroundDelivery && webDelivery : delegate.received.count == 2 && delegate.webReceived) && (activity == nil || sawEnd) { break }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        if let activity {
+            if #available(iOS 16.2, *) { await activity.end(nil, dismissalPolicy: .immediate) }
+            else { await activity.end(using: nil, dismissalPolicy: .immediate) }
+        }
+        if background {
+            XCTAssertTrue(backgroundDelivery, "未在通知中心找到远程完成提醒")
+            XCTAssertEqual(delegate.received, ["需要回答"])
+        } else {
+            XCTAssertEqual(delegate.received, ["需要回答", "执行完成"])
+        }
+        XCTAssertTrue(background ? webDelivery : delegate.webReceived, "未收到新会话的独立远程提醒")
+        XCTAssertNotNil(live?.token, "系统未签发活动令牌")
+        XCTAssertTrue(sawUpdate, "未收到活动 update")
+        XCTAssertTrue(sawEnd, "未收到活动 end")
+        withExtendedLifetime(activities) {}
+    }
+
+    @MainActor
+    private final class SandboxNotificationReceiver: NSObject, @preconcurrency UNUserNotificationCenterDelegate {
+        var received = Set<String>()
+        var session = ""
+        var webReceived = false
+        func matchesWeb(_ notification: UNNotification) -> Bool {
+            let content = notification.request.content
+            guard notification.request.trigger is UNPushNotificationTrigger, content.title == "执行完成",
+                  let route = AgentNotificationSessionRoute.fromNotification(content.userInfo) else { return false }
+            return route.gatewayID == "sandbox" && route.sessionID == session + "-web"
+        }
+        func matches(_ notification: UNNotification) -> Bool {
+            let info = notification.request.content.userInfo
+            return notification.request.trigger is UNPushNotificationTrigger
+                && info["gatewayID"] as? String == "sandbox"
+                && info["sessionID"] as? String == session
+        }
+        func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                    willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+            if matches(notification) { received.insert(notification.request.content.title) }
+            if matchesWeb(notification) { webReceived = true }
+            return []
+        }
+    }
+#endif
+
+    @MainActor
+    func testSignedPushEnvironment() throws {
+        let dev = ["aps-environment": "development", "com.apple.developer.devicecheck.appattest-environment": "development"]
+        let prod = ["aps-environment": "production", "com.apple.developer.devicecheck.appattest-environment": "production"]
+        let bundle = "com.lichaofan.dshmobile"
+        XCTAssertEqual(SignedPushEnvironment.environment(in: dev, bundle: "com.example.dshmobile"), "sandbox")
+        XCTAssertEqual(SignedPushEnvironment.environment(in: prod, bundle: bundle), "production")
+        XCTAssertNil(SignedPushEnvironment.environment(in: [:], bundle: bundle))
+        XCTAssertNil(SignedPushEnvironment.environment(in: dev, bundle: bundle))
+        XCTAssertNil(SignedPushEnvironment.environment(in: prod, bundle: "com.example.dshmobile"))
+        XCTAssertNil(SignedPushEnvironment.environment(in: ["aps-environment":"production"], bundle: bundle))
+        XCTAssertNil(SignedPushEnvironment.entitlements(in: Data(repeating: 0, count: 48)))
+        #if DEBUG
+        XCTAssertEqual(SignedPushEnvironment.current, "sandbox")
+        #endif
+        if let file = ProcessInfo.processInfo.environment["DSH_TEST_SIGNED_IMAGE"] {
+            let image = try Data(contentsOf: URL(fileURLWithPath: file))
+            let parsed = try XCTUnwrap(SignedPushEnvironment.entitlements(in: image))
+            XCTAssertEqual(parsed["aps-environment"] as? String, "development")
+            XCTAssertNil(SignedPushEnvironment.entitlements(in: Data(image.dropLast(64))))
+        }
+    }
+
+    @MainActor
+    func testPushTransportRequiresLANEncryption() throws {
+        let pin = String(repeating: "a", count: 64)
+        let device = String(repeating: "b", count: 64)
+        XCTAssertNil(DirectPushChannel(gateway: pin, device: device, environment: "sandbox", capabilities: []))
+        XCTAssertNil(DirectPushChannel(gateway: pin, device: device, environment: "sandbox",
+            capabilities: ["apns-sealed-v2.\(pin).\(device)", "apns-jwe-v2.invalid"]))
+        XCTAssertFalse(PushPilot.permits(nil))
+        XCTAssertFalse(PushPilot.permits("invalid"))
+    }
+
+    func testSandboxPushWireContract() throws {
+        XCTAssertEqual(PushPilot.hex(Data([0, 1, 15, 255])), "00010fff")
+        let payload = #"{"gatewayID":"profile","sessionID":"s","aps":{"alert":{"title":"任务完成"}}}"#
+        let info = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any])
+        XCTAssertEqual(AgentNotificationSessionRoute.fromNotification(info),
+                       AgentNotificationSessionRoute(gatewayID: "profile", sessionID: "s"))
+        let state = #"{"phase":"awaitingChoice","status":"需要回答","updatedAt":978307200}"#
+        let decoded = try JSONDecoder().decode(AgentActivityAttributes.ContentState.self, from: Data(state.utf8))
+        XCTAssertEqual(decoded.phase, .awaitingChoice)
+        XCTAssertEqual(decoded.updatedAt.timeIntervalSince1970, 1956614400)
+    }
+
+    @MainActor
+    func testSessionScopePersistsAndFiltersLocalAlerts() throws {
+        let suite = "Scope.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var requests: [UNNotificationRequest] = []
+        func makeManager() -> AgentUserNotificationManager {
+            AgentUserNotificationManager(defaults: defaults, isInBackground: { true },
+                                         scheduleNotification: { requests.append($0) })
+        }
+        let manager = makeManager()
+        XCTAssertTrue(manager.allSessions)
+        manager.allSessions = false
+        XCTAssertFalse(makeManager().allSessions)
+        manager.notifyQuestionRequired(gatewayID: "g", requestID: "q", sessionID: "web",
+                                       selectedSessionID: "phone", sessionTitle: "Web", prompt: nil)
+        XCTAssertTrue(requests.isEmpty)
+        manager.notifyQuestionRequired(gatewayID: "g", requestID: "q", sessionID: "web",
+                                       selectedSessionID: "web", sessionTitle: "Web", prompt: nil)
+        manager.allSessions = true
+        manager.notifyExecutionEnded(gatewayID: "g", eventID: "e", sessionID: "new",
+                                     sessionTitle: "New", failed: false)
+        XCTAssertEqual(requests.count, 2)
+    }
+
+    @MainActor
+    func testLocalNotificationsSwitchAppliesToAllAlertsAndSurvivesRestart() throws {
+        let suite = "LocalAlerts.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var requests: [UNNotificationRequest] = []
+        func manager() -> AgentUserNotificationManager {
+            AgentUserNotificationManager(defaults: defaults, isInBackground: { true },
+                                         scheduleNotification: { requests.append($0) })
+        }
+        let notifier = manager()
+        func send() {
+            notifier.notifyApprovalRequired(gatewayID: "g", requestID: "a", sessionID: "s", sessionTitle: "S", detail: nil)
+            notifier.notifyQuestionRequired(gatewayID: "g", requestID: "q", sessionID: "s", sessionTitle: "S", prompt: nil)
+            notifier.notifyExecutionEnded(gatewayID: "g", eventID: "e", sessionID: "s", sessionTitle: "S", failed: false)
+            notifier.notifyBot(gatewayID: "g", event: BotNotification(id: "b", chatId: "r", chatName: "Team", kind: "group", text: "Ready"))
+        }
+        XCTAssertTrue(notifier.localNotificationsEnabled)
+        defaults.set(false, forKey: AgentNotificationPolicy.shared.preferenceKey)
+        XCTAssertFalse(manager().localNotificationsEnabled)
+        send()
+        XCTAssertTrue(requests.isEmpty)
+        defaults.set(true, forKey: AgentNotificationPolicy.shared.preferenceKey)
+        send()
+        XCTAssertEqual(requests.count, 4)
+        defaults.set(false, forKey: AgentNotificationPolicy.shared.masterKey)
+        XCTAssertFalse(notifier.localNotificationsEnabled)
+        notifier.notifyExecutionEnded(gatewayID: "g", eventID: "second", sessionID: "s", sessionTitle: "S", failed: false)
+        XCTAssertEqual(requests.count, 4)
     }
 
     @MainActor

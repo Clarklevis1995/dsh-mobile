@@ -1,0 +1,38 @@
+{
+	"name": "whaleness-push-dev",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"dev": "cf dev",
+		"build": "cf build",
+		"deploy": "cf deploy --mode sandbox",
+		"preview:production": "cf deploy --mode apns-production --dry-run",
+		"check": "cf workers types && vp check",
+		"format": "vp fmt",
+		"test": "vp test",
+		"typecheck": "cf workers types && vp check --no-fmt --no-lint",
+		"live": "node test/live-sandbox.mjs",
+		"smoke": "node test/gateway-smoke.mjs"
+	},
+	"dependencies": {
+		"node-app-attest": "2.2.0"
+	},
+	"devDependencies": {
+		"@cloudflare/oxlint-config": "0.3.0",
+		"@cloudflare/vite-plugin": "^2.0.0",
+		"@cloudflare/vitest-plugin": "^1.8.3",
+		"@types/node": "^24.19.5",
+		"cf": "^1.4.0",
+		"typescript": "^7.0.2",
+		"vite": "npm:@voidzero-dev/vite-plus-core@8.4.2000",
+		"vite-plus": "1.10.0",
+		"vitest": "5.1.2"
+	},
+	"overrides": {
+		"vite": "npm:@voidzero-dev/vite-plus-core@8.4.2000",
+		"vitest": "5.1.2"
+	},
+	"engines": {
+		"node": "^22.19.0 || ^24.11.0 || >=26.0.0"
+	}
+}

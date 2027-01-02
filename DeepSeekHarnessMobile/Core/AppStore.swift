@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import UniformTypeIdentifiers
 import DeepSeekHarnessShared
@@ -1008,6 +1009,41 @@ final class AppStore: ObservableObject {
     private let backgroundExecutionController: AgentBackgroundExecutionController
     private let turnTiming = SharedTurnTimingStore()
     private let agentNotifications: AgentUserNotificationManager
+    private var pushSubscription: AnyCancellable?
+
+    private func configurePush(_ hello: GatewayHelloPayload) {
+        pushSubscription = nil
+        guard gateway.permitsPushRegistration else { return }
+        // 已授权设备在配对和重连时自动登记，无需打开通知页或发送测试。
+        Task { [agentNotifications] in await agentNotifications.refreshRegistration() }
+        pushSubscription = agentNotifications.$deviceToken
+            .combineLatest(agentNotifications.$activityToken, $selectedSessionId, agentNotifications.$allSessions)
+            .compactMap { [profile = gatewayLocalID, capabilities = hello.capabilities, weak agentNotifications] token, activity, session, all -> String? in
+                // 冷启动时 APNs 回调尚未到达，不能把空值当作退订。
+                if token == nil, agentNotifications?.notificationsEnabled == true,
+                   agentNotifications?.authorizationDenied != true { return nil }
+                return GatewayPush.shared.subscription(profileId: profile, sessionId: session, deviceToken: token,
+                    activitySessionId: activity?.profileID == profile ? activity?.sessionID : nil,
+                    activityToken: activity?.token, allSessions: all, capabilities: capabilities)
+            }
+            .removeDuplicates()
+            .sink { [weak self] payload in
+                self?.gateway.sendPush(payload)
+            }
+    }
+
+    private func acknowledgePush(_ session: String, _ event: String) {
+        // ACK 会取消网关待发的 APNs。关闭本地提醒时保留远程投递。
+        guard agentNotifications.localNotificationsEnabled, pushSubscription != nil,
+              gateway.permitsPushRegistration else { return }
+        gateway.sendPush(GatewayPush.shared.acknowledge(sessionId: session, eventId: event))
+    }
+
+    private func stopPush() {
+        guard pushSubscription != nil else { return }
+        pushSubscription = nil
+        gateway.endPushRegistrationBeforeDisconnect()
+    }
     private static let defaultConfigurationRequestKinds: Set<String> = [
         "agent-presets", "defaults", "default-model", "set-default", "save-default-model"
     ]
@@ -1190,6 +1226,7 @@ final class AppStore: ObservableObject {
             self?.handleConnectionFailure(detail)
         }
         gateway.onConnectionInvalidated = { [weak self] in
+            self?.pushSubscription = nil
             self?.teamStore.modeConnectionLost()
             self?.publishTeamModeSnapshot()
             self?.connectors.disconnected()
@@ -1586,6 +1623,7 @@ final class AppStore: ObservableObject {
 
     /// 废弃整个业务容器，旧异步工作最多只能触达已断开的旧 GatewayClient。
     func deactivateGateway() {
+        stopPush()
         offlineCatalogActive = false
         offlineCatalogRestoreTask?.cancel()
         offlineCatalogWriteTask?.cancel()
@@ -1635,6 +1673,7 @@ final class AppStore: ObservableObject {
     }
 
     func disconnect() {
+        stopPush()
         chatPrefetchRecoverySessionID = nil
         chatPrefetcher.stop(reason: "disconnect")
         preferences.automaticallyConnect = false
@@ -3731,6 +3770,13 @@ final class AppStore: ObservableObject {
         let matchesSubmission = (frame.requestId == messageSubmissionRequestID || (submittedUploadIDs.isEmpty && frame.requestId == nil)) &&
             (messageSubmissionSessionID == nil || frame.sessionId == nil || frame.sessionId == messageSubmissionSessionID)
         if frame.kind == "sent" && messageSubmissionPending && matchesSubmission {
+            if let id = frame.sessionId {
+                AgentLiveActivityManager.shared.messageAccepted(
+                    gatewayID: gatewayLocalID, sessionID: id,
+                    pendingRequestID: messageSubmissionRequestID, confirmedRequestID: frame.requestId,
+                    title: title(for: id), sourceLabel: liveActivitySourceLabel(for: id)
+                )
+            }
             let fromComposer = messageSubmissionFromComposer
             messageSubmissionPending = false
             messageSubmissionFromComposer = false
@@ -3973,6 +4019,7 @@ final class AppStore: ObservableObject {
             // hello 定义新的连接代际。必须先清除上一代 request identity/quarantine，
             // 再发送本代 refresh，避免旧 token 或迟到响应跨连接污染新请求。
             resetOutstandingRequests()
+            configurePush(payload)
             chatPrefetcher.connectedHello()
             resumeSessionControlRequests()
             // 主动后台挂起不触发 onConnectionFailure，也必须重新激活订阅。
@@ -4573,6 +4620,7 @@ final class AppStore: ObservableObject {
                 gatewayID: gatewayLocalID,
                 requestID: request.rpcId,
                 sessionID: request.sessionId,
+                selectedSessionID: selectedSessionId,
                 sessionTitle: title(for: request.sessionId),
                 prompt: request.questions.first?.question
             )
@@ -4583,6 +4631,7 @@ final class AppStore: ObservableObject {
                 gatewayID: gatewayLocalID,
                 requestID: request.rpcId,
                 sessionID: request.sessionId,
+                selectedSessionID: selectedSessionId,
                 sessionTitle: title(for: request.sessionId),
                 detail: request.localizedReason ?? request.toolName
             )
@@ -4592,11 +4641,13 @@ final class AppStore: ObservableObject {
     private func handleQuestionRoute(_ route: GatewayQuestionRoute) {
         switch route {
         case .requested(let request, let sessionID, let preview, let replay):
+            acknowledgePush(request.sessionId, request.rpcId)
             dispatchQuestionIntent(.requestReceived(request))
             agentNotifications.notifyQuestionRequired(
                 gatewayID: gatewayLocalID,
                 requestID: request.rpcId,
                 sessionID: request.sessionId,
+                selectedSessionID: selectedSessionId,
                 sessionTitle: title(for: request.sessionId),
                 prompt: preview
             )
@@ -4677,6 +4728,7 @@ final class AppStore: ObservableObject {
                 "router requested replay=\(request.replay) isNew=\(isNewRequest) " +
                 "selectedMatch=\(selectedSessionId == request.sessionId) pendingBefore=\(pendingApprovalRequests.count)"
             )
+            acknowledgePush(request.sessionId, request.rpcId)
             dispatchApprovalIntent(.requestReceived(request))
             AgentLiveActivityManager.shared.awaitingApproval(
                 gatewayID: gatewayLocalID,
@@ -4689,6 +4741,7 @@ final class AppStore: ObservableObject {
                 gatewayID: gatewayLocalID,
                 requestID: request.rpcId,
                 sessionID: request.sessionId,
+                selectedSessionID: selectedSessionId,
                 sessionTitle: title(for: request.sessionId),
                 detail: request.localizedReason ?? request.toolName
             )
@@ -5436,10 +5489,12 @@ final class AppStore: ObservableObject {
                 failed: failed,
                 sourceLabel: liveActivitySourceLabel(for: record.sessionId)
             )
+            acknowledgePush(record.sessionId, record.id)
             agentNotifications.notifyExecutionEnded(
                 gatewayID: gatewayLocalID,
                 eventID: record.id,
                 sessionID: record.sessionId,
+                selectedSessionID: selectedSessionId,
                 sessionTitle: title(for: record.sessionId),
                 failed: failed
             )

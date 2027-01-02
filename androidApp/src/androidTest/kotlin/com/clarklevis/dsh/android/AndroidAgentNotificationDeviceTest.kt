@@ -24,6 +24,48 @@ class AndroidAgentNotificationDeviceTest {
     private val system = context.getSystemService(NotificationManager::class.java)
 
     @Test
+    fun localSwitchAppliesImmediatelyAndSurvivesManagerRestart() = runBlocking {
+        val gateway = "notification-test-${UUID.randomUUID()}"
+        grantNotificationPermission()
+        val settings = LocalNotificationSettings(context)
+        val original = settings.enabled
+        val originalMaster = settings.masterEnabled
+        val originalScope = settings.allSessions
+        val manager = AndroidAgentNotificationManager(context) { false }
+        val question = BotNotification("q", "chief", "Chief", "question", "Which?")
+        try {
+            settings.masterEnabled = true
+            settings.enabled = false
+            assertEquals(false, LocalNotificationSettings(context).enabled)
+            manager.notifyBot(gateway, question)
+            AndroidAgentNotificationManager(context) { false }.notifyApprovalRequired(gateway, "a", "s", "Test", null)
+            delay(350)
+            assertEquals(0, count(gateway))
+            settings.enabled = true
+            settings.masterEnabled = false
+            manager.notifyBot(gateway, question)
+            delay(250)
+            assertEquals(0, count(gateway))
+            settings.masterEnabled = true
+            settings.allSessions = false
+            manager.notifyQuestionRequired(gateway, "one", "web", "Web", null, selectedSessionId = "phone")
+            manager.notifyBot(gateway, question)
+            awaitCount(gateway, 1)
+            assertEquals(false, LocalNotificationSettings(context).allSessions)
+            settings.allSessions = true
+            manager.notifyQuestionRequired(gateway, "one", "web", "Web", null, selectedSessionId = "phone")
+            awaitCount(gateway, 2)
+        } finally {
+            settings.enabled = original
+            settings.masterEnabled = originalMaster
+            settings.allSessions = originalScope
+            // 测试进程结束前等异步 apply 写盘，避免留下临时关闭状态。
+            context.getSharedPreferences(NOTIFICATION_PREFERENCES, android.content.Context.MODE_PRIVATE).edit().commit()
+            clear(gateway)
+        }
+    }
+
+    @Test
     fun botAlertsReachSystemAndOnlyPendingRequestsReplay() = runBlocking {
         val gateway = "notification-test-${UUID.randomUUID()}"
         grantNotificationPermission()

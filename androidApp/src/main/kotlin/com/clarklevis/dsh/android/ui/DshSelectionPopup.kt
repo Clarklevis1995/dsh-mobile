@@ -47,15 +47,16 @@ internal fun DshSelectionPopup(
     onSelect: (String) -> Unit,
     alignToEnd: Boolean = false,
     menuWidth: Dp = 208.dp,
-    labelMaxLines: Int = 1
+    labelMaxLines: Int = 1,
+    expandFromAnchor: Boolean = false
 ) {
     val density = LocalDensity.current
     val margin = with(density) { 8.dp.roundToPx() }
     val overlap = with(density) { 12.dp.roundToPx() }
     val shadowPadding = 30.dp
     val shadowInset = with(density) { shadowPadding.roundToPx() }
-    val positionProvider = remember(margin, overlap, alignToEnd, shadowInset) {
-        SelectionPopupPositionProvider(margin, overlap, alignToEnd, shadowInset)
+    val positionProvider = remember(margin, overlap, alignToEnd, shadowInset, expandFromAnchor) {
+        SelectionPopupPositionProvider(margin, overlap, alignToEnd, shadowInset, expandFromAnchor)
     }
     DshMenuPopup(expanded, onDismissRequest, positionProvider,
         Modifier.width(menuWidth).testTag("dsh-selection-popup"), shadowPadding = shadowPadding) {
@@ -80,7 +81,8 @@ private class SelectionPopupPositionProvider(
     private val margin: Int,
     private val overlap: Int,
     private val alignToEnd: Boolean,
-    private val shadowInset: Int
+    private val shadowInset: Int,
+    private val expandFromAnchor: Boolean
 ) : PopupPositionProvider {
     override fun calculatePosition(
         anchorBounds: IntRect,
@@ -92,7 +94,11 @@ private class SelectionPopupPositionProvider(
         val maxX = (windowSize.width - popupContentSize.width - horizontalInset).coerceAtLeast(horizontalInset.coerceAtMost(0))
         val maxY = (windowSize.height - popupContentSize.height - margin).coerceAtLeast(0)
         val above = anchorBounds.bottom - popupContentSize.height + overlap
-        val preferredY = if (above >= margin) above else anchorBounds.bottom
+        val preferredY = when {
+            expandFromAnchor -> anchorBounds.center.y - overlap - shadowInset
+            above >= margin -> above
+            else -> anchorBounds.bottom
+        }
         val preferredX = when {
             !alignToEnd -> anchorBounds.left
             layoutDirection == LayoutDirection.Ltr -> anchorBounds.right + shadowInset - popupContentSize.width

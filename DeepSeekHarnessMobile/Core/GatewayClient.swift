@@ -212,6 +212,51 @@ final class GatewayClient: ObservableObject {
     private var forwardNetworkTraffic: ((Int, Int) -> Void)?
     private var networkTrafficObserved: (() -> Bool)?
     var networkDiagnosticsConnectionKey: String { connectionGeneration.uuidString }
+    var requiresPushScopeUpgrade: Bool {
+        state.isConnected && directPush != nil &&
+            !GatewayPush.shared.supportsAllSessions(capabilities: Array(diagnosticsCapabilities))
+    }
+    var supportsPushTest: Bool { directPush != nil }
+    private(set) var pushTestResult: (id: String, code: String)?
+    var permitsPushRegistration: Bool {
+        PushPilot.permits(expectedGatewayID) && securePushTransport
+    }
+    var pushKeyId: String?
+    private var directPush: DirectPushChannel?
+    #if DEBUG
+    var directPushReady: Bool { directPush?.ready == true }
+    var directPushFailure: String? { directPush?.failure }
+    #endif
+    var securePushTransport: Bool {
+        channel == "control" && state.isConnected && !probeOnly && directPush != nil
+    }
+
+    @discardableResult
+    func sendPush(_ payload: String) -> Bool {
+        guard let directPush, let socket, permitsPushRegistration else { return false }
+        directPush.enqueue(payload) { [weak self, weak socket, weak directPush] frame in
+            guard let self, let socket, let directPush, self.socket === socket, self.directPush === directPush else { return }
+            self.write(frame, to: socket)
+        } failed: { [weak self] id in self?.pushTestResult = (id, "unavailable") }
+        return true
+    }
+
+    /// 常规发送队列会在紧随的 disconnect() 被取消。仅在用户主动停用时，
+    /// 让旧控制连接单独完成注销，不影响新连接和正常后台挂起。
+    func endPushRegistrationBeforeDisconnect() {
+        guard let wire = directPush?.endRegistration(), let old = socket else { return }
+        socket = nil
+        Task {
+            let timeout = Task {
+                try? await Task.sleep(for: .seconds(2))
+                if !Task.isCancelled { old.cancel(with: .goingAway, reason: nil) }
+            }
+            try? await old.send(.string(wire))
+            timeout.cancel()
+            old.cancel(with: .normalClosure, reason: nil)
+        }
+    }
+
     var networkDiagnosticsSupported: Bool { diagnosticsCapabilities.contains("network-diagnostics-v1") }
 #if DEBUG
     var networkDiagnosticsObserverCountForTesting: Int { networkObservers.count }
@@ -415,6 +460,7 @@ final class GatewayClient: ObservableObject {
         foregroundFastRetryAvailable = false
         foregroundRecoveryStartedAt = nil
         isRecoveringFromBackground = false
+        if let pin = payload.pushKeyId { pushKeyId = pin }
         isManualPairingAttempt = true
         beginConnection(to: payload.publicUrl, pairingCode: payload.pairingCode, resetReportedFailure: true)
     }
@@ -586,6 +632,7 @@ final class GatewayClient: ObservableObject {
         connectionGeneration = UUID()
         connectionMethod = ""
         diagnosticsCapabilities.removeAll()
+        directPush = nil
         connectionPreparationTask?.cancel()
         connectionPreparationTask = nil
         onConnectionInvalidated?()
@@ -1228,6 +1275,16 @@ final class GatewayClient: ObservableObject {
                 }
             } else if frame.kind == "hello" {
                 diagnosticsCapabilities = Set(frame.capabilities ?? [])
+                let caps = frame.capabilities ?? []
+                let authenticated = frame.authenticated == true
+                let protocolLayer = GatewayPush.shared
+                directPush = nil
+                if channel == "control", !probeOnly, let pin = pushKeyId,
+                   let environment = SignedPushEnvironment.current,
+                   protocolLayer.acceptsRelay(environment: environment, capabilities: caps),
+                   let device = protocolLayer.directDevice(authenticated: authenticated, capabilities: caps, pin: pin) {
+                    directPush = DirectPushChannel(gateway: pin, device: device, environment: environment, capabilities: caps)
+                }
                 if channel == "control", !probeOnly, frame.capabilities?.contains("split-channels") == true {
                     openConversationChannel()
                 }
@@ -1307,6 +1364,10 @@ final class GatewayClient: ObservableObject {
     }
 
     func deliverApplicationFrame(_ frame: GatewayFrame, data: Data) {
+        if frame.kind == "push-test-result" {
+            if let id = frame.requestId, let code = frame.code { pushTestResult = (id, code) }
+            return
+        }
         if frame.kind == "session-status", let sessionID = frame.sessionId, !sessionID.isEmpty, frame.running != nil {
             invalidateSessionCatalog()
         }
@@ -1409,6 +1470,7 @@ final class GatewayClient: ObservableObject {
         connectionGeneration = UUID()
         connectionMethod = ""
         diagnosticsCapabilities.removeAll()
+        directPush = nil
         connectionPreparationTask?.cancel()
         connectionPreparationTask = nil
         traceLifecycle("failure-cleanup reconnect=\(shouldReconnect) report=\(reportFailure)")
@@ -1688,7 +1750,7 @@ protocol GatewayCredentialStoring: Sendable {
 }
 
 // 所有连接共享后台 actor，避免 Keychain IPC 占用主线程，并串行化设备 ID 创建与凭证读写。
-private actor SystemGatewayCredentialStore: GatewayCredentialStoring {
+actor SystemGatewayCredentialStore: GatewayCredentialStoring {
     static let shared = SystemGatewayCredentialStore()
     func loadToken(for endpoint: URL) throws -> String? {
         try Task.checkCancellation()
@@ -1811,7 +1873,7 @@ private enum GatewayTokenStore {
 }
 
 /// 拒绝 WebSocket 握手重定向，避免向其他来源转发主机凭据。
-private final class GatewayRedirectBlocker: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+final class GatewayRedirectBlocker: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest,

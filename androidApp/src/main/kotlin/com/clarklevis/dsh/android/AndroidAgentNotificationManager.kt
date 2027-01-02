@@ -15,6 +15,8 @@ import androidx.core.content.ContextCompat
 import com.clarklevis.dsh.shared.facade.BotNotification
 import com.clarklevis.dsh.shared.facade.SharedMobileSnapshot
 import com.clarklevis.dsh.shared.gateway.GatewayProfile
+import com.clarklevis.dsh.shared.projection.AgentNotificationPolicy
+import com.clarklevis.dsh.shared.projection.LocalAlertAction
 import com.clarklevis.dsh.shared.protocol.GatewayFrame
 import org.json.JSONArray
 import java.net.URI
@@ -71,6 +73,21 @@ internal fun pendingAgentNotificationFrames(snapshot: SharedMobileSnapshot): Lis
             GatewayFrame(kind = "question-requested", rpcId = it.rpcId, sessionId = it.sessionId)
         }
 
+internal const val NOTIFICATION_PREFERENCES = "agent_user_notifications"
+
+internal class LocalNotificationSettings(context: Context) {
+    private val preferences = context.applicationContext.getSharedPreferences(NOTIFICATION_PREFERENCES, Context.MODE_PRIVATE)
+    var allSessions: Boolean
+        get() = preferences.getBoolean(AgentNotificationPolicy.allSessionsKey, AgentNotificationPolicy.defaultAllSessions)
+        set(value) { preferences.edit().putBoolean(AgentNotificationPolicy.allSessionsKey, value).apply() }
+    var masterEnabled: Boolean
+        get() = preferences.getBoolean(AgentNotificationPolicy.masterKey, true)
+        set(value) { preferences.edit().putBoolean(AgentNotificationPolicy.masterKey, value).apply() }
+    var enabled: Boolean
+        get() = preferences.getBoolean(AgentNotificationPolicy.preferenceKey, AgentNotificationPolicy.defaultEnabled)
+        set(value) { preferences.edit().putBoolean(AgentNotificationPolicy.preferenceKey, value).apply() }
+}
+
 /** 用户选择、审批和执行结果使用提醒渠道；保活服务的常驻通知不承担提醒职责。 */
 internal class AndroidAgentNotificationManager(
     context: Context,
@@ -80,7 +97,8 @@ internal class AndroidAgentNotificationManager(
 ) {
     private val appContext = context.applicationContext
     private val manager = NotificationManagerCompat.from(appContext)
-    private val preferences = appContext.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
+    private val localNotifications = LocalNotificationSettings(appContext)
+    private val preferences = appContext.getSharedPreferences(NOTIFICATION_PREFERENCES, Context.MODE_PRIVATE)
     private val history =
         AgentNotificationHistory(
             runCatching {
@@ -109,7 +127,9 @@ internal class AndroidAgentNotificationManager(
         sessionId: String,
         sessionTitle: String,
         detail: String?,
+        selectedSessionId: String? = null,
     ) {
+        if (!AgentNotificationPolicy.includesSession(localNotifications.allSessions, selectedSessionId, sessionId)) return
         val body =
             detail?.trim()?.takeIf(String::isNotEmpty)?.let {
                 appContext.getString(R.string.agent_approval_notification_detail, sessionTitle, it)
@@ -130,7 +150,9 @@ internal class AndroidAgentNotificationManager(
         eventId: String,
         sessionTitle: String,
         failed: Boolean,
+        selectedSessionId: String? = null,
     ) {
+        if (!AgentNotificationPolicy.includesSession(localNotifications.allSessions, selectedSessionId, sessionId)) return
         notifyOnce(
             identifier = "execution-ended:$gatewayId:$sessionId:$eventId",
             gatewayId = gatewayId,
@@ -161,7 +183,9 @@ internal class AndroidAgentNotificationManager(
         sessionId: String,
         sessionTitle: String,
         prompt: String?,
+        selectedSessionId: String? = null,
     ) {
+        if (!AgentNotificationPolicy.includesSession(localNotifications.allSessions, selectedSessionId, sessionId)) return
         val body =
             prompt?.trim()?.takeIf(String::isNotEmpty)?.let {
                 appContext.getString(R.string.agent_question_notification_detail, sessionTitle, it)
@@ -207,12 +231,12 @@ internal class AndroidAgentNotificationManager(
         requiresResponse: Boolean = false,
         isBot: Boolean = false,
     ) {
-        val inForeground = isInForeground()
         if (history.contains(identifier)) return
-        if (inForeground) {
-            // 待处理请求离开前台后仍需提醒；执行结果保留前台已读语义。
-            if (!requiresResponse) rememberIdentifier(identifier)
-            return
+        val enabled = localNotifications.masterEnabled && localNotifications.enabled
+        when (AgentNotificationPolicy.localAction(enabled, !isInForeground(), requiresResponse)) {
+            LocalAlertAction.SKIP -> return
+            LocalAlertAction.MARK_READ -> return rememberIdentifier(identifier)
+            LocalAlertAction.NOTIFY -> Unit
         }
         if (!manager.areNotificationsEnabled()) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -266,7 +290,6 @@ internal class AndroidAgentNotificationManager(
 
     private companion object {
         const val CHANNEL_ID = "agent-alerts"
-        const val PREFERENCES_NAME = "agent_user_notifications"
         const val RECENT_IDENTIFIERS_KEY = "recent_identifiers"
     }
 }

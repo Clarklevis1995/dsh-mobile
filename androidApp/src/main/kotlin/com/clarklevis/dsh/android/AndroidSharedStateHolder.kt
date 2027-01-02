@@ -3300,6 +3300,7 @@ class AndroidSharedStateHolder(
             .mapTo(mutableSetOf()) { it.id }
         agentExecutionNotifications.accept(frame, runningSessionIds)?.let { ended ->
             appGraph.agentNotifications.notifyExecutionEnded(
+                selectedSessionId = snapshot.selectedSessionId,
                 gatewayId = appGraph.gatewayLocalId,
                 sessionId = ended.sessionId,
                 eventId = ended.eventId,
@@ -3318,6 +3319,7 @@ class AndroidSharedStateHolder(
                     it.sessionId == sessionId && it.rpcId == frame.rpcId
                 } ?: return
                 appGraph.agentNotifications.notifyApprovalRequired(
+                    selectedSessionId = snapshot.selectedSessionId,
                     gatewayId = appGraph.gatewayLocalId,
                     requestId = request.rpcId,
                     sessionId = sessionId,
@@ -3331,6 +3333,7 @@ class AndroidSharedStateHolder(
                         it.rpcId.isNotBlank() && it.questions.isNotEmpty()
                 } ?: return
                 appGraph.agentNotifications.notifyQuestionRequired(
+                    selectedSessionId = snapshot.selectedSessionId,
                     gatewayId = appGraph.gatewayLocalId,
                     requestId = request.rpcId,
                     sessionId = sessionId,

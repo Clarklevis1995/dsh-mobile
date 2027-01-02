@@ -123,6 +123,7 @@ private const val ROUTE_SETTINGS = "settings"
 private const val ROUTE_SETTINGS_NETWORK = "settings/network-diagnostics"
 private const val ROUTE_SETTINGS_LOGS = "settings/logs"
 private const val ROUTE_SETTINGS_STORAGE = "settings/storage"
+private const val ROUTE_SETTINGS_NOTIFICATIONS = "settings/notifications"
 private const val ROUTE_SETTINGS_FONT_SIZE = "settings/font-size"
 private const val ROUTE_SETTINGS_AGENT_PRESETS = "settings/agent-presets"
 private const val ROUTE_SETTINGS_DEFAULT_MODEL = "settings/default-model"
@@ -302,6 +303,7 @@ internal fun DshProductApp(
                     onBack = navController::popBackStack,
                     onOpenAgentPresets = { navController.navigate(ROUTE_SETTINGS_AGENT_PRESETS) },
                     onOpenDefaultModel = { navController.navigate(ROUTE_SETTINGS_DEFAULT_MODEL) },
+                    onOpenNotifications = { navController.navigate(ROUTE_SETTINGS_NOTIFICATIONS) },
                     onOpenFontSize = { navController.navigate(ROUTE_SETTINGS_FONT_SIZE) },
                     onOpenLogs = { navController.navigate(ROUTE_SETTINGS_LOGS) },
                     onOpenStorage = { navController.navigate(ROUTE_SETTINGS_STORAGE) },
@@ -320,6 +322,9 @@ internal fun DshProductApp(
             }
             composable(ROUTE_SETTINGS_STORAGE) {
                 StorageSpaceScreen(stateHolder, navController::popBackStack)
+            }
+            composable(ROUTE_SETTINGS_NOTIFICATIONS) {
+                NotificationSettingsScreen(navController::popBackStack)
             }
             composable(ROUTE_SETTINGS_FONT_SIZE) {
                 FontSizeSettingsScreen(navController::popBackStack)

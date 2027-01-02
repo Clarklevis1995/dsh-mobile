@@ -28,6 +28,8 @@ struct AgentActivityAttributes: ActivityAttributes {
     let sessionID: String
     let sessionTitle: String
     let startedAt: Date
+    // 只有本机发送且网关已确认的会话允许跨进程恢复实时活动。
+    var appInitiated: Bool? = nil
 }
 
 /// Localized chrome strings the widget renders verbatim, filled by the app for the current phase.

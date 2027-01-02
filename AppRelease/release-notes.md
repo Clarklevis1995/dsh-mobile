@@ -1,37 +1,33 @@
 ## 功能更新
 
-- **在手机上查看电脑操作**。当 Agent 操作电脑时，可以在工作会话中查看当前窗口快照，点开观看实时画面。支持的设备还可使用系统画中画。网关授予接管权限后，你可以暂停 Agent，在电脑上完成操作后再交还控制权。关闭预览不会暂停任务。
-- **Bot 也有消息提醒了**。订阅当前主机后，应用在后台会提醒你查看私聊、群聊和任务完成消息。切到后台时，只补发仍待处理的提问、审批和确认卡片。点按通知可直接打开对应主机和聊天。
-- **图片和说明一起发**。工作会话和 Bot 聊天把已发送的图片和文字放在同一条气泡中。单图按实际比例显示，多图叠放，点开即可按顺序浏览。修复了群聊中不同会话的图片可能混淆的问题，并改进了群头像保存和旧版网关的改名提示。
-- **带图也能按住说话**。选图后可在发送按钮旁录音，松手将转写与图片一起发送，左右滑动可先编辑，上滑可取消。识别期间增删附件时，需要手动插入转写，避免误发。语音预览会过渡到对应的消息气泡，长段转写和弱网下的更新更平稳。
-- **输入框更贴近键盘**。缩小聊天输入框与软键盘之间的空隙。工作会话的上下文用量圆环靠近操作按钮，点开查看用量不会唤起键盘。
-- **适配 DeepSeek Harness 0.4.0-rc.1**。搭配新版网关，继续支持会话搜索和文件读取。创建定时任务时能区分共用同一目录的工作区，修改执行频率时保留原目标。修复每日任务时间解析错误和保存成功后仍提示超时的问题。
-- **跨端一致性**。iOS 和 Android 共用电脑预览状态、Bot 通知、语音交互和定时任务目标逻辑。更新了多语言提示、连接器权限说明和兼容性文档，补充了重连、通知跳转、长文本、大字号和共享目录等场景的测试。
+- **用工牌管理 Bot 团队**。在「我的团队」创建、重命名或解散团队，按姓名或职责搜索成员，查看工牌、直接聊天或调动成员。首页可以同时按团队和关键词筛选聊天。从团队发起群聊时，空白草稿会预选成员，核对管理员和成员后再创建。解散团队会保留 Bot、群聊和历史记录。
+- **更快找到要聊的人**。点主助理头像查看名片，点姓名或卡片其他位置直接聊天。支持的主机可在创建 Bot 时填写职责标签。私聊把姓名和职责放在头像旁，首条消息和间隔至少五分钟的消息显示时间。调整了浅色与深色气泡、默认头像和聊天菜单，iOS 分享建议也使用新头像。
+- **断线后更容易核对消息**。Bot 聊天按消息编号与历史记录核对，减少回执丢失或晚到造成的重复气泡。尚未确认的消息保留在原来的位置，不自动重发。确认后可单独移除本机待确认记录，主机上的消息和历史仍会保留。
+- **松手后接着说**。工作会话和 Bot 聊天在语音发送后保留「按住说话」。侧滑仍可先编辑，发送失败时可修改保留的草稿。两端在后台处理录音，减少音频复制和重复编码。末尾已有连续静音时提前结束收尾，仍有声音时保留尾音。
+- **两端适配与兼容性**。团队编辑、解散和职责标签按主机支持情况开放。Android 改进了弹出菜单定位和横屏键盘下的重命名窗口。更新双语提示、网关安装说明和 DS Bot 兼容性文档，补充了团队管理、消息核对、语音处理和连续发送的跨端测试。
 
 ## 必需插件
 
-请安装或升级 [dsh-plugin-mobile-gateway](https://github.com/Clarklevis1995/dsh-plugin-mobile-gateway) 至 **0.13.3 或更高版本**，然后完整退出并重新启动 `dsh web`。
+请安装或升级 [dsh-plugin-mobile-gateway](https://github.com/Clarklevis1995/dsh-plugin-mobile-gateway) 至 **0.13.4 或更高版本**，然后完整退出并重新启动 `dsh web`。
 
 ```bash
-dsh plugin --profile web add dsh-plugin-mobile-gateway@0.13.3
+dsh plugin --profile web add dsh-plugin-mobile-gateway@0.13.4
 ```
 
 ---
 
 ## What's New
 
-- **Watch computer activity from your phone.** When the agent uses your computer, open the current window snapshot in the work chat to watch live, including in Picture in Picture on supported devices. With takeover permission from the gateway, you can pause the agent, make changes on your computer and hand control back. Closing the preview leaves the task running.
-- **Get Bot notifications.** Once subscribed to a host, receive background alerts for direct messages, group chats and completed tasks. When the app moves to the background, it only repeats questions, approvals and confirmations that still need your attention. Tap an alert to open the right host and chat.
-- **Keep photos with their captions.** Work and Bot chats now show sent photos and text in one bubble. Single images keep their aspect ratio. Tap a stack to browse photos in order. Fixed a mix-up between images from different sessions in group chats and improved group avatar saves and rename guidance for older gateways.
-- **Dictate a caption.** With photos attached, hold the microphone next to Send, then release to send the transcript and photos together. Swipe sideways to edit or up to cancel. If attachments change during transcription, insert the text manually to avoid sending it by mistake. Voice previews now transition into the corresponding message bubble, with smoother updates for long recordings and slower connections.
-- **Less space above the keyboard.** The composer sits closer to the keyboard. In work chats, tap the context usage ring beside the action button to check usage without opening the keyboard.
-- **DeepSeek Harness 0.4.0-rc.1 compatibility.** The updated gateway keeps session search and file access working. Scheduled tasks distinguish workspaces that share a directory and retain their target when you change the frequency. Fixed daily time parsing and false timeout messages after a successful save.
-- **Consistency across platforms.** iOS and Android now share logic for computer previews, Bot alerts, voice interactions and scheduled task targets. Updated translations, connector permission guidance and compatibility documentation. Added tests for reconnects, notification routing, long text, larger fonts and shared directories.
+- **Manage Bot teams with profile cards.** Create, rename or disband teams in My Teams. Find members by name or role, view their cards, start a chat or move them between teams. Filter chats by team and keyword together. Starting a group chat from a team preselects members in an empty draft. Review the admin and members before creating the group. Disbanding a team keeps its Bots, group chats and history.
+- **Get to the right chat faster.** Tap the lead assistant’s avatar for a profile or the rest of the card to chat. Supported hosts let you add a role label when creating a Bot. Direct chats show names and roles beside avatars, with timestamps on the first message and after gaps of at least five minutes. Light and dark chat bubbles, default avatars and menus have been refined. iOS share suggestions use the new avatars too.
+- **Check messages after reconnecting.** Bot chats match outgoing messages to history by ID to reduce duplicates when acknowledgments arrive late or go missing. Unconfirmed messages stay in place without automatic retries. After checking, you can remove a single local entry without deleting the message or history on the host.
+- **Release to send and keep talking.** Work and Bot chats stay in voice mode after sending. Swipe sideways to edit before sending, or edit the saved draft if sending fails. Both platforms now process recordings in the background with fewer copies and encoding steps. A quiet ending shortens the wait after release while speech at the end still gets extra recording time.
+- **Compatibility and layout.** Team editing, disbanding and role labels follow host capabilities. Android menus open closer to their controls, and the rename dialog fits above the keyboard in landscape. Updated bilingual prompts, gateway setup instructions and DS Bot compatibility notes accompany new cross-platform tests for teams, message matching, audio processing and consecutive voice messages.
 
 ## Required Plugin
 
-Install or upgrade [dsh-plugin-mobile-gateway](https://github.com/Clarklevis1995/dsh-plugin-mobile-gateway) to **0.13.3 or later**, then fully quit and restart `dsh web`.
+Install or upgrade [dsh-plugin-mobile-gateway](https://github.com/Clarklevis1995/dsh-plugin-mobile-gateway) to **0.13.4 or later**, then fully quit and restart `dsh web`.
 
 ```bash
-dsh plugin --profile web add dsh-plugin-mobile-gateway@0.13.3
+dsh plugin --profile web add dsh-plugin-mobile-gateway@0.13.4
 ```

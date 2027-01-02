@@ -147,6 +147,7 @@ final class MultiGatewayStore: ObservableObject {
         let store = AppStore(preferences: preferences, gatewayClient: GatewayClient(credentials: credentials),
                              gatewayLocalID: profile.id, appearanceDefaults: defaults)
         store.gatewayDisplayName = profile.displayName
+        store.gateway.pushKeyId = profile.pushKeyId
         store.gateway.credentialID = profile.id
         store.gateway.expectedGatewayID = profile.gatewayId
         store.gateway.trustedEndpoints = profile.endpoints
@@ -208,6 +209,7 @@ final class MultiGatewayStore: ObservableObject {
             deviceKind: GatewayIdentity.isLocal(URL(string: endpoints[0])?.host ?? "") ? "desktopcomputer" : "server.rack"
         )
         // 二维码更新其中包含的方式，其他方式沿用同一网关的已保存地址；校验 hello 后再保存。
+        if let pin = payload.pushKeyId { profile.pushKeyId = pin }
         profile.applyPairingEndpoints(endpoints)
         if let name = payload.gatewayName, !name.isEmpty { profile.gatewayName = name }
         cancelPairing()

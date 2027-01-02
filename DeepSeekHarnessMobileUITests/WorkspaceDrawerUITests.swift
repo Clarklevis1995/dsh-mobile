@@ -2101,3 +2101,127 @@ final class ConversationGalleryUITests: XCTestCase {
         app.swipeLeft(); count("2 / 4", in: app)
     }
 }
+
+final class NotificationSwitchUITests: XCTestCase {
+    func testNotificationHelp() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN",
+                                "-appearance.fontScale", "1.5", "-appearance.fontFollowsSystem", "NO"]
+        XCUIDevice.shared.orientation = .portrait
+        defer { XCUIDevice.shared.orientation = .portrait }
+        app.launch()
+        let settings = app.buttons["设置"].firstMatch
+        XCTAssertTrue(settings.waitForExistence(timeout: 10))
+        settings.tap()
+        app.buttons["notification-settings-row"].firstMatch.tap()
+        for orientation in [UIDeviceOrientation.portrait, .landscapeLeft] {
+            XCUIDevice.shared.orientation = orientation
+            let help = app.buttons["故障排查"].firstMatch
+            XCTAssertTrue(help.waitForExistence(timeout: 5))
+            if !help.isHittable { app.swipeUp() }
+            help.tap()
+            let alert = app.alerts.firstMatch
+            XCTAssertTrue(alert.waitForExistence(timeout: 4))
+            let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            shot.name = orientation == .portrait ? "HelpPortrait" : "HelpLandscape"
+            shot.lifetime = .keepAlways
+            add(shot)
+            alert.buttons["好"].tap()
+            XCTAssertTrue(alert.waitForNonExistence(timeout: 3))
+        }
+    }
+
+    func testToggleAndRelaunch() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        XCUIDevice.shared.orientation = .portrait
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let toggle = app.switches["local-notifications-switch"].firstMatch
+        func reveal() {
+            for _ in 0..<8 {
+                if toggle.exists {
+                    let top = app.navigationBars.firstMatch.frame.maxY
+                    if toggle.isHittable && toggle.frame.minY >= top && toggle.frame.maxY < app.frame.maxY - 35 { break }
+                    if toggle.frame.minY < top { app.swipeDown(); continue }
+                }
+                app.swipeUp()
+            }
+            XCTAssertTrue(toggle.isHittable)
+        }
+        func launchSettings() {
+            app.launch()
+            let settings = app.buttons["设置"].firstMatch
+            XCTAssertTrue(settings.waitForExistence(timeout: 10))
+            settings.tap()
+            let row = app.buttons["notification-settings-row"].firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 4))
+            XCTAssertTrue(row.isHittable)
+            XCTAssertLessThan(row.frame.maxY, app.buttons["agent-preset-settings-row"].firstMatch.frame.minY)
+            capture("Notifications first")
+            row.tap()
+            XCTAssertTrue(app.navigationBars["通知"].waitForExistence(timeout: 4))
+            XCTAssertTrue(app.switches["notifications-enabled"].firstMatch.exists)
+            XCTAssertTrue(app.buttons["send-test-notification"].exists)
+            reveal()
+        }
+        func capture(_ name: String) {
+            let screen = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            screen.name = name
+            screen.lifetime = .keepAlways
+            add(screen)
+        }
+        func flip(_ toggle: XCUIElement, to expected: String) {
+            let track = toggle.switches.firstMatch
+            if track.exists { track.tap() }
+            else { toggle.coordinate(withNormalizedOffset: CGVector(dx: 1 - 32 / toggle.frame.width, dy: 0.5)).tap() }
+            XCTAssertTrue(NSPredicate { _, _ in toggle.value as? String == expected }.evaluateAfterWaiting(timeout: 2))
+        }
+        let scope = app.buttons["notification-scope"].firstMatch
+        func choose(_ label: String) {
+            scope.tap()
+            let option = app.buttons[label].firstMatch
+            XCTAssertTrue(option.waitForExistence(timeout: 3))
+            capture("Scope menu")
+            option.tap()
+            XCTAssertTrue(scope.label.contains(label))
+        }
+        launchSettings()
+        let originalScope = scope.label.contains("全会话订阅") ? "全会话订阅" : "单会话订阅"
+        let otherScope = originalScope == "全会话订阅" ? "单会话订阅" : "全会话订阅"
+        choose(otherScope)
+        let initial = try XCTUnwrap(toggle.value as? String)
+        let other = initial == "1" ? "0" : "1"
+        capture("Local alert - original")
+        flip(toggle, to: other)
+        capture("Local alert - toggled")
+        let master = app.switches["notifications-enabled"].firstMatch
+        let send = app.buttons["send-test-notification"]
+        flip(master, to: "0")
+        XCTAssertFalse(scope.isEnabled)
+        XCTAssertFalse(send.isEnabled)
+        XCTAssertFalse(toggle.isEnabled)
+        capture("Notifications disabled")
+        flip(master, to: "1")
+        XCTAssertTrue(send.isEnabled)
+        XCTAssertEqual(toggle.value as? String, other)
+        if ProcessInfo.processInfo.environment["DSH_TAP_TEST_NOTIFICATION"] == "1" {
+            send.tap()
+            XCTAssertTrue(app.staticTexts["push-test-result"].waitForExistence(timeout: 24))
+            capture("Push test result")
+        }
+        app.terminate()
+        app.launchArguments += ["-appearance.fontScale", "1.5", "-appearance.fontFollowsSystem", "NO"]
+        launchSettings()
+        XCTAssertEqual(toggle.value as? String, other)
+        XCTAssertTrue(scope.label.contains(otherScope))
+        capture("Local alert - large")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        reveal()
+        capture("Local alert - landscape before tap")
+        choose(originalScope)
+        flip(toggle, to: initial)
+        capture("Local alert - rotated")
+    }
+}

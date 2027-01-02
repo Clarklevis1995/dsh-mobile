@@ -23,6 +23,16 @@ private final class AgentNotificationAppDelegate: NSObject, UIApplicationDelegat
 
     func applicationDidBecomeActive(_ application: UIApplication) {
         AgentLiveActivityManager.shared.applicationDidBecomeActive()
+        Task { await AgentUserNotificationManager.shared.refreshRegistration() }
+    }
+
+    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken token: Data) {
+        AgentUserNotificationManager.shared.registered(token)
+    }
+
+    func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+        AgentUserNotificationManager.shared.registered(nil)
+        LocalAppLog.shared.write("WARN APNs registration failed (\((error as NSError).code))")
     }
 
     func application(
